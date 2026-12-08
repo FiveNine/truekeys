@@ -2776,7 +2776,7 @@ mod game {
         static REV_PROMPT_MS: AtomicU64 = AtomicU64::new(0);
 
         pub fn note_rev_prompt() {
-            REV_PROMPT_MS.store(host::win::now_ms().max(1), Ordering::Relaxed);
+            REV_PROMPT_MS.store(host::sys::now_ms().max(1), Ordering::Relaxed);
         }
 
         pub(crate) fn rev_prompt_ms() -> u64 {

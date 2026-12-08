@@ -259,7 +259,7 @@ unsafe extern "system" fn camera_fetched(holder: usize) -> usize {
     if viewport == 0 {
         return camera;
     }
-    SEEN_MS.store(host::win::now_ms().max(1), Ordering::Relaxed);
+    SEEN_MS.store(host::sys::now_ms().max(1), Ordering::Relaxed);
     if opening {
         return camera;
     }
