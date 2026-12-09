@@ -298,6 +298,103 @@ fn visible(base: usize, w: usize) -> bool {
     obj(base, w) && r32(w + 0x148) & 0x400 == 0 && r8(w + 0x155) == 1
 }
 
+// The file picker component in the supported build's HUD table.
+const HUD_MANAGER: usize = 0x0999_ABD8;
+const HUD_STANDARD_STATE: usize = 0x04DF_8430;
+const HUD_PAUSE_MENU: u32 = 0x01C4_6AD2;
+const HUD_FILE_PICKER: u32 = 0xB166_58E1;
+const SYSTEM_PAUSE: usize = 0x0744_6278;
+
+fn hud_visible(base: usize, hash: u32) -> bool {
+    let manager = r64(base + HUD_MANAGER);
+    if !ptr(manager) {
+        return false;
+    }
+    let entries = r64(manager + 0x20);
+    let count = usize::from(r16(manager + 0x28));
+    if !ptr(entries) || !(1..=4096).contains(&count) {
+        return false;
+    }
+    let mut low = 0;
+    let mut high = count;
+    while low < high {
+        let middle = low + (high - low) / 2;
+        let entry = entries + middle * 16;
+        match r32(entry).cmp(&hash) {
+            core::cmp::Ordering::Less => low = middle + 1,
+            core::cmp::Ordering::Greater => high = middle,
+            core::cmp::Ordering::Equal => {
+                let component = r64(entry + 8);
+                if !ptr(component) {
+                    return false;
+                }
+                let vtable = r64(component);
+                return ptr(vtable) && r64(vtable + 0x28) == base + HUD_STANDARD_STATE
+                    && r8(component + 0x3A) == 2 && r16(component + 0x38) == 0
+                    && r32(component + 0x34) & 3 != 1;
+            }
+        }
+    }
+    false
+}
+
+pub fn system_paused(base: usize) -> bool {
+    r8(base + SYSTEM_PAUSE) == 1
+}
+
+pub fn pause_menu_open(base: usize) -> bool {
+    system_paused(base) && hud_visible(base, HUD_PAUSE_MENU)
+}
+
+pub fn file_picker_screen(base: usize) -> Option<crate::menu_confirm::ConfirmScreen> {
+    use crate::menu_confirm::ConfirmScreen;
+    if !system_paused(base) || !hud_visible(base, HUD_FILE_PICKER) {
+        return None;
+    }
+    let mut dialog = None;
+    for system in &SYSTEMS {
+        let ui = system.load(Ordering::Acquire);
+        if !ptr(ui) || r64(ui) != base + UI_VTABLE {
+            continue;
+        }
+        for (count, screens) in stack(ui) {
+            for i in 0..count {
+                let wrapper = r64(screens + 8 * i);
+                if !ptr(wrapper) || r8(wrapper + 8) != 0 {
+                    continue;
+                }
+                let node = r64(wrapper);
+                if !obj(base, node) || r64(node) != base + 0x061B_9F10 {
+                    continue;
+                }
+                let Some(widget) = widget_of(r64(node + 0x30)) else { continue };
+                if r64(widget) != base + 0x0631_1FE0 || r32(widget + 0x16C) != 1 {
+                    continue;
+                }
+                let children = r64(widget + 0x170);
+                if !ptr(children) {
+                    continue;
+                }
+                let list = r64(children);
+                if !obj(base, list) || r64(list) != base + 0x0631_AD00 {
+                    continue;
+                }
+                // Load has only the occupied slots, while save has the full list.
+                let rows = r32(list + 0x16C);
+                if !(1..=15).contains(&rows) || r32(node + 0x1A8) != rows {
+                    continue;
+                }
+                match ConfirmScreen::file_picker(visible(base, widget), focus_active(node)) {
+                    Some(ConfirmScreen::FileSlots) => return Some(ConfirmScreen::FileSlots),
+                    Some(ConfirmScreen::FileDialog) => dialog = Some(ConfirmScreen::FileDialog),
+                    _ => {}
+                }
+            }
+        }
+    }
+    dialog
+}
+
 fn focus_active(node: usize) -> bool {
     ptr(node) && {
         let p = r64(node + 0x48);

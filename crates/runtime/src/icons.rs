@@ -37,6 +37,16 @@ pub const BUTTONS: &[(u32, Pad, &str)] = &[
     (15, Pad::LeftStick(1.0, 0.0), "LS_RIGHT"),
 ];
 
+/// These actions share the menu's native Enter key, independently of the host pad preset.
+pub fn is_menu_accept(action: &str) -> bool {
+    matches!(action, "FRONTEND_ACCEPT" | "FRONTEND_RDOWN" | "GAME_MENU_ACCEPT" | "MAP_MENU_ACCEPT")
+}
+
+pub fn menu_space_alias(cfg: &Config) -> bool {
+    cfg.lookup(&cfg.chain("menu", false), 0x20)
+        .is_some_and(|targets| targets.iter().any(|t| matches!(t.what, What::Key(0x0D))))
+}
+
 /// What a button mostly does in `state` (the actions to look for, in order).
 pub fn primary(state: &str, button: &str) -> &'static [&'static str] {
     let family = match state {
@@ -191,6 +201,9 @@ pub fn key_for_action(cfg: &Config, state: &str, action: &str) -> Option<u16> {
         }
     }
     let native = cfg.keybind.iter().find(|(n, _)| n == action).map(|&(_, k)| k)?;
+    if state == "menu" && native == 0x0D && is_menu_accept(action) && menu_space_alias(cfg) {
+        return Some(0x20);
+    }
     if !spare(native) {
         return Some(native);
     }
@@ -271,6 +284,17 @@ mod tests {
     use crate::config::key_code;
 
     #[test]
+    fn pause_accept_hints_follow_space_alias_only_in_menu() {
+        let (cfg, _) = Config::parse("[native]\nEnter = FRONTEND_ACCEPT MAP_MENU_ACCEPT FEED_MESSAGE_ACCEPT\n[menu : -]\nSpace = key:Enter\n");
+        assert_eq!(key_for_action(&cfg, "menu", "FRONTEND_ACCEPT"), Some(0x20));
+        assert_eq!(key_for_action(&cfg, "menu", "MAP_MENU_ACCEPT"), Some(0x20));
+        assert_eq!(key_for_action(&cfg, "foot", "FRONTEND_ACCEPT"), Some(0x0D));
+        assert_eq!(key_for_action(&cfg, "menu", "FEED_MESSAGE_ACCEPT"), Some(0x0D));
+        let (cfg, _) = Config::parse("[native]\nEnter = FRONTEND_ACCEPT\n[menu : -]\n");
+        assert_eq!(key_for_action(&cfg, "menu", "FRONTEND_ACCEPT"), Some(0x0D));
+    }
+
+    #[test]
     fn default_bindings_give_pc_keys_per_state() {
         let (c, _) = Config::parse(include_str!("../../../config/truekeys.ini"));
         let k = |state: &str, name: &str| {
@@ -282,7 +306,7 @@ mod tests {
         assert_eq!(k("foot", "RT"), key_code("Mouse1"));
         assert_eq!(k("car", "RT"), key_code("W"));
         assert_eq!(k("car", "Y"), key_code("F"));
-        assert_eq!(k("menu", "A"), key_code("Enter"));
+        assert_eq!(k("menu", "A"), key_code("Space"));
         assert_eq!(k("menu", "B"), key_code("LCtrl"));
         assert_eq!(k("menu", "X"), key_code("R"));
         assert_eq!(k("menu", "LB"), key_code("Q"));

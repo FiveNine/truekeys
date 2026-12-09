@@ -33,6 +33,7 @@ mod weapons;
 #[cfg(not(test))]
 mod srclookup;
 mod worldmap;
+mod menu_confirm;
 /// The native mouse look's call sites are redirected (camera.rs).
 #[cfg(not(test))]
 static LOOK_HOOKED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -187,6 +188,22 @@ mod game {
             return Vec::new();
         }
         (0..count).map(|i| ((array + 8 * i) as *const usize).read_unaligned()).filter(|&m| ptr_ok(m)).collect()
+    }
+
+    fn action_active(base: usize, id: usize) -> bool {
+        // SAFETY: the supported title is mapped and mappings() validates the current list.
+        let maps = unsafe { mappings(base, id) };
+        maps.into_iter().any(|mapping| crate::peek::r8(mapping + 0x41) == 1)
+    }
+
+    fn active_file_screen(base: usize) -> Option<crate::menu_confirm::ConfirmScreen> {
+        use crate::menu_confirm::ConfirmScreen;
+        crate::menu::file_picker_screen(base).filter(|screen| {
+            match screen {
+                ConfirmScreen::FileSlots => action_active(base, 0x18C), // FRONTEND_ACCEPT
+                ConfirmScreen::FileDialog => action_active(base, 0x29E), // FEED_MESSAGE_ACCEPT
+            }
+        })
     }
 
     /// Points the action's mappings back at the game's lists (only mappings still holding one of
@@ -382,6 +399,8 @@ mod game {
         /// Menu hover (menu.rs): installed, the plug-in's own pointer, menu trees dumped so far.
         menu_ok: bool,
         menu_ptr: (f32, f32),
+        pause_probe_at: u64,
+        menu_confirm: crate::menu_confirm::MenuConfirm,
         menu_on: bool,
         menu_dumps: u32,
         /// When the weapon wheel's key was last held; a blocked wheel step was logged.
@@ -1571,6 +1590,20 @@ mod game {
             k.lr_next = now + LR_HOLD_MS + LR_GAP_MS;
             k.lr_queue -= k.lr_queue.signum();
         }
+        if focus.is_none() {
+            k.pause_probe_at = 0;
+            runtime::set_paused_hint_scan(false);
+        } else if now >= k.pause_probe_at {
+            k.pause_probe_at = now + 80;
+            runtime::set_paused_hint_scan(crate::menu::system_paused(base));
+        }
+        let file_confirm = k.menu_confirm.update(now, held.contains(&0x20), || {
+            if focus.is_some() && own_pad && !minigame && !held.contains(&0x0D) {
+                active_file_screen(base)
+            } else {
+                None
+            }
+        });
         let aim = k.cfg.aim_key.is_some_and(|a| held.contains(&a));
         let mut chain = k.cfg.chain(state, aim);
         // A key holding the weapon wheel (Tab = pad:LB): the [wheel] section first, no aim layer.
@@ -1688,6 +1721,9 @@ mod game {
         let mut new_presses: Vec<(u16, Vec<Target>)> = Vec::new();
         // Keys the mod presses in the game's input queue this tick.
         let mut virt: Vec<u16> = Vec::new();
+        if file_confirm {
+            virt.push(0x0D); // The file picker's native Enter key.
+        }
         let mut weapon_ops: Vec<config::WeaponOp> = Vec::new();
         for &code in &held {
             let Some(targets) = k.cfg.lookup(&chain, code) else { continue };
@@ -2778,6 +2814,8 @@ mod game {
                 slots: crate::weapons::Slots::new(),
                 menu_ok,
                 menu_ptr: (0.5, 0.5),
+                pause_probe_at: 0,
+                menu_confirm: crate::menu_confirm::MenuConfirm::default(),
                 menu_on: false,
                 menu_dumps: 0,
                 wheel_key_ms: 0,
@@ -2828,6 +2866,24 @@ mod game {
 
         static STARTED: AtomicBool = AtomicBool::new(false);
         static SLOW_AT: AtomicU64 = AtomicU64::new(0);
+        static PAUSED_HINT_SCAN: AtomicBool = AtomicBool::new(false);
+        pub(crate) fn set_paused_hint_scan(paused: bool) {
+            PAUSED_HINT_SCAN.store(paused, Ordering::Relaxed);
+        }
+
+        pub fn paused_hint_scan() -> bool {
+            PAUSED_HINT_SCAN.load(Ordering::Relaxed)
+        }
+
+        pub fn pause_menu_open(base: usize) -> bool {
+            crate::menu::pause_menu_open(base)
+        }
+
+        // Called from the hint resolver, which can run before the input mappings activate.
+        pub fn file_hint_action(base: usize) -> Option<&'static str> {
+            crate::menu::file_picker_screen(base).map(|screen| screen.file_hint_action())
+        }
+
         /// The `layer:` sections on now, as name hashes (for the keycaps: glyphs.rs).
         static LAYERS: [core::sync::atomic::AtomicU32; 8] = [const { core::sync::atomic::AtomicU32::new(0) }; 8];
 

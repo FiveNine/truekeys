@@ -91,6 +91,7 @@ static GLYPHS: &[u8] = include_bytes!("../../../assets/keycaps/glyphs.bin");
 struct State {
     cfg: Config,
     ini_stamp: u64,
+    menu_space_alias: bool,
     state: &'static str,
     keycaps: Vec<u16>,
     /// (Xbox icon number, keycap icon number) for `state`.
@@ -110,6 +111,9 @@ static FINDS: AtomicU32 = AtomicU32::new(0);
 static LISTS: AtomicU32 = AtomicU32::new(0);
 /// Hint widgets marked for rebuild: (widget, token fingerprint, last marked ms, times).
 static HINTS: Lock<Vec<(usize, u64, u64, u32)>> = Lock::new(Vec::new());
+
+static CONFIRM_HINTS: Lock<Vec<(usize, u64)>> = Lock::new(Vec::new());
+static CONFIRM_HINTS_LAST_ACTIVE: AtomicU64 = AtomicU64::new(0);
 
 fn keycap_codes() -> Vec<u16> {
     let g = GLYPHS;
@@ -172,6 +176,7 @@ fn refresh(st: &mut State) {
         if let Some(bytes) = fs::read(INI, 1 << 20) {
             let (cfg, notes) = Config::parse(&String::from_utf8_lossy(&bytes));
             log::line(format_args!("settings: {INI} read ({} problem lines)", notes.len()));
+            st.menu_space_alias = icons::menu_space_alias(&cfg);
             st.cfg = cfg;
             changed = true;
         }
@@ -269,6 +274,7 @@ pub unsafe fn install(base: usize) {
     let mut st = State {
         cfg: Config::parse("").0,
         ini_stamp: 0,
+        menu_space_alias: false,
         state: "menu",
         keycaps: keycap_codes(),
         map: Vec::new(),
@@ -360,8 +366,23 @@ fn log_unknown(token: &str, site: &str, found: impl core::fmt::Display) {
     }
 }
 
+/// For confirmation tokens, use the UI's current scope as the hint is built.
+fn confirm_uses_space(st: &State, action: &str) -> bool {
+    use truekeys_controls::runtime;
+    if icons::is_menu_accept(action) {
+        (st.menu_space_alias && (st.state == "menu" || runtime::pause_menu_open(game_base())))
+            || (action == "FRONTEND_ACCEPT"
+                && runtime::file_hint_action(game_base()) == Some(action))
+    } else {
+        action == "FEED_MESSAGE_ACCEPT" && runtime::file_hint_action(game_base()) == Some(action)
+    }
+}
+
 /// The keycap icon for `action` in the current state (None: no key, or no keycap for it).
 fn keycap_for(st: &mut State, action: &str, token: &str) -> Option<u32> {
+    if confirm_uses_space(st, action) {
+        return st.keycaps.iter().position(|&key| key == 0x20).map(|i| icons::KEYCAP_BASE + i as u32);
+    }
     let state = st.state;
     // A `layer:` section that is on (the radio menu's [radio]) decides first; a wheel notch there
     // shows the scroll wheel picture. Not cached: layers come and go.
@@ -539,6 +560,7 @@ unsafe extern "system" fn icon_source(this: usize, name: *const u8, len: usize, 
         if st.url.is_none() {
             return n;
         }
+        refresh(st);
         keycap_for(st, &action, &text)
     };
     let Some(id) = cap else { return n };
@@ -576,6 +598,50 @@ unsafe fn swap_slot(base: usize, from: usize, to: usize) -> bool {
     true
 }
 
+fn refresh_confirmation_hint(widget: usize, token: &str, fingerprint: u64, now: u64) -> bool {
+    let name = token.trim_start_matches('~');
+    let name = &name[..name.find(['~', '|', ',']).unwrap_or(name.len())];
+    let action = match name {
+        "INPUT_FRONTEND_ACCEPT" | "INPUTHC_0xc7b5340a" => Some("FRONTEND_ACCEPT"),
+        "INPUT_FRONTEND_RDOWN" | "INPUTHC_0x5734a944" => Some("FRONTEND_RDOWN"),
+        "INPUT_GAME_MENU_ACCEPT" | "INPUTHC_0x43dbf61f" => Some("GAME_MENU_ACCEPT"),
+        "INPUT_MAP_MENU_ACCEPT" | "INPUTHC_0x8dddc16e" => Some("MAP_MENU_ACCEPT"),
+        "INPUT_FEED_MESSAGE_ACCEPT" | "INPUTHC_0x79767699" => Some("FEED_MESSAGE_ACCEPT"),
+        _ => None,
+    };
+    let use_space = if let Some(action) = action {
+        let Some(st) = STATE.try_lock() else { return false };
+        st.as_ref().is_some_and(|st| st.url.is_some() && confirm_uses_space(st, action))
+    } else {
+        false
+    };
+    let Some(mut seen) = CONFIRM_HINTS.try_lock() else { return false };
+    let last = CONFIRM_HINTS_LAST_ACTIVE.load(Ordering::Relaxed);
+    if now.saturating_sub(last) >= 1_000 {
+        seen.clear();
+    }
+    if use_space {
+        CONFIRM_HINTS_LAST_ACTIVE.store(now, Ordering::Relaxed);
+    }
+    let prior = seen.iter().position(|&(w, _)| w == widget);
+    match (prior, use_space) {
+        (Some(i), true) if seen[i].1 == fingerprint => return false,
+        (Some(i), true) => seen[i].1 = fingerprint,
+        (Some(i), false) => { seen.swap_remove(i); }
+        (None, false) => return false,
+        (None, true) => {
+            if seen.len() >= 32 {
+                seen.clear();
+            }
+            seen.push((widget, fingerprint));
+        }
+    }
+    if seen.is_empty() {
+        CONFIRM_HINTS_LAST_ACTIVE.store(0, Ordering::Relaxed);
+    }
+    true
+}
+
 unsafe extern "system" fn hint_pre_update(w: usize, b: usize) -> u64 {
     let base = game_base();
     let orig: unsafe extern "system" fn(usize, usize) -> u64 = core::mem::transmute(base + HINT_PRE_UPDATE as usize);
@@ -584,22 +650,23 @@ unsafe extern "system" fn hint_pre_update(w: usize, b: usize) -> u64 {
         return r;
     }
     // Widget: token C string at +0x160, flags +0x14C, icon count +0x1C8.
+    let flags = (w as *const u8).add(0x14C).cast::<u32>().read_unaligned();
+    let count = (w as *const u8).add(0x1C8).cast::<i32>().read_unaligned();
+    let now = win::now_ms();
+    let last = CONFIRM_HINTS_LAST_ACTIVE.load(Ordering::Relaxed);
+    let check_confirm = truekeys_controls::runtime::paused_hint_scan()
+        || (last != 0 && now.saturating_sub(last) < 1_000);
+    if flags & 0x600 != 0 || (!check_confirm && (count != 0 || flags & 2 != 0)) {
+        return r;
+    }
     let tok_p = (w as *const u8).add(0x160).cast::<usize>().read_unaligned();
     if tok_p < 0x10000 || truekeys_host::sys::query(tok_p).is_none_or(|q| !q.readable()) {
         return r;
     }
-    let flags = (w as *const u8).add(0x14C).cast::<u32>().read_unaligned();
-    let count = (w as *const u8).add(0x1C8).cast::<i32>().read_unaligned();
-    if count != 0 || flags & 0x602 != 0 {
-        return r;
-    }
     let tok = c_text(tok_p as *const u8, 96);
-    if !tok.trim_start_matches('~').starts_with("INPUT") {
-        return r;
-    }
     let th = tok.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, c| (h ^ c as u64).wrapping_mul(0x100_0000_01b3));
-    let now = win::now_ms();
-    let nudge = {
+    let confirm_refresh = check_confirm && refresh_confirmation_hint(w, &tok, th, now);
+    let nudge = confirm_refresh || count == 0 && flags & 2 == 0 && tok.trim_start_matches('~').starts_with("INPUT") && {
         let Some(mut seen) = HINTS.try_lock() else { return r };
         if seen.len() > 256 {
             seen.clear();
