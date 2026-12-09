@@ -298,6 +298,48 @@ fn visible(base: usize, w: usize) -> bool {
     obj(base, w) && r32(w + 0x148) & 0x400 == 0 && r8(w + 0x155) == 1
 }
 
+// The shop component in the supported build's HUD table.
+const HUD_MANAGER: usize = 0x0999_ABD8;
+const HUD_STANDARD_STATE: usize = 0x04DF_8430;
+const HUD_SHOP: u32 = 0x4CE0_2008;
+
+fn hud_visible(base: usize, hash: u32) -> bool {
+    let manager = r64(base + HUD_MANAGER);
+    if !ptr(manager) {
+        return false;
+    }
+    let entries = r64(manager + 0x20);
+    let count = usize::from(r16(manager + 0x28));
+    if !ptr(entries) || !(1..=4096).contains(&count) {
+        return false;
+    }
+    let mut low = 0;
+    let mut high = count;
+    while low < high {
+        let middle = low + (high - low) / 2;
+        let entry = entries + middle * 16;
+        match r32(entry).cmp(&hash) {
+            core::cmp::Ordering::Less => low = middle + 1,
+            core::cmp::Ordering::Greater => high = middle,
+            core::cmp::Ordering::Equal => {
+                let component = r64(entry + 8);
+                if !ptr(component) {
+                    return false;
+                }
+                let vtable = r64(component);
+                return ptr(vtable) && r64(vtable + 0x28) == base + HUD_STANDARD_STATE
+                    && r8(component + 0x3A) == 2 && r16(component + 0x38) == 0
+                    && r32(component + 0x34) & 3 != 1;
+            }
+        }
+    }
+    false
+}
+
+pub fn shop_open(base: usize) -> bool {
+    hud_visible(base, HUD_SHOP)
+}
+
 fn focus_active(node: usize) -> bool {
     ptr(node) && {
         let p = r64(node + 0x48);

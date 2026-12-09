@@ -189,6 +189,12 @@ mod game {
         (0..count).map(|i| ((array + 8 * i) as *const usize).read_unaligned()).filter(|&m| ptr_ok(m)).collect()
     }
 
+    fn action_active(base: usize, id: usize) -> bool {
+        // SAFETY: the supported title is mapped and mappings() validates the current list.
+        let maps = unsafe { mappings(base, id) };
+        maps.into_iter().any(|mapping| crate::peek::r8(mapping + 0x41) == 1)
+    }
+
     /// Points the action's mappings back at the game's lists (only mappings still holding one of
     /// the mod's lists). Returns whether anything changed.
     unsafe fn restore_lists(base: usize, id: usize, lists: &[(usize, usize)]) -> bool {
@@ -382,6 +388,9 @@ mod game {
         /// Menu hover (menu.rs): installed, the plug-in's own pointer, menu trees dumped so far.
         menu_ok: bool,
         menu_ptr: (f32, f32),
+        shop_hints: (bool, bool),
+        shop_scan_at: u64,
+        shop_confirm_until: u64,
         menu_on: bool,
         menu_dumps: u32,
         /// When the weapon wheel's key was last held; a blocked wheel step was logged.
@@ -1571,6 +1580,39 @@ mod game {
             k.lr_next = now + LR_HOLD_MS + LR_GAP_MS;
             k.lr_queue -= k.lr_queue.signum();
         }
+        let shop_ready = focus.is_some() && state == "foot" && !minigame;
+        let space_pressed = held.contains(&0x20) && !k.down.get(&0x20).copied().unwrap_or(false);
+        let q_pressed = held.contains(&0x51) && !k.down.get(&0x51).copied().unwrap_or(false);
+        if !shop_ready {
+            k.shop_hints = (false, false);
+            k.shop_scan_at = 0;
+        } else if space_pressed || q_pressed || now >= k.shop_scan_at {
+            k.shop_hints = if crate::menu::shop_open(base) {
+                (
+                    action_active(base, 0x1B1) || action_active(base, 0x1C5), // GAME_MENU_TAB_LEFT[_ALT]
+                    action_active(base, 0x1A9) || action_active(base, 0x18C), // GAME_MENU_ACCEPT / FRONTEND_ACCEPT
+                )
+            } else {
+                (false, false)
+            };
+            k.shop_scan_at = now + 80;
+        }
+        let (shop_tabs, shop_accept) = k.shop_hints;
+        runtime::set_shop_hints(shop_tabs, shop_accept);
+        if shop_tabs {
+            // In this shop context Q reaches the old Tab binding.
+            held.retain(|&code| code != 0x09);
+        }
+        if !shop_accept || held.contains(&0x0D) {
+            k.shop_confirm_until = 0;
+        } else if space_pressed {
+            k.shop_confirm_until = now + 65;
+        }
+        if now < k.shop_confirm_until
+            && (!crate::menu::shop_open(base) || !(action_active(base, 0x1A9) || action_active(base, 0x18C)))
+        {
+            k.shop_confirm_until = 0;
+        }
         let aim = k.cfg.aim_key.is_some_and(|a| held.contains(&a));
         let mut chain = k.cfg.chain(state, aim);
         // A key holding the weapon wheel (Tab = pad:LB): the [wheel] section first, no aim layer.
@@ -1688,6 +1730,12 @@ mod game {
         let mut new_presses: Vec<(u16, Vec<Target>)> = Vec::new();
         // Keys the mod presses in the game's input queue this tick.
         let mut virt: Vec<u16> = Vec::new();
+        if now < k.shop_confirm_until {
+            virt.push(0x0D); // The shop's native Enter key.
+        }
+        if shop_tabs && held.contains(&0x51) {
+            virt.push(0x7C); // The native previous-tab slot (F13).
+        }
         let mut weapon_ops: Vec<config::WeaponOp> = Vec::new();
         for &code in &held {
             let Some(targets) = k.cfg.lookup(&chain, code) else { continue };
@@ -2778,6 +2826,9 @@ mod game {
                 slots: crate::weapons::Slots::new(),
                 menu_ok,
                 menu_ptr: (0.5, 0.5),
+                shop_hints: (false, false),
+                shop_scan_at: 0,
+                shop_confirm_until: 0,
                 menu_on: false,
                 menu_dumps: 0,
                 wheel_key_ms: 0,
@@ -2828,6 +2879,16 @@ mod game {
 
         static STARTED: AtomicBool = AtomicBool::new(false);
         static SLOW_AT: AtomicU64 = AtomicU64::new(0);
+        static SHOP_HINTS: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+        pub(crate) fn set_shop_hints(tabs: bool, accept: bool) {
+            SHOP_HINTS.store(u8::from(tabs) | (u8::from(accept) << 1), Ordering::Relaxed);
+        }
+
+        pub fn shop_hints() -> (bool, bool) {
+            let flags = SHOP_HINTS.load(Ordering::Relaxed);
+            (flags & 1 != 0, flags & 2 != 0)
+        }
         /// The `layer:` sections on now, as name hashes (for the keycaps: glyphs.rs).
         static LAYERS: [core::sync::atomic::AtomicU32; 8] = [const { core::sync::atomic::AtomicU32::new(0) }; 8];
 

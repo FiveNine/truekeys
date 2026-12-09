@@ -37,6 +37,16 @@ pub const BUTTONS: &[(u32, Pad, &str)] = &[
     (15, Pad::LeftStick(1.0, 0.0), "LS_RIGHT"),
 ];
 
+/// The shop's own action labels follow the native keys routed by the controls.
+pub fn shop_hint_key(action: &str, tabs: bool, accept: bool) -> Option<u16> {
+    match action {
+        "FRONTEND_LB" | "GAME_MENU_TAB_LEFT" | "GAME_MENU_TAB_LEFT_ALT" if tabs => Some(0x51),
+        "FRONTEND_RB" | "GAME_MENU_TAB_RIGHT" | "GAME_MENU_TAB_RIGHT_ALT" if tabs => Some(0x45),
+        "FRONTEND_ACCEPT" | "GAME_MENU_ACCEPT" | "FRONTEND_RDOWN" if accept => Some(0x20),
+        _ => None,
+    }
+}
+
 /// What a button mostly does in `state` (the actions to look for, in order).
 pub fn primary(state: &str, button: &str) -> &'static [&'static str] {
     let family = match state {
@@ -300,6 +310,16 @@ mod tests {
         let caps = [key_code("Space").unwrap(), key_code("W").unwrap()];
         let m = icon_map(&c, "foot", &caps);
         assert!(m.contains(&(30, 1000)) && m.contains(&(12, 1001)));
+    }
+
+    #[test]
+    fn shop_hints_only_override_the_active_shop_actions() {
+        assert_eq!(shop_hint_key("GAME_MENU_TAB_LEFT", true, false), Some(0x51));
+        assert_eq!(shop_hint_key("GAME_MENU_TAB_RIGHT_ALT", true, false), Some(0x45));
+        assert_eq!(shop_hint_key("GAME_MENU_ACCEPT", false, true), Some(0x20));
+        assert_eq!(shop_hint_key("GAME_MENU_ACCEPT", true, false), None);
+        assert_eq!(shop_hint_key("GAME_MENU_TAB_LEFT", false, true), None);
+        assert_eq!(shop_hint_key("SHOP_BUY", true, true), None);
     }
 
     #[test]
