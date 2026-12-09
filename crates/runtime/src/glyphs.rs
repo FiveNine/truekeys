@@ -390,6 +390,9 @@ fn combined_icon(st: &mut State, token: &str) -> Option<u32> {
 
 /// The keycap icon for `action` in the current state (None: no key, or no keycap for it).
 fn keycap_for(st: &mut State, action: &str, token: &str) -> Option<u32> {
+    if action == "GAME_MENU_ACCEPT" && truekeys_controls::runtime::weight_hint() {
+        return st.keycaps.iter().position(|&key| key == 0x20).map(|i| icons::KEYCAP_BASE + i as u32);
+    }
     let state = st.state;
     // A `layer:` section that is on (the radio menu's [radio]) decides first; a wheel notch there
     // shows the scroll wheel picture. Not cached: layers come and go.

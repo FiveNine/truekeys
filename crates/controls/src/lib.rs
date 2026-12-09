@@ -32,6 +32,7 @@ mod meter;
 mod meter_font;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod toast;
+mod training;
 mod ui;
 mod peek;
 mod weapons;
@@ -185,6 +186,11 @@ mod game {
         mappings_in(base, hooks::PAD_ONE, id)
     }
 
+    fn action_active(base: usize, id: usize) -> bool {
+        // SAFETY: the title is mapped and mappings() validates the current list.
+        unsafe { mappings(base, id) }.into_iter().any(|mapping| crate::peek::r8(mapping + 0x41) == 1)
+    }
+
     /// [`mappings`] of the action in the control object at `pad_rva`.
     unsafe fn mappings_in(base: usize, pad_rva: usize, id: usize) -> Vec<usize> {
         let Some(st) = hooks::action_state_in(base, pad_rva, id) else { return Vec::new() };
@@ -292,6 +298,8 @@ mod game {
         kb_dev: u8,
         /// Keys the mod holds down in the game's input queue (key: targets, native mouse buttons).
         virt_down: Vec<u16>,
+        training: crate::training::Training,
+        training_scan_at: u64,
         key_taps: Vec<(u16, u64, u64)>,
         /// Settings `<` / `>` and slider steps still to press (menu.rs), and when the next may go.
         lr_queue: i32,
@@ -1641,6 +1649,24 @@ mod game {
             k.phone_scan_at = now + 50;
         }
         let phone_here = k.phone_on;
+        let training_ready = world && focus.is_some() && state == "foot" && !phone_here && !minigame
+            && !held.contains(&0xA2); // Left Ctrl quits the exercise by default.
+        if !training_ready {
+            k.training.weight_open = false;
+            k.training_scan_at = 0;
+        } else if now >= k.training_scan_at {
+            k.training.weight_open = action_active(base, 0x1A9) && crate::menu::weight_selection_open(base);
+            k.training_scan_at = now + 80;
+        }
+        let enter = 0x0D;
+        let weight_alias = k.training.weight_open && k.kb_dev < 32
+            && k.cfg.keybind.iter().any(|(action, code)| action == "GAME_MENU_ACCEPT" && *code == enter);
+        runtime::set_weight_hint(weight_alias);
+        let confirm_weight = k.training.confirm_weight(
+            table.0[0x20] & KEY_DOWN != 0,
+            weight_alias && table.0[usize::from(enter)] & KEY_DOWN == 0,
+            || action_active(base, 0x1A9) && crate::menu::weight_selection_open(base),
+        );
         let phone_click = held.contains(&0x01);
         if !phone_here {
             k.phone_accept_until = 0;
@@ -1763,6 +1789,9 @@ mod game {
         let mut new_presses: Vec<(u16, Vec<Target>)> = Vec::new();
         // Keys the mod presses in the game's input queue this tick.
         let mut virt: Vec<u16> = phone_nav_key.into_iter().collect();
+        if confirm_weight {
+            virt.push(enter);
+        }
         let mut weapon_ops: Vec<config::WeaponOp> = Vec::new();
         if let Some(menu) = phone_menu.as_deref() {
             for code in [0x01, 0x02, config::WHEEL_UP, config::WHEEL_DOWN] {
@@ -2878,6 +2907,8 @@ mod game {
                 mg_ptr: (0.0, 0.0),
                 kb_dev: 0xFF,
                 virt_down: Vec::new(),
+                training: Default::default(),
+                training_scan_at: 0,
                 key_taps: Vec::new(),
                 lr_queue: 0,
                 lr_next: 0,
@@ -2990,6 +3021,15 @@ mod game {
 
         static STARTED: AtomicBool = AtomicBool::new(false);
         static SLOW_AT: AtomicU64 = AtomicU64::new(0);
+        static WEIGHT_HINT: AtomicBool = AtomicBool::new(false);
+
+        pub(crate) fn set_weight_hint(open: bool) {
+            WEIGHT_HINT.store(open, Ordering::Relaxed);
+        }
+
+        pub fn weight_hint() -> bool {
+            WEIGHT_HINT.load(Ordering::Relaxed)
+        }
         /// The `layer:` sections on now, as name hashes (for the keycaps: glyphs.rs).
         static LAYERS: [core::sync::atomic::AtomicU32; 8] = [const { core::sync::atomic::AtomicU32::new(0) }; 8];
 
