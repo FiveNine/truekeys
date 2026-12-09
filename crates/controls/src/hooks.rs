@@ -157,6 +157,58 @@ fn find(state: usize) -> Option<(usize, f32, f32)> {
     })
 }
 
+// --- Trigger pressure ----------------------------------------------------------------------
+
+/// The trigger pressure meter's level (f32 bits, 0..1; 1 = full, nothing scaled).
+static PRESSURE: AtomicU32 = AtomicU32::new(0x3F80_0000);
+/// The level one frame before: the game's "previous" value is scaled with it, so raising the meter
+/// from zero shows as a new press (previous 0, now not).
+static PRESSURE_PREV: AtomicU32 = AtomicU32::new(0x3F80_0000);
+/// The action states (`action+0xD0`) whose analog value the meter scales, whatever pressed them
+/// (the mod or a native key). A press still counts as one, except at (about) zero: RELEASED_AT.
+static PRESSURE_STATES: [AtomicUsize; 32] = [const { AtomicUsize::new(0) }; 32];
+static PRESSURE_N: AtomicUsize = AtomicUsize::new(0);
+
+/// The meter's level for this frame (called once per per-frame step).
+pub fn set_pressure(level: f32) {
+    let level = if level.is_finite() { level.clamp(0.0, 1.0) } else { 1.0 };
+    PRESSURE_PREV.store(PRESSURE.swap(level.to_bits(), Ordering::Relaxed), Ordering::Relaxed);
+}
+
+/// The states the meter scales from now on (at most 32).
+pub fn set_pressure_states(states: &[usize]) {
+    let n = states.len().min(PRESSURE_STATES.len());
+    PRESSURE_N.store(0, Ordering::Release);
+    for (slot, &s) in PRESSURE_STATES.iter().zip(states.iter().take(n)) {
+        slot.store(s, Ordering::Relaxed);
+    }
+    PRESSURE_N.store(n, Ordering::Release);
+}
+
+/// At or below this level a pressure action counts as not pressed.
+pub const RELEASED_AT: f32 = 0.02;
+
+/// A level as the actions get it: at or below RELEASED_AT, 0 (let go).
+#[inline]
+fn effective(bits: u32) -> f32 {
+    let m = f32::from_bits(bits);
+    if m <= RELEASED_AT { 0.0 } else { m }
+}
+
+/// The meter's (now, one frame before) levels if it scales `state` (and either isn't full).
+#[inline]
+fn pressure_for(state: usize) -> Option<(f32, f32)> {
+    let n = PRESSURE_N.load(Ordering::Acquire);
+    if n == 0 {
+        return None;
+    }
+    let (m, p) = (effective(PRESSURE.load(Ordering::Relaxed)), effective(PRESSURE_PREV.load(Ordering::Relaxed)));
+    if m >= 1.0 && p >= 1.0 {
+        return None;
+    }
+    PRESSURE_STATES[..n].iter().any(|s| s.load(Ordering::Relaxed) == state).then_some((m, p))
+}
+
 fn further(a: f32, b: f32) -> f32 {
     if b.abs() > a.abs() {
         b
@@ -232,7 +284,19 @@ unsafe fn row(count: u32, rows: *const Row, index: u32, state: *const u8, counte
             learn::source(state as usize, src);
         }
     }
-    let Some(slot) = find_slot(state as usize) else { return original };
+    let pressure = pressure_for(state as usize);
+    let Some(slot) = find_slot(state as usize) else {
+        // A pressure action the mod doesn't drive (a native key): its values scaled, the rest
+        // (history included) as the game has it.
+        let Some((m, p)) = pressure else { return original };
+        let mut copy = original.read_unaligned();
+        copy[1] = (f32::from_bits(copy[1]) * m).to_bits();
+        copy[3] = (f32::from_bits(copy[3]) * p).to_bits();
+        let cell = &CELLS[CELL_AT.fetch_add(1, Ordering::Relaxed) % CELLS.len()];
+        let out = cell.0.get();
+        (*out).row = copy;
+        return out.cast::<Row>().cast_const();
+    };
     let id = slot.id.load(Ordering::Relaxed) as usize;
     let cur = f32::from_bits(slot.cur.load(Ordering::Relaxed));
     let prev = f32::from_bits(slot.prev.load(Ordering::Relaxed));
@@ -240,6 +304,12 @@ unsafe fn row(count: u32, rows: *const Row, index: u32, state: *const u8, counte
         c.fetch_add(1, Ordering::Relaxed);
     }
     let mut copy = original.read_unaligned();
+    // The game's own values of a pressure action at the meter's level (the mod's `*level` values
+    // have it already).
+    if let Some((m, p)) = pressure {
+        copy[1] = (f32::from_bits(copy[1]) * m).to_bits();
+        copy[3] = (f32::from_bits(copy[3]) * p).to_bits();
+    }
     if cur != 0.0 {
         copy[0] = SOURCE;
     }
@@ -283,6 +353,11 @@ unsafe extern "system" fn digital_press(action: *const u8) -> bool {
     if native(action) {
         if !action.is_null() {
             learn::hit(action as usize + 0xD0);
+            // A pressure action with the meter at (about) zero: let go, so raising the meter again
+            // is a new press (the gym's next rep without clicking again).
+            if pressure_for(action as usize + 0xD0).is_some_and(|(m, _)| m == 0.0) {
+                return false;
+            }
         }
         return true;
     }
