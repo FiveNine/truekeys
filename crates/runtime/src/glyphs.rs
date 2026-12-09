@@ -472,7 +472,7 @@ unsafe extern "system" fn icon_resolve(this: usize, token: *const u8, list: *mut
         keycap_for(st, &action, &text)
     };
     match cap {
-        Some(id) if r == 0 || count == 0 || id == BOTH_BUTTONS_ICON => {
+        Some(id) if r == 0 || count == 0 => {
             list.write(id);
             count_at.write(1);
             kind_at.write(5);

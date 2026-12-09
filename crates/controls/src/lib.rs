@@ -300,7 +300,6 @@ mod game {
         virt_down: Vec<u16>,
         training: crate::training::Training,
         training_scan_at: u64,
-        training_drove_release: bool,
         key_taps: Vec<(u16, u64, u64)>,
         /// Settings `<` / `>` and slider steps still to press (menu.rs), and when the next may go.
         lr_queue: i32,
@@ -1653,14 +1652,10 @@ mod game {
         let training_ready = world && focus.is_some() && state == "foot" && !phone_here && !minigame
             && !held.contains(&0xA2); // Left Ctrl quits the exercise by default.
         if !training_ready {
-            k.training.cancel_context();
+            k.training.weight_open = false;
             k.training_scan_at = 0;
         } else if now >= k.training_scan_at {
-            let weight_open = action_active(base, 0x1A9) && crate::menu::weight_selection_open(base);
-            k.training.observe(now, weight_open, || {
-                action_active(base, 0x28A) // MINIGAME_QUIT
-                    && crate::training::RELEASE_ACTIONS.into_iter().all(|id| action_active(base, id))
-            });
+            k.training.weight_open = action_active(base, 0x1A9) && crate::menu::weight_selection_open(base);
             k.training_scan_at = now + 80;
         }
         let enter = 0x0D;
@@ -2223,19 +2218,6 @@ mod game {
             k.stats = [0.0; 6];
             k.stats_at = now;
         }
-
-        // The pressure meter owns the triggers while it is in use or set below full pressure.
-        let automatic_release = !pressure_down && k.throttle >= 1.0;
-        let effort = k.training.release(now, automatic_release, held.contains(&0x01) && held.contains(&0x02));
-        if let Some(effort) = effort {
-            for id in crate::training::RELEASE_ACTIONS {
-                let value = values.entry(id).or_insert(0.0);
-                *value = value.max(effort);
-            }
-        } else if k.training_drove_release {
-            crate::training::end_release(&mut k.last, &mut k.hist);
-        }
-        k.training_drove_release = effort.is_some();
 
         // Publish: every action with a value now or last tick (so "just released" reads right).
         let mut drive = Vec::new();
@@ -2927,7 +2909,6 @@ mod game {
                 virt_down: Vec::new(),
                 training: Default::default(),
                 training_scan_at: 0,
-                training_drove_release: false,
                 key_taps: Vec::new(),
                 lr_queue: 0,
                 lr_next: 0,
