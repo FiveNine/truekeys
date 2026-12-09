@@ -186,12 +186,13 @@ mod game {
         mappings_in(base, hooks::PAD_ONE, id)
     }
 
+    fn action_active(base: usize, id: usize) -> bool {
+        // SAFETY: the title is mapped and mappings() validates the current list.
+        unsafe { mappings(base, id) }.into_iter().any(|mapping| crate::peek::r8(mapping + 0x41) == 1)
+    }
+
     fn picker_is_active(base: usize) -> bool {
-        let active = |id| {
-            // SAFETY: the title is mapped and mappings() validates the current list.
-            unsafe { mappings(base, id) }.into_iter().any(|mapping| crate::peek::r8(mapping + 0x41) == 1)
-        };
-        active(0x1A9) && !active(0x29E) && crate::menu::item_picker_open(base)
+        action_active(base, 0x1A9) && !action_active(base, 0x29E) && crate::menu::item_picker_open(base)
     }
 
     /// [`mappings`] of the action in the control object at `pad_rva`.
@@ -1655,7 +1656,9 @@ mod game {
         let phone_here = k.phone_on;
         let space = table.0[0x20] & KEY_DOWN != 0;
         let enter = 0x0D;
-        if !(world && focus.is_some() && state == "foot" && !phone_here && !minigame) {
+        let picker_ready = world && focus.is_some() && state == "foot" && !phone_here && !minigame
+            && !held.contains(&0xA2); // Left Ctrl cancels by default.
+        if !picker_ready {
             k.picker_open = false;
             k.picker_scan_at = 0;
         } else if now >= k.picker_scan_at || k.picker_confirm.fresh_press(space) {

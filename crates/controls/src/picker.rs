@@ -43,6 +43,7 @@ mod tests {
         assert!(!confirm.update(true, true, || panic!("Space was already held")));
         assert!(!confirm.update(false, true, || false));
         assert!(confirm.update(true, true, || true));
+        assert!(confirm.update(true, true, || true));
         assert!(!confirm.update(true, true, || false));
         assert!(!confirm.update(true, true, || panic!("the picker reopened with Space held")));
     }
