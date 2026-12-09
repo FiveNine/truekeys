@@ -62,6 +62,9 @@ const RIGHT_SCROLL_ICON: u32 = 2001;
 const W_SCROLL_ICON: u32 = 2002;
 /// The Left and Right arrow keycaps side by side (EXTRA 2003).
 const ARROWS_LR_ICON: u32 = 2003;
+/// Both mouse buttons on one mouse (EXTRA 2004): a prompt asking for two actions that are the
+/// left and the right button (the gym's lift: LT + RT).
+const BOTH_BUTTONS_ICON: u32 = 2004;
 /// (action a prompt asks for, the action the ini binds for that input in a layer).
 const SAME_INPUT: &[(&str, &str)] = &[("GAME_MENU_RIGHT_AXIS_Y", "HUD_QUICK_SELECT_RIGHT_AXIS_Y")];
 
@@ -243,10 +246,13 @@ unsafe extern "system" fn icon_list(a: usize, list: *mut u32, c: usize, d: usize
                 refresh(st);
                 n = (list.cast::<u8>().add(0x18).cast::<u32>().read() as usize).min(6);
                 let mut shown = [0u32; 6];
+                let confirm_hint = n == 1 && st.url.is_some()
+                    && (truekeys_controls::runtime::picker_space_hint() || truekeys_controls::runtime::shop_hints().1);
                 for idx in 0..n {
                     let id = list.add(idx).read();
                     saved[idx] = id;
-                    let to = st.map.iter().find(|(from, _)| *from == id).map_or(id, |&(_, to)| to);
+                    let confirm_cap = if confirm_hint { icons::picker_accept_keycap(&st.keycaps, id) } else { None };
+                    let to = confirm_cap.unwrap_or_else(|| st.map.iter().find(|(from, _)| *from == id).map_or(id, |&(_, to)| to));
                     shown[idx] = to;
                     list.add(idx).write(to);
                 }
@@ -360,8 +366,36 @@ fn log_unknown(token: &str, site: &str, found: impl core::fmt::Display) {
     }
 }
 
+/// The key the player presses for `action` now (in this state, else in any).
+fn key_now(st: &State, action: &str) -> Option<u16> {
+    icons::key_for_action(&st.cfg, st.state, action).or_else(|| icons::key_for_action_anywhere(&st.cfg, action))
+}
+
+/// A picture for a token naming several actions (`INPUTHC_0x..,INPUTHC_0x..`) pressed together,
+/// when their keys have one: the left + right mouse buttons -> both buttons lit.
+fn combined_icon(st: &mut State, token: &str) -> Option<u32> {
+    let body = token.trim_start_matches('~');
+    let body = &body[..body.find(['~', '|']).unwrap_or(body.len())];
+    if !body.contains(',') {
+        return None;
+    }
+    let mut keys: Vec<u16> = body.split(',').filter_map(token_action).filter_map(|a| key_now(st, &a)).collect();
+    keys.sort_unstable();
+    keys.dedup();
+    let (left, right) = (crate::config::key_code("Mouse1")?, crate::config::key_code("Mouse2")?);
+    let icon = (keys.len() == 2 && keys.contains(&left) && keys.contains(&right)).then_some(BOTH_BUTTONS_ICON)?;
+    if st.logged_tokens.len() < 300 && !st.logged_tokens.iter().any(|t| t == token) {
+        st.logged_tokens.push(String::from(token));
+        log::line(format_args!("keycaps: token {token} in {} -> both mouse buttons, icon {icon}", st.state));
+    }
+    Some(icon)
+}
+
 /// The keycap icon for `action` in the current state (None: no key, or no keycap for it).
 fn keycap_for(st: &mut State, action: &str, token: &str) -> Option<u32> {
+    if action == "GAME_MENU_ACCEPT" && truekeys_controls::runtime::picker_space_hint() {
+        return icons::space_keycap(&st.keycaps);
+    }
     let state = st.state;
     // A `layer:` section that is on (the radio menu's [radio]) decides first; a wheel notch there
     // shows the scroll wheel picture. Not cached: layers come and go.
@@ -382,6 +416,9 @@ fn keycap_for(st: &mut State, action: &str, token: &str) -> Option<u32> {
         } else {
             st.keycaps.iter().position(|&c| c == key).map(|i| icons::KEYCAP_BASE + i as u32)
         };
+    }
+    if let Some(icon) = combined_icon(st, token) {
+        return Some(icon);
     }
     let (tabs, accept) = truekeys_controls::runtime::shop_hints();
     if let Some(key) = icons::shop_hint_key(action, tabs, accept) {
@@ -483,6 +520,11 @@ unsafe extern "system" fn button_icon(input: u32, a: u8, b: u8) -> i32 {
     if st.url.is_none() {
         return id;
     }
+    if id == 30 && truekeys_controls::runtime::picker_space_hint() {
+        if let Some(keycap) = icons::picker_accept_keycap(&st.keycaps, id as u32) {
+            return keycap as i32;
+        }
+    }
     let Some(&(_, mut to)) = st.map.iter().find(|(from, _)| *from == id as u32) else { return id };
     let state = st.state;
     // The throttle key (W, whose wheel sets the level): "W + wheel" on the prompts built here (the
@@ -490,7 +532,6 @@ unsafe extern "system" fn button_icon(input: u32, a: u8, b: u8) -> i32 {
     let key = to.checked_sub(icons::KEYCAP_BASE).and_then(|i| st.keycaps.get(i as usize).copied());
     if key == Some(0x57) && icons::wheel_level_key(&st.cfg, state) == Some(0x57) {
         to = W_SCROLL_ICON;
-        truekeys_controls::runtime::note_rev_prompt();
     }
     drop(guard);
     // How often prompts are built here (once, or every frame while shown): the first calls, timed.

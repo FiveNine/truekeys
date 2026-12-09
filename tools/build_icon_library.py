@@ -27,7 +27,7 @@ Writes <out>/input_icons_truekeys.gfx and <out>/input_icons_truekeys.txt (class 
 """
 import argparse, os, struct, sys, zlib
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -53,6 +53,7 @@ EXTRA = {
     2001: ('mouse_right', 'mouse_scroll'),   # right button held + wheel (the radio menu's rail)
     2002: {'pair': ('keycap:W', 'mouse_scroll_vertical')},   # W held + wheel (the throttle level)
     2003: {'pair': ('keycap:Left', 'keycap:Right')},   # Left / Right arrows (the phone photos' previous / next image)
+    2004: ('mouse_right', 'mirror:mouse_right'),   # both buttons held (the gym's lift: LT + RT)
 }
 # Every icon number the game's library has (Main's statics), in order.
 GAME_ICONS = sorted(list(PAD) + STICKS)
@@ -85,6 +86,14 @@ def bigger(im, scale=1.2):
     out = Image.new('RGBA', im.size, (0, 0, 0, 0))
     out.alpha_composite(part, ((im.width - part.width) // 2, (im.height - part.height) // 2))
     return out
+
+
+def part_image(keyboard, part):
+    """A Kenney keyboard & mouse picture; `mirror:<name>` flipped left to right (the mouse is
+    symmetric: the right button lit, mirrored, is the left button lit)."""
+    if part.startswith('mirror:'):
+        return ImageOps.mirror(part_image(keyboard, part[len('mirror:'):]))
+    return Image.open(os.path.join(keyboard, part + '.png')).convert('RGBA')
 
 
 def lit(*ims):
@@ -160,7 +169,7 @@ def pictures(glyphs, pack):
             out.append((n, fit(pair(*parts, right_h=40 if keys else 46)), ' + '.join(name['pair'])))
             continue
         if isinstance(name, tuple):
-            img = lit(*(Image.open(os.path.join(keyboard, part + '.png')).convert('RGBA') for part in name))
+            img = lit(*(part_image(keyboard, part) for part in name))
             name = ' + '.join(name)
         else:
             img = Image.open(os.path.join(keyboard, name + '.png')).convert('RGBA')

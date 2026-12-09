@@ -193,10 +193,11 @@ const PAD = [
 // Per state: keys { id: [label, cat] }, mouse { lmb, rmb, mmb, wheel, move }: [label, cat].
 const S = {};
 S.foot = {
-  name: "On foot", note: "Walking, running, interacting. The base layer for every other state.",
+  name: "On foot", note: "The base layer for every other state. Tap Alt, then mouse up / down: trigger pressure (gym, minigames).",
   keys: {
     W: ["Move", "move"], A: ["Move", "move"], S: ["Move", "move"], D: ["Move", "move"],
     LShift: ["Sprint", "move"], Space: ["Jump / climb", "move"], LCtrl: ["Crouch", "move"], Backspace: ["Rest", "action"],
+    LAlt: ["Trigger pressure (tap)", "action"],
     E: ["Interact / talk / loot", "action"], F: ["Enter vehicle", "action"], Q: ["Cover", "action"],
     R: ["Reload / grab (unarmed) / doors", "combat"], G: ["Quick throw", "combat"], T: ["Detonate", "combat"],
     Tab: ["Weapon wheel (hold)", "combat"], X: ["Holster", "combat"], CapsLock: ["Focus mode", "combat"],
@@ -228,9 +229,10 @@ S.wheel = {
   mouse: { lmb: ["Equip hovered item", "combat"], rmb: ["Weapons / items view", "menu"], mmb: ["—", ""], wheel: ["Worn item style", "action"], move: ["Point at a slot", "menu"] },
 };
 S.car = {
-  name: "Car & motorbike", note: "Any land vehicle. Q: radio menu. On a rev prompt (W + wheel) the wheel sets the throttle, W applies it.",
+  name: "Car & motorbike", note: "Any land vehicle. Q: radio menu. Tap Alt, then mouse up / down: how hard W presses (revving).",
   keys: {
     W: ["Drive / throttle", "vehicle"], S: ["Brake / reverse", "vehicle"], A: ["Steer left", "vehicle"], D: ["Steer right", "vehicle"],
+    LAlt: ["Trigger pressure (tap)", "action"],
     Space: ["Handbrake", "vehicle"], Num8: ["Lean forward (bike)", "vehicle"], Num5: ["Lean back (bike)", "vehicle"],
     F: ["Exit vehicle", "action"], E: ["Lock on to a person (hold)", "action"], G: ["Horn", "vehicle"], H: ["Lights", "vehicle"], X: ["Duck", "vehicle"], B: ["Boost", "vehicle"],
     Comma: ["Previous station", "menu"], Period: ["Next station", "menu"],
@@ -238,7 +240,7 @@ S.car = {
     Left: ["Indicator left", "vehicle"], Right: ["Indicator right", "vehicle"],
     C: ["Look behind", "camera"], V: ["Camera view", "camera"], N: ["Phone (hold: Waink app)", "menu"], M: ["Map", "menu"], Esc: ["Pause", "menu"],
   },
-  mouse: { lmb: ["Shoot / E held: greet / radio menu: on-off", "combat"], rmb: ["Aim / E held: taunt / radio menu: hold + wheel = tabs", "combat"], mmb: ["Look behind", "camera"], wheel: ["Vehicle weapon / radio: station / rev prompt: throttle", "combat"], move: ["Look around", "camera"] },
+  mouse: { lmb: ["Shoot / E held: greet / radio menu: on-off", "combat"], rmb: ["Aim / E held: taunt / radio menu: hold + wheel = tabs", "combat"], mmb: ["Look behind", "camera"], wheel: ["Vehicle weapon / radio: station", "combat"], move: ["Look around", "camera"] },
 };
 S.radio = {
   name: "Radio menu", note: "In a car: Q opens it and it stays open while you drive (WASD still steer); Q again or getting out closes it. The mouse works it, without shooting or aiming.",

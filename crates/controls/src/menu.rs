@@ -298,6 +298,44 @@ fn visible(base: usize, w: usize) -> bool {
     obj(base, w) && r32(w + 0x148) & 0x400 == 0 && r8(w + 0x155) == 1
 }
 
+// Food, drinks and workout weights share a picker. Its list flags and the
+// number of rows are item data and can change as new items come into view.
+pub fn item_picker_open(base: usize) -> bool {
+    for system in &SYSTEMS {
+        let ui = system.load(Ordering::Acquire);
+        if !ptr(ui) || r64(ui) != base + UI_VTABLE {
+            continue;
+        }
+        let entries = stack(ui);
+        let [(1, screens)] = entries.as_slice() else { continue };
+        let wrapper = r64(*screens);
+        if !ptr(wrapper) || r8(wrapper + 8) != 0 {
+            continue;
+        }
+        let node = r64(wrapper);
+        let (_, count_at, list_at, _) = layout(false);
+        if !obj(base, node) || r64(node) != base + 0x061B_9F10 || !focus_active(node)
+            || r16(node + count_at) != 0 || r32(node + list_at) == 0
+        {
+            continue;
+        }
+        let Some(root) = widget_of(r64(node + 0x30)) else { continue };
+        if !picker_widget_visible(base, root) || r64(root) != base + 0x0631_1FE0 || r32(root + 0x16C) != 1 {
+            continue;
+        }
+        let children = r64(root + 0x170);
+        let list = if ptr(children) { r64(children) } else { 0 };
+        if picker_widget_visible(base, list) && r64(list) == base + 0x0631_B060 {
+            return true;
+        }
+    }
+    false
+}
+
+fn picker_widget_visible(base: usize, widget: usize) -> bool {
+    obj(base, widget) && crate::picker::widget_visible(r32(widget + 0x148), r8(widget + 0x155))
+}
+
 fn focus_active(node: usize) -> bool {
     ptr(node) && {
         let p = r64(node + 0x48);
