@@ -78,6 +78,10 @@ mod game {
     use core::fmt::Write as _;
     use core::sync::atomic::{AtomicI32, AtomicIsize, Ordering};
 
+    /// A Settings left / right step: the native key held this long, then this long up before the next.
+    const LR_HOLD_MS: u64 = 90;
+    const LR_GAP_MS: u64 = 55;
+
     use host::sys::{self, File, WidePath};
 
     use crate::camera;
@@ -281,6 +285,9 @@ mod game {
         /// Keys the mod holds down in the game's input queue (key: targets, native mouse buttons).
         virt_down: Vec<u16>,
         key_taps: Vec<(u16, u64, u64)>,
+        /// Settings `<` / `>` and slider steps still to press (menu.rs), and when the next may go.
+        lr_queue: i32,
+        lr_next: u64,
         /// Keys whose `toggle:` targets are on (the key, those targets), until pressed again or
         /// the state changes.
         toggled: Vec<(u16, Vec<Target>)>,
@@ -1545,8 +1552,24 @@ mod game {
         // Menus (not the map): the pointer moves the focus (menu.rs). A left click only goes through
         // over something the pointer can focus (as the pointer last found it).
         let menu_here = k.menu_ok && k.cfg.mouse.menu_hover && state == "menu" && !on_map && focus.is_some();
-        if menu_here && k.menu_on && k.cfg.mouse.menu_click_on_item && !crate::menu::click_allowed() {
+        crate::menu::set_button(menu_here && k.menu_on && held.contains(&0x01));
+        // Settings `<` / `>`, slider bars and the scrollbar take the left button instead of accept.
+        let on_control = menu_here && k.menu_on && crate::menu::on_control();
+        if on_control || (menu_here && k.menu_on && k.cfg.mouse.menu_click_on_item && !crate::menu::click_allowed()) {
             held.retain(|&c| c != 0x01);
+        }
+        // Their left / right steps: the native Left / Right keys, one press at a time.
+        if menu_here && k.menu_on {
+            k.lr_queue = (k.lr_queue + crate::menu::take_lr()).clamp(-10, 10);
+        } else {
+            k.lr_queue = 0;
+        }
+        if k.lr_queue != 0 && now >= k.lr_next {
+            if let Some(code) = config::key_code(if k.lr_queue > 0 { "Right" } else { "Left" }) {
+                k.key_taps.push((code, now, now + LR_HOLD_MS));
+            }
+            k.lr_next = now + LR_HOLD_MS + LR_GAP_MS;
+            k.lr_queue -= k.lr_queue.signum();
         }
         let aim = k.cfg.aim_key.is_some_and(|a| held.contains(&a));
         let mut chain = k.cfg.chain(state, aim);
@@ -2504,7 +2527,14 @@ mod game {
             let block = camera::LAST_BLOCK.load(Ordering::Relaxed);
             let z = if crate::peek::ptr(block) { crate::peek::rf32(block + 0x20) } else { 1.0 };
             if z.is_finite() && z > 0.02 && z < 0.95 {
-                tap(k, if op == WeaponOp::Next { "SNIPER_ZOOM_OUT_SECONDARY" } else { "SNIPER_ZOOM_IN_SECONDARY" });
+                // Scopes read the _SECONDARY pair, binoculars the _ONLY pair (#22).
+                let (secondary, only) = if op == WeaponOp::Next {
+                    ("SNIPER_ZOOM_OUT_SECONDARY", "SNIPER_ZOOM_OUT_ONLY")
+                } else {
+                    ("SNIPER_ZOOM_IN_SECONDARY", "SNIPER_ZOOM_IN_ONLY")
+                };
+                tap(k, secondary);
+                tap(k, only);
                 return;
             }
         }
@@ -2697,6 +2727,8 @@ mod game {
                 kb_dev: 0xFF,
                 virt_down: Vec::new(),
                 key_taps: Vec::new(),
+                lr_queue: 0,
+                lr_next: 0,
                 toggled: Vec::new(),
                 map_open: false,
                 map_step_ms: 0,
