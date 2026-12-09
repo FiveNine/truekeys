@@ -1,6 +1,6 @@
 //! Debug tools on two keys (research tools first written by Night6767), files next to the game:
 //!
-//! - **F7**: `truekeys-dump-<n>.txt`, read only: what the plug-in sees now (state, keys, layers),
+//! - **F11**: `truekeys-dump-<n>.txt`, read only: what the plug-in sees now (state, keys, layers),
 //!   every mapping of the game's controls grouped by its input context (active contexts first),
 //!   the camera's look block, and the weapon slots / inventory. In a menu also the menus' focus
 //!   trees (`truekeys-menu-tree-<n>.txt`, menu.rs). And a scan of the process memory for
@@ -34,7 +34,7 @@ const STEPS: usize = 0x065B_4E00;
 const THRESHOLD: usize = 0x065B_4F20;
 
 pub struct Dev {
-    f7: bool,
+    f11: bool,
     f8: bool,
     dumps: u32,
     rec: Option<Rec>,
@@ -68,18 +68,18 @@ static NAMES_N: AtomicU32 = AtomicU32::new(0);
 
 impl Dev {
     pub const fn new() -> Self {
-        Dev { f7: false, f8: false, dumps: 0, rec: None, write_watch: false }
+        Dev { f11: false, f8: false, dumps: 0, rec: None, write_watch: false }
     }
 
-    /// Whether F7 / F8 changed since the last call to [`Dev::keys`].
-    pub fn wants(&self, f7: bool, f8: bool) -> bool {
-        f7 != self.f7 || f8 != self.f8
+    /// Whether F11 / F8 changed since the last call to [`Dev::keys`].
+    pub fn wants(&self, f11: bool, f8: bool) -> bool {
+        f11 != self.f11 || f8 != self.f8
     }
 
-    /// F7 / F8 presses (with the game's window in front). Returns log lines.
-    pub fn keys(&mut self, base: usize, f7: bool, f8: bool, header: &str, hashes: &[u32], name_of: &dyn Fn(u32) -> String, extra: &mut dyn FnMut(&mut Vec<String>)) -> Vec<String> {
+    /// F11 / F8 presses (with the game's window in front). Returns log lines.
+    pub fn keys(&mut self, base: usize, f11: bool, f8: bool, header: &str, hashes: &[u32], name_of: &dyn Fn(u32) -> String, extra: &mut dyn FnMut(&mut Vec<String>)) -> Vec<String> {
         let mut log = Vec::new();
-        if f7 && !self.f7 {
+        if f11 && !self.f11 {
             self.dumps += 1;
             let n = self.dumps;
             let mut out = alloc::vec![String::from(header)];
@@ -90,7 +90,7 @@ impl Dev {
             crate::menu::ask_dump();
             let scan = names_start(base, hashes);
             log.push(alloc::format!(
-                "F7 dump {n}: truekeys-dump-{n}.txt ({}); menu trees asked; name scan {}",
+                "F11 dump {n}: truekeys-dump-{n}.txt ({}); menu trees asked; name scan {}",
                 if ok { "written" } else { "FAILED" },
                 if scan { "started (truekeys-names-*.txt when done)" } else { "already running" }
             ));
@@ -141,7 +141,7 @@ impl Dev {
                 }
             }
         }
-        self.f7 = f7;
+        self.f11 = f11;
         self.f8 = f8;
         log
     }
@@ -359,7 +359,7 @@ fn camera_block(base: usize, out: &mut Vec<String>) {
     }
 }
 
-// --- INPUT_ name scan (F7), on a thread of its own ---------------------------------------------
+// --- INPUT_ name scan (F11), on a thread of its own ---------------------------------------------
 
 struct ScanArgs {
     hashes: Vec<u32>,

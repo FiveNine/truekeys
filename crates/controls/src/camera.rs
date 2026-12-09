@@ -220,7 +220,7 @@ pub static NATIVE_Y_FACTOR: core::sync::atomic::AtomicU32 = core::sync::atomic::
 /// look input can't keep turning after the input stops. The mouse itself is added after that ramp,
 /// so it doesn't coast either way; this is for hosts that also feed the stick.
 pub static NO_COAST: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-/// The look block filled last (for the F7 dump).
+/// The look block filled last (for the F11 dump).
 pub static LAST_BLOCK: AtomicUsize = AtomicUsize::new(0);
 static LOOK_BASE: AtomicUsize = AtomicUsize::new(0);
 /// The last block given movement: (block, when us, dx, dy).

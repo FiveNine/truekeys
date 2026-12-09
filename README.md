@@ -156,7 +156,7 @@ these copies on Uninstall.
 - **Settings with the mouse:** click `<` or `>` on a row to change its value (hold to repeat),
   drag along a 1-10 bar to set it, and drag the scrollbar right of the list to scroll. These send
   the native Left / Right keys, so they work wherever the arrow keys do.
-- **F7 / F8** (for finding things out): F7 writes `truekeys-dump-<n>.txt` (the game's controls by
+- **F11 / F8** (for finding things out): F11 writes `truekeys-dump-<n>.txt` (the game's controls by
   input context, the camera, the inventory), the menus' focus trees (`truekeys-menu-tree-<n>.txt`)
   and an `INPUT_` name scan (`truekeys-names-<n>.txt`); F8 starts and stops an input recording,
   `truekeys-timeline-<n>.txt`. Notes behind these: [docs/research](docs/research/native-input-notes.md).

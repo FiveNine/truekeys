@@ -412,7 +412,7 @@ unsafe extern "system" fn equip_seen(mgr: usize, guid: *const [u64; 2], slot: u3
     f(mgr, guid, slot, opts)
 }
 
-/// Dump lines (F7): the items found and the slots.
+/// Dump lines (F11): the items found and the slots.
 pub fn dump(base: usize, slots: &Slots, out: &mut Vec<String>) {
     out.push(String::from("== WEAPONS: right-hand items in the inventory (ECS 0x26)"));
     for (n, i) in scan(base).iter().enumerate() {
