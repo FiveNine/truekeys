@@ -144,6 +144,9 @@ pub struct Mouse {
     /// The plug-in's own menu pointer (when the host hides the cursor): share of the window per
     /// mouse count, x 1920.
     pub menu_pointer_speed: f32,
+    /// Vehicles: the follow camera's auto-center (camera.rs): 0 on (the game's), 1 off, 2 auto
+    /// (held for a moment after the mouse moves).
+    pub vehicle_auto_center: u8,
 }
 
 impl Default for Mouse {
@@ -162,6 +165,7 @@ impl Default for Mouse {
             menu_click_on_item: true,
             menu_cursor: true,
             menu_pointer_speed: 1.0,
+            vehicle_auto_center: 1,
         }
     }
 }
@@ -709,6 +713,14 @@ impl Config {
             "menu_cursor" => m.menu_cursor = flag()?,
             "menu_pointer_speed" => m.menu_pointer_speed = num(0.05, 10.0)?,
             "zoom_scale" => m.zoom_scale = flag()?,
+            "vehicle_auto_center" => {
+                m.vehicle_auto_center = match value.to_ascii_lowercase().as_str() {
+                    "on" | "true" | "1" | "yes" => 0,
+                    "off" | "false" | "0" | "no" => 1,
+                    "auto" => 2,
+                    _ => return Err(alloc::format!("{key}: expected on, off or auto")),
+                }
+            }
             _ => return Err(alloc::format!("unknown mouse setting {key}")),
         }
         Ok(())
@@ -999,9 +1011,37 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
                 assert!(!presses, "{state}: {k} presses no other key");
             }
         }
-        // Flying keeps the arrows as pitch / roll.
-        let heli = c.chain("heli", false);
-        assert!(!c.lookup(&heli, key_code("Down").unwrap()).unwrap().iter().any(|t| matches!(t.what, What::Key(_))));
+        // Flying: pitch / roll on the numpad only; the arrows keep their D-pad jobs.
+        for state in ["heli", "plane"] {
+            let chain = c.chain(state, false);
+            for k in ["Up", "Down", "Left", "Right"] {
+                assert!(c.lookup(&chain, key_code(k).unwrap()).is_none(), "{state}: {k} doesn't fly");
+            }
+            assert!(c.lookup(&chain, key_code("Num8").unwrap()).is_some(), "{state}: Num8 pitches");
+        }
+    }
+
+    #[test]
+    fn vehicle_e_talks_and_g_honks() {
+        // In vehicles E locks on to a person (natively) and, held, makes the mouse buttons the
+        // replies; the horn is on G. One key each: the lock-on is off the Up arrow.
+        let (c, _) = Config::parse(include_str!("../../../config/truekeys.ini"));
+        let on = |a: &str, k: &str| c.keybind.iter().any(|(n, kk)| n == a && *kk == key_code(k).unwrap());
+        assert!(on("INTERACT_LOCKON_VEH", "E") && !on("INTERACT_LOCKON_VEH", "Up"));
+        assert!(on("VEH_HORN", "G") && !on("VEH_HORN", "E"));
+        let e = key_code("E").unwrap();
+        for state in ["car", "boat", "passenger"] {
+            let t = c.lookup(&c.chain(state, false), e).expect("E in a vehicle");
+            assert!(t.iter().any(|t| matches!(&t.what, What::Layer(n) if n == "talk")), "{state}");
+        }
+        for state in ["heli", "plane"] {
+            assert!(c.lookup(&c.chain(state, false), e).is_none_or(|t| t.is_empty()), "{state}: no talk layer");
+        }
+        let talk = c.with_layer(c.chain("car", false), "talk");
+        for k in ["Mouse1", "Mouse2"] {
+            assert!(c.binds_in("talk", key_code(k).unwrap()), "{k} replies");
+            assert!(c.lookup(&talk, key_code(k).unwrap()).is_some());
+        }
     }
 
     #[test]

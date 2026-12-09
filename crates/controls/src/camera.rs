@@ -117,8 +117,12 @@ pub fn on_raw_input(lparam: isize) {
             ABSOLUTE.fetch_add(1, Ordering::Relaxed);
             return;
         }
-        DX.fetch_add(b.add(36).cast::<i32>().read_unaligned(), Ordering::Relaxed);
-        DY.fetch_add(b.add(40).cast::<i32>().read_unaligned(), Ordering::Relaxed);
+        let (dx, dy) = (b.add(36).cast::<i32>().read_unaligned(), b.add(40).cast::<i32>().read_unaligned());
+        DX.fetch_add(dx, Ordering::Relaxed);
+        DY.fetch_add(dy, Ordering::Relaxed);
+        if dx != 0 || dy != 0 {
+            note_mouse_move();
+        }
     }
     RAW_EVENTS.fetch_add(1, Ordering::Relaxed);
 }
@@ -377,3 +381,110 @@ pub fn set_look_base(base: usize) {
     LOOK_BASE.store(base, Ordering::Release);
 }
 
+
+// --- Vehicle camera auto-center ------------------------------------------------------------
+//
+// The vehicle follow camera calls its auto-center update at 0x1407C5EE1 (`call 0x140B69900`,
+// `rcx` = the auto-center, `dl` = a flag; the result is not used). With `dl` = 0 the update
+// springs the camera's heading / pitch back behind the vehicle. `[mouse] vehicle_auto_center`:
+// * on: the game's own behaviour;
+// * off: in a vehicle the camera stays where the mouse left it;
+// * auto: as off for AUTO_CENTER_IDLE_US after the last mouse movement, then the game's.
+//
+// The auto-center's layout in the supported build: `+0xD8` / `+0xE0` point at the heading / pitch
+// it follows, `+0xE8` points at its output (heading, pitch, 0, 0) and `+0xF0` holds a copy;
+// four damped springs (0x1C bytes: value, velocity, .., target, .., weight) at `+0x48`, `+0x64`
+// (offsets, rest 0), `+0x80` (heading), `+0x9C` (pitch); `+0x178` a blend weight.
+
+const AUTO_CENTER_CALL: u32 = 0x007C_5EE1;
+const AUTO_CENTER: u32 = 0x00B6_9900;
+/// The auto-center update's first bytes (push rsi/rdi/rbx; sub rsp,0x20; mov rax,[rcx+0xD8]).
+const AUTO_CENTER_HEAD: [u8; 14] = [0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x81, 0xD8, 0x00, 0x00, 0x00];
+const AUTO_CENTER_IDLE_US: u64 = 1_500_000;
+
+/// `[mouse] vehicle_auto_center` as the step sets it: 0 on (the game's), 1 off, 2 auto.
+pub static AUTO_CENTER_MODE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+/// Set by the step: the plug-in is on and the player sits in a vehicle.
+pub static IN_VEHICLE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// When the mouse last moved (us; set in [`on_raw_input`]).
+static LAST_MOVE_US: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+/// Report: auto-center updates held.
+pub static AUTO_CENTER_HELD: AtomicI32 = AtomicI32::new(0);
+static AC_BASE: AtomicUsize = AtomicUsize::new(0);
+
+fn note_mouse_move() {
+    LAST_MOVE_US.store(host::sys::now_us(), Ordering::Relaxed);
+}
+
+fn hold_auto_center() -> bool {
+    if !IN_VEHICLE.load(Ordering::Relaxed) {
+        return false;
+    }
+    match AUTO_CENTER_MODE.load(Ordering::Relaxed) {
+        1 => true,
+        2 => {
+            let last = LAST_MOVE_US.load(Ordering::Relaxed);
+            last != 0 && host::sys::now_us().saturating_sub(last) < AUTO_CENTER_IDLE_US
+        }
+        _ => false,
+    }
+}
+
+fn plain_ptr(p: usize) -> bool {
+    p >= 0x1_0000 && p >> 47 == 0 && p & 3 == 0
+}
+
+/// Settles a damped spring at `v` (value and target `v`, no velocity, full weight).
+unsafe fn settle(spring: *mut u8, v: f32) {
+    spring.cast::<f32>().write_unaligned(v);
+    spring.add(0x04).cast::<f32>().write_unaligned(0.0);
+    spring.add(0x10).cast::<f32>().write_unaligned(v);
+    spring.add(0x18).cast::<f32>().write_unaligned(1.0);
+}
+
+unsafe extern "system" fn auto_center(ac: usize, flag: u32) -> u64 {
+    let base = AC_BASE.load(Ordering::Relaxed);
+    let orig: unsafe extern "system" fn(usize, u32) -> u64 = core::mem::transmute(base + AUTO_CENTER as usize);
+    // What the camera follows now (before the update moves it back).
+    let keep = if flag & 0xFF == 0 && plain_ptr(ac) && hold_auto_center() {
+        let (hp, pp) = (((ac + 0xD8) as *const usize).read_unaligned(), ((ac + 0xE0) as *const usize).read_unaligned());
+        if plain_ptr(hp) && plain_ptr(pp) {
+            let (h, p) = ((hp as *const f32).read_unaligned(), (pp as *const f32).read_unaligned());
+            (h.is_finite() && p.is_finite()).then_some((h, p))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let r = orig(ac, flag);
+    if let Some((h, p)) = keep {
+        let out = [h, p, 0.0f32, 0.0];
+        let op = ((ac + 0xE8) as *const usize).read_unaligned();
+        if plain_ptr(op) {
+            (op as *mut [f32; 4]).write_unaligned(out);
+        }
+        let a = ac as *mut u8;
+        a.add(0xF0).cast::<[f32; 4]>().write_unaligned(out);
+        settle(a.add(0x48), 0.0);
+        settle(a.add(0x64), 0.0);
+        settle(a.add(0x80), h);
+        settle(a.add(0x9C), p);
+        a.add(0x178).cast::<f32>().write_unaligned(0.0);
+        AUTO_CENTER_HELD.fetch_add(1, Ordering::Relaxed);
+    }
+    r
+}
+
+/// Whether the auto-center update is the supported build's.
+pub fn auto_center_matches(base: usize) -> bool {
+    // SAFETY: inside the mapped game image's code.
+    let have = unsafe { core::slice::from_raw_parts((base + AUTO_CENTER as usize) as *const u8, AUTO_CENTER_HEAD.len()) };
+    have == AUTO_CENTER_HEAD
+}
+
+/// The auto-center call site (redirected through [`auto_center`]).
+pub fn auto_center_sites(base: usize) -> [host::hooks::CallSite; 1] {
+    AC_BASE.store(base, Ordering::Release);
+    [host::hooks::CallSite { call_rva: AUTO_CENTER_CALL, original_rva: AUTO_CENTER, replacement: auto_center as *const c_void }]
+}

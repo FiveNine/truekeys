@@ -37,6 +37,36 @@ mod worldmap;
 #[cfg(not(test))]
 static LOOK_HOOKED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
+/// The navigation key a numpad key doubles as with NumLock off (Num6 = Right, Num0 = Insert, ...).
+/// Some hosts put an arrow / navigation press in the game's keyboard table as this numpad key too.
+pub(crate) fn numpad_twin(numpad: u16) -> Option<u16> {
+    Some(match numpad {
+        0x60 => 0x2D, // Num0: Insert
+        0x61 => 0x23, // Num1: End
+        0x62 => 0x28, // Num2: Down
+        0x63 => 0x22, // Num3: Page Down
+        0x64 => 0x25, // Num4: Left
+        0x66 => 0x27, // Num6: Right
+        0x67 => 0x24, // Num7: Home
+        0x68 => 0x26, // Num8: Up
+        0x69 => 0x21, // Num9: Page Up
+        0x6E => 0x2E, // Decimal: Delete
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod numpad_tests {
+    #[test]
+    fn arrows_have_numpad_twins() {
+        assert_eq!(super::numpad_twin(0x66), Some(0x27));
+        assert_eq!(super::numpad_twin(0x68), Some(0x26));
+        assert_eq!(super::numpad_twin(0x64), Some(0x25));
+        assert_eq!(super::numpad_twin(0x62), Some(0x28));
+        assert_eq!(super::numpad_twin(0x65), None); // Num5 has no twin
+    }
+}
+
 #[cfg(not(test))]
 pub use game::*;
 
@@ -308,7 +338,6 @@ mod game {
         last: BTreeMap<usize, f32>,
         state: &'static str,
         kind: u8,
-        enabled: bool,
         installed: hooks::Installed,
         /// The world map's hook is in (worldmap.rs).
         installed_map: bool,
@@ -1413,6 +1442,12 @@ mod game {
                 c @ (0x21..=0x28 | 0x2D | 0x2E) => {
                     table.0[usize::from(c)] & KEY_DOWN != 0 || (focus.is_some() && host::os::async_key_down(i32::from(c)))
                 }
+                // The same hosts put an arrow / navigation key in the game's table as its numpad
+                // twin too (Right arrow = Num6): a numpad key counts only when the OS doesn't have
+                // its twin down, or has the numpad key itself down.
+                c @ (0x60..=0x69 | 0x6E) if focus.is_some() && crate::numpad_twin(c).is_some_and(|t| host::os::async_key_down(i32::from(t))) => {
+                    table.0[usize::from(c)] & KEY_DOWN != 0 && host::os::async_key_down(i32::from(c))
+                }
                 c => table.0[usize::from(c)] & KEY_DOWN != 0,
             };
             if down {
@@ -1434,12 +1469,9 @@ mod game {
                 k.log.line("TOGGLE all off (state changed)");
             }
         }
-        if !k.enabled {
-            k.toggled.clear();
-        }
         // The world map (worldmap.rs): W A S D pan it, the wheel zooms it, a left-button drag pans
         // it; a left click without a drag does what [menu] says (accept: a waypoint).
-        let on_map = k.enabled && state == "menu" && k.installed_map && crate::worldmap::open(now, 300);
+        let on_map = state == "menu" && k.installed_map && crate::worldmap::open(now, 300);
         let mut map_click: Option<u16> = None;
         if on_map && !k.map_open {
             crate::worldmap::reset_cursor();
@@ -1503,7 +1535,7 @@ mod game {
         }
         // Menus (not the map): the pointer moves the focus (menu.rs). A left click only goes through
         // over something the pointer can focus (as the pointer last found it).
-        let menu_here = k.enabled && k.menu_ok && k.cfg.mouse.menu_hover && state == "menu" && !on_map && focus.is_some();
+        let menu_here = k.menu_ok && k.cfg.mouse.menu_hover && state == "menu" && !on_map && focus.is_some();
         if menu_here && k.menu_on && k.cfg.mouse.menu_click_on_item && !crate::menu::click_allowed() {
             held.retain(|&c| c != 0x01);
         }
@@ -1616,7 +1648,6 @@ mod game {
                 *stick = Some(((sx + x).clamp(-1.0, 1.0), (sy + y).clamp(-1.0, 1.0)));
             }
         };
-        let enabled = k.enabled;
         // `*level` values: the throttle level (config::LEVEL).
         let throttle = k.throttle;
         let level = |v: f32| if v == config::LEVEL { throttle } else { v };
@@ -1626,61 +1657,57 @@ mod game {
         // Keys the mod presses in the game's input queue this tick.
         let mut virt: Vec<u16> = Vec::new();
         let mut weapon_ops: Vec<config::WeaponOp> = Vec::new();
-        if enabled {
-            for &code in &held {
-                let Some(targets) = k.cfg.lookup(&chain, code) else { continue };
-                let pressed = !k.down.get(&code).copied().unwrap_or(false);
-                if pressed {
-                    new_presses.push((code, targets.to_vec()));
-                    if targets.iter().any(|t| t.toggle) {
-                        if let Some(i) = k.toggled.iter().position(|(c, _)| *c == code) {
-                            k.toggled.remove(i);
-                            let l = alloc::format!("TOGGLE {} off", config::key_name(code));
-                            k.log.line(&l);
-                        } else {
-                            k.toggled.push((code, targets.iter().filter(|t| t.toggle).cloned().collect()));
-                            let l = alloc::format!("TOGGLE {} on", config::key_name(code));
-                            k.log.line(&l);
-                        }
-                    }
-                }
-                for t in targets {
-                    if t.toggle {
-                        continue;
-                    }
-                    let (on, off) = match t.window {
-                        (0, 0) => (now, now + k.cfg.tap_ms),
-                        (from, to) => (now + u64::from(from), now + u64::from(to)),
-                    };
-                    match (&t.what, t.tap) {
-                        (What::Action(_, Some(id), v), false) => {
-                            level_used |= *v == config::LEVEL;
-                            *values.entry(*id).or_insert(0.0) += level(*v);
-                        }
-                        (What::Action(_, Some(id), v), true) if pressed => k.taps.push((*id, level(*v), on, off)),
-                        (What::Level(d), _) if pressed => level_step += *d,
-                        (What::Pad(p), false) => pad(*p, &mut buttons, &mut lt, &mut rt, &mut stick),
-                        (What::Pad(p), true) if pressed => k.pad_taps.push((*p, on, off)),
-                        (What::Key(c), false) => virt.push(*c),
-                        (What::Key(c), true) if pressed => k.key_taps.push((*c, on, off)),
-                        (What::Weapon(op), _) if pressed => weapon_ops.push(*op),
-                        _ => {}
+        for &code in &held {
+            let Some(targets) = k.cfg.lookup(&chain, code) else { continue };
+            let pressed = !k.down.get(&code).copied().unwrap_or(false);
+            if pressed {
+                new_presses.push((code, targets.to_vec()));
+                if targets.iter().any(|t| t.toggle) {
+                    if let Some(i) = k.toggled.iter().position(|(c, _)| *c == code) {
+                        k.toggled.remove(i);
+                        let l = alloc::format!("TOGGLE {} off", config::key_name(code));
+                        k.log.line(&l);
+                    } else {
+                        k.toggled.push((code, targets.iter().filter(|t| t.toggle).cloned().collect()));
+                        let l = alloc::format!("TOGGLE {} on", config::key_name(code));
+                        k.log.line(&l);
                     }
                 }
             }
-        }
-        if enabled {
-            for (_, ts) in &k.toggled {
-                for t in ts {
-                    match &t.what {
-                        What::Action(_, Some(id), v) => {
-                            level_used |= *v == config::LEVEL;
-                            *values.entry(*id).or_insert(0.0) += level(*v);
-                        }
-                        What::Pad(p) => pad(*p, &mut buttons, &mut lt, &mut rt, &mut stick),
-                        What::Key(c) => virt.push(*c),
-                        _ => {}
+            for t in targets {
+                if t.toggle {
+                    continue;
+                }
+                let (on, off) = match t.window {
+                    (0, 0) => (now, now + k.cfg.tap_ms),
+                    (from, to) => (now + u64::from(from), now + u64::from(to)),
+                };
+                match (&t.what, t.tap) {
+                    (What::Action(_, Some(id), v), false) => {
+                        level_used |= *v == config::LEVEL;
+                        *values.entry(*id).or_insert(0.0) += level(*v);
                     }
+                    (What::Action(_, Some(id), v), true) if pressed => k.taps.push((*id, level(*v), on, off)),
+                    (What::Level(d), _) if pressed => level_step += *d,
+                    (What::Pad(p), false) => pad(*p, &mut buttons, &mut lt, &mut rt, &mut stick),
+                    (What::Pad(p), true) if pressed => k.pad_taps.push((*p, on, off)),
+                    (What::Key(c), false) => virt.push(*c),
+                    (What::Key(c), true) if pressed => k.key_taps.push((*c, on, off)),
+                    (What::Weapon(op), _) if pressed => weapon_ops.push(*op),
+                    _ => {}
+                }
+            }
+        }
+        for (_, ts) in &k.toggled {
+            for t in ts {
+                match &t.what {
+                    What::Action(_, Some(id), v) => {
+                        level_used |= *v == config::LEVEL;
+                        *values.entry(*id).or_insert(0.0) += level(*v);
+                    }
+                    What::Pad(p) => pad(*p, &mut buttons, &mut lt, &mut rt, &mut stick),
+                    What::Key(c) => virt.push(*c),
+                    _ => {}
                 }
             }
         }
@@ -1729,30 +1756,28 @@ mod game {
         k.taps.retain(|&(_, _, _, until)| now < until);
         k.pad_taps.retain(|&(_, _, until)| now < until);
         k.key_taps.retain(|&(_, _, until)| now < until);
-        if enabled {
-            virt.extend(k.key_taps.iter().filter(|&&(_, on, _)| now >= on).map(|&(c, _, _)| c));
-            // Native mouse buttons: the game's keyboard device doesn't see them, so the mod
-            // presses their codes for it.
-            // Extended keys (arrows, Page Up / Down, Home, End, Insert, Delete) with a native
-            // binding: pressed in the game's queue too. Some hosts give the game their scan codes
-            // without the 0xE0 (Wine's MapVirtualKeyW), so the game reads them as numpad keys;
-            // where the host's code is right this is the same key down twice, which changes
-            // nothing.
-            for &c in &held {
-                if matches!(c, 0x21..=0x28 | 0x2D | 0x2E) && k.cfg.keybind.iter().any(|(_, kc)| *kc == c) {
-                    virt.push(c);
-                }
+        virt.extend(k.key_taps.iter().filter(|&&(_, on, _)| now >= on).map(|&(c, _, _)| c));
+        // Native mouse buttons: the game's keyboard device doesn't see them, so the mod
+        // presses their codes for it.
+        // Extended keys (arrows, Page Up / Down, Home, End, Insert, Delete) with a native
+        // binding: pressed in the game's queue too. Some hosts give the game their scan codes
+        // without the 0xE0 (Wine's MapVirtualKeyW), so the game reads them as numpad keys;
+        // where the host's code is right this is the same key down twice, which changes
+        // nothing.
+        for &c in &held {
+            if matches!(c, 0x21..=0x28 | 0x2D | 0x2E) && k.cfg.keybind.iter().any(|(_, kc)| *kc == c) {
+                virt.push(c);
             }
-            // Not while a layer that is on binds the button itself (the radio menu's clicks don't
-            // also shoot or aim).
-            // Nor while the weapon wheel is open (and a moment after its key is let go): its clicks
-            // pick items, they don't also shoot or aim behind it.
-            let wheel_open = wheel_key || now.saturating_sub(k.wheel_key_ms) < 300;
-            let layer_binds = |c: u16| layers.iter().any(|n| k.cfg.binds_in(n, c)) || (wheel_open && k.cfg.binds_in("wheel", c));
-            for &c in &held {
-                if config::is_mouse_button(c) && k.cfg.keybind.iter().any(|(_, kc)| *kc == c) && !layer_binds(c) {
-                    virt.push(c);
-                }
+        }
+        // Not while a layer that is on binds the button itself (the radio menu's clicks don't
+        // also shoot or aim).
+        // Nor while the weapon wheel is open (and a moment after its key is let go): its clicks
+        // pick items, they don't also shoot or aim behind it.
+        let wheel_open = wheel_key || now.saturating_sub(k.wheel_key_ms) < 300;
+        let layer_binds = |c: u16| layers.iter().any(|n| k.cfg.binds_in(n, c)) || (wheel_open && k.cfg.binds_in("wheel", c));
+        for &c in &held {
+            if config::is_mouse_button(c) && k.cfg.keybind.iter().any(|(_, kc)| *kc == c) && !layer_binds(c) {
+                virt.push(c);
             }
         }
         virt.sort_unstable();
@@ -1773,26 +1798,26 @@ mod game {
             }
             k.virt_down = virt;
         }
-        if enabled {
-            for &(id, v, on, _) in &k.taps {
-                if now >= on {
-                    *values.entry(id).or_insert(0.0) += v;
-                }
+        for &(id, v, on, _) in &k.taps {
+            if now >= on {
+                *values.entry(id).or_insert(0.0) += v;
             }
-            for &(p, on, _) in &k.pad_taps {
-                if now >= on {
-                    pad(p, &mut buttons, &mut lt, &mut rt, &mut stick);
-                }
+        }
+        for &(p, on, _) in &k.pad_taps {
+            if now >= on {
+                pad(p, &mut buttons, &mut lt, &mut rt, &mut stick);
             }
         }
 
         // The mouse (only for the game's own window, not in menus that took the pad).
         let wheel_now = wheel_held || k.ids.wheel.is_some_and(|id| values.contains_key(&id));
-        let live = enabled && focus.is_some() && state != "menu";
+        let live = focus.is_some() && state != "menu";
         let native = k.cfg.mouse.camera == CameraMode::Native && crate::LOOK_HOOKED.load(Ordering::Relaxed);
         camera::NATIVE_Y_FACTOR.store(k.cfg.mouse.vertical_sensitivity.to_bits(), Ordering::Relaxed);
-        camera::NO_COAST.store(k.enabled && k.cfg.mouse.no_coast, Ordering::Relaxed);
-        camera::BYPASS_ON.store(native && k.enabled, Ordering::Relaxed);
+        camera::NO_COAST.store(k.cfg.mouse.no_coast, Ordering::Relaxed);
+        camera::BYPASS_ON.store(native, Ordering::Relaxed);
+        camera::IN_VEHICLE.store(in_vehicle, Ordering::Relaxed);
+        camera::AUTO_CENTER_MODE.store(k.cfg.mouse.vehicle_auto_center, Ordering::Relaxed);
         crate::worldmap::DRAG_INVERT.store(k.cfg.map_drag_invert, Ordering::Relaxed);
         let mut rec_mouse = (0, 0);
         if minigame && live {
@@ -1898,7 +1923,7 @@ mod game {
             CURSOR_WANT.store(false, Ordering::Relaxed);
         }
         match rstick.get() {
-            Some(rs) if enabled => {
+            Some(rs) => {
                 hooks::set_right_stick(Some(rs));
                 k.rstick_keys = true;
             }
@@ -2194,16 +2219,14 @@ mod game {
             // Keys a host also puts on its stand-in pad (for start-up screens): while
             // the mod is on, their pad presses are dropped and only the mod's actions count.
             let mut mask = 0u32;
-            if k.enabled {
-                for (vk, index) in hooks::STAND_IN {
-                    if table.0[usize::from(vk)] & KEY_DOWN != 0 {
-                        mask |= 1 << index;
-                    }
+            for (vk, index) in hooks::STAND_IN {
+                if table.0[usize::from(vk)] & KEY_DOWN != 0 {
+                    mask |= 1 << index;
                 }
             }
             hooks::set_suppress(mask);
-            hooks::set_take_keys(k.enabled);
-            hooks::set_drop_host_pad(k.enabled && k.cfg.host_pad_ignored);
+            hooks::set_take_keys(true);
+            hooks::set_drop_host_pad(k.cfg.host_pad_ignored);
         }
         k.last = next_last;
 
@@ -2433,10 +2456,9 @@ mod game {
             if k.dev.wants(f7, f8) {
                 let keys: Vec<String> = held.iter().map(|&c| config::key_name(c)).collect();
                 let header = alloc::format!(
-                    "truekeys {}: state {state}{layer}, keys {}, enabled {}, menu pointer {:.3},{:.3}",
+                    "truekeys {}: state {state}{layer}, keys {}, menu pointer {:.3},{:.3}",
                     env!("CARGO_PKG_VERSION"),
                     keys.join("+"),
-                    k.enabled,
                     k.menu_ptr.0,
                     k.menu_ptr.1
                 );
@@ -2613,7 +2635,7 @@ mod game {
                     // to ours (then [mouse] sensitivity sets only part of it): the plug-in calls the
                     // stock function past that hook while it is on.
                     match camera::make_bypass(base) {
-                        Ok(true) => log.line("MOUSE another mouse camera hooks the look function (the host's): bypassed while truekeys is on (Shift+F10 off gives it back)"),
+                        Ok(true) => log.line("MOUSE another mouse camera hooks the look function (the host's): bypassed while truekeys is on (the host's camera only works without truekeys)"),
                         Ok(false) => {}
                         Err(e) => {
                             let l = alloc::format!("MOUSE WARNING: no bypass of other look hooks ({e}); a host's own mouse camera would add its turn to ours");
@@ -2623,6 +2645,14 @@ mod game {
                 }
                 Err(e) => {
                     let l = alloc::format!("MOUSE native look not hooked ({e}): camera = native falls back to direct");
+                    log.line(&l);
+                }
+            }
+            match hooks::install_auto_center(base, host::hooks::game_size()) {
+                Ok(0) => log.line("MOUSE vehicle camera auto-center hooked ([mouse] vehicle_auto_center)"),
+                Ok(_) => log.line("MOUSE vehicle camera auto-center hooked; another mod's hook on it taken over ([mouse] vehicle_auto_center)"),
+                Err(e) => {
+                    let l = alloc::format!("MOUSE vehicle camera auto-center not hooked ({e}): the game's auto-center stays");
                     log.line(&l);
                 }
             }
@@ -2680,7 +2710,6 @@ mod game {
                 last: BTreeMap::new(),
                 state: "",
                 kind: 0,
-                enabled: true,
                 installed,
                 installed_map,
                 names: BTreeMap::new(),
@@ -2751,14 +2780,13 @@ mod game {
         true
     }
 
-    // Started by the runtime; the slow work and the Shift+F10 toggle run from the per-frame step.
+    // Started by the runtime; the slow work runs from the per-frame step.
     pub mod runtime {
         use super::*;
         use core::sync::atomic::{AtomicBool, AtomicU64};
 
         static STARTED: AtomicBool = AtomicBool::new(false);
         static SLOW_AT: AtomicU64 = AtomicU64::new(0);
-        static TOGGLE_HELD: AtomicBool = AtomicBool::new(false);
         /// The `layer:` sections on now, as name hashes (for the keycaps: glyphs.rs).
         static LAYERS: [core::sync::atomic::AtomicU32; 8] = [const { core::sync::atomic::AtomicU32::new(0) }; 8];
 
@@ -2799,16 +2827,6 @@ mod game {
 
         pub(super) fn frame(k: &mut Controls) {
             let now = sys::now_ms();
-            // Shift+F10 turns the controls off and on.
-            let t = host::keys::read_game_keyboard();
-            let combo = (t.down(0xA0) || t.down(0xA1) || t.down(0x10)) && t.down(0x79);
-            if combo && !TOGGLE_HELD.swap(true, Ordering::Relaxed) {
-                k.enabled = !k.enabled;
-                let l = alloc::format!("TOGGLE {}", if k.enabled { "on" } else { "off" });
-                k.log.line(&l);
-            } else if !combo {
-                TOGGLE_HELD.store(false, Ordering::Relaxed);
-            }
             if now >= SLOW_AT.load(Ordering::Relaxed) {
                 SLOW_AT.store(now + 250, Ordering::Relaxed);
                 slow_tick(host::game::gameplay_fov(), k);

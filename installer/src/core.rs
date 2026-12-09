@@ -196,7 +196,7 @@ pub fn install(dir: &Path, log: &mut Vec<String>) -> Result<(), String> {
             file_name(game)
         ));
     }
-    log.push(format!("done: start {} with your host as usual; Shift+F10 turns truekeys off and on", file_name(game)));
+    log.push(format!("done: start {} with your host as usual", file_name(game)));
     Ok(())
 }
 

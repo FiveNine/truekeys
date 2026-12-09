@@ -702,6 +702,18 @@ pub fn install_look(base: usize, size: usize) -> Result<(), String> {
     unsafe { status(redirect_with_tail_jumps(base, size, &crate::camera::look_sites(), &[])) }
 }
 
+/// The vehicle camera's auto-center (camera.rs): its one call site. A host's own hook on the
+/// same call (larp's auto-center switch) is taken over: ours does that work. Returns how many calls
+/// were taken from another mod.
+pub fn install_auto_center(base: usize, size: usize) -> Result<usize, String> {
+    if !crate::camera::auto_center_matches(base) {
+        return Err(String::from("the auto-center update is not the supported build's"));
+    }
+    let sites = crate::camera::auto_center_sites(base);
+    // SAFETY: the site must be a `call rel32`; our replacement calls the stock function.
+    unsafe { host::hooks::redirect_or_take(base, size, &sites) }
+}
+
 // --- Minigame detection -----------------------------------------------------------------
 // The lockpick minigames (slim jim, hotwire) read the LOCKPICK_* stick actions; any read of one
 // of them stamps the frame, so the step knows a minigame is open (mouse = virtual right stick).

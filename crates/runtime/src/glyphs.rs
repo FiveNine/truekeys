@@ -51,13 +51,17 @@ const BUTTON_ICON_CALLS: [u32; 2] = [0x01B4_E61F, 0x01B4_E791];
 /// game finds none (tools/build_icon_library.py EXTRA):
 /// - `INPUTHC_0x11e33690`: the weapon wheel's item style switch (D-pad up / down; the scroll
 ///   wheel in [wheel]) -> the scroll wheel.
-const GROUP_ICONS: &[(&str, u32)] = &[("INPUTHC_0x11e33690", SCROLL_ICON)];
+/// - `INPUTHC_0x7f725989`: the phone photos' "next image" (D-pad left / right: the arrow keys,
+///   natively) -> Left / Right.
+const GROUP_ICONS: &[(&str, u32)] = &[("INPUTHC_0x11e33690", SCROLL_ICON), ("INPUTHC_0x7f725989", ARROWS_LR_ICON)];
 /// The scroll wheel picture (tools/build_icon_library.py EXTRA 2000).
 const SCROLL_ICON: u32 = 2000;
 /// The right button held + the wheel (EXTRA 2001).
 const RIGHT_SCROLL_ICON: u32 = 2001;
 /// W held + the wheel (EXTRA 2002): the throttle level's key.
 const W_SCROLL_ICON: u32 = 2002;
+/// The Left and Right arrow keycaps side by side (EXTRA 2003).
+const ARROWS_LR_ICON: u32 = 2003;
 /// (action a prompt asks for, the action the ini binds for that input in a layer).
 const SAME_INPUT: &[(&str, &str)] = &[("GAME_MENU_RIGHT_AXIS_Y", "HUD_QUICK_SELECT_RIGHT_AXIS_Y")];
 

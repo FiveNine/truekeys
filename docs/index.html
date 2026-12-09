@@ -147,7 +147,7 @@ body.shot h1 { font-size: 30px; }
 
   <div class="lists" id="lists"></div>
 
-  <p class="foot">Everything here can be changed in <span class="kc">truekeys.ini</span> next to the game; saved changes apply within a second. Shift+F10 turns the plug-in off and on. Source and downloads: <a class="site-link" href="https://github.com/FiveNine/truekeys">github.com/FiveNine/truekeys</a>.</p>
+  <p class="foot">Everything here can be changed in <span class="kc">truekeys.ini</span> next to the game; saved changes apply within a second. Source and downloads: <a class="site-link" href="https://github.com/FiveNine/truekeys">github.com/FiveNine/truekeys</a>.</p>
 </div>
 
 <script>
@@ -212,7 +212,7 @@ S.aim = {
   keys: {
     W: ["Move", "move"], A: ["Move", "move"], S: ["Move", "move"], D: ["Move", "move"],
     LShift: ["Steady aim", "combat"], X: ["Switch shoulder", "camera"], R: ["Reload", "combat"],
-    G: ["Greet (locked on) / quick throw", "action"], H: ["Taunt (locked on)", "action"], CapsLock: ["Focus mode", "combat"],
+    G: ["Greet (locked on) / quick throw", "action"], H: ["Dress (wardrobe) / taunt (locked on)", "action"], CapsLock: ["Focus mode", "combat"],
     Space: ["Jump", "move"], LCtrl: ["Crouch", "move"], Q: ["Cover", "action"],
   },
   mouse: { lmb: ["Shoot", "combat"], rmb: ["Aim (held)", "combat"], mmb: ["Look behind", "camera"], wheel: ["Scope zoom in / out", "camera"], move: ["Aim", "camera"] },
@@ -231,13 +231,13 @@ S.car = {
   keys: {
     W: ["Drive / throttle", "vehicle"], S: ["Brake / reverse", "vehicle"], A: ["Steer left", "vehicle"], D: ["Steer right", "vehicle"],
     Space: ["Handbrake", "vehicle"], Num8: ["Lean forward (bike)", "vehicle"], Num5: ["Lean back (bike)", "vehicle"],
-    F: ["Exit vehicle", "action"], E: ["Horn", "vehicle"], H: ["Lights", "vehicle"], X: ["Duck", "vehicle"], B: ["Boost", "vehicle"],
+    F: ["Exit vehicle", "action"], E: ["Lock on to a person (hold)", "action"], G: ["Horn", "vehicle"], H: ["Lights", "vehicle"], X: ["Duck", "vehicle"], B: ["Boost", "vehicle"],
     Comma: ["Previous station", "menu"], Period: ["Next station", "menu"],
     R: ["Vehicle melee / reload", "combat"], Tab: ["Weapon wheel (hold)", "combat"], Q: ["Radio menu (open / close)", "menu"],
     Left: ["Indicator left", "vehicle"], Right: ["Indicator right", "vehicle"],
     C: ["Look behind", "camera"], V: ["Camera view", "camera"], N: ["Phone (hold: Waink app)", "menu"], M: ["Map", "menu"], Esc: ["Pause", "menu"],
   },
-  mouse: { lmb: ["Shoot / radio menu: on-off", "combat"], rmb: ["Aim / radio menu: hold + wheel = tabs", "combat"], mmb: ["Look behind", "camera"], wheel: ["Vehicle weapon / radio: station / rev prompt: throttle", "combat"], move: ["Look around", "camera"] },
+  mouse: { lmb: ["Shoot / E held: greet / radio menu: on-off", "combat"], rmb: ["Aim / E held: taunt / radio menu: hold + wheel = tabs", "combat"], mmb: ["Look behind", "camera"], wheel: ["Vehicle weapon / radio: station / rev prompt: throttle", "combat"], move: ["Look around", "camera"] },
 };
 S.radio = {
   name: "Radio menu", note: "In a car: Q opens it and it stays open while you drive (WASD still steer); Q again or getting out closes it. The mouse works it, without shooting or aiming.",
@@ -261,17 +261,16 @@ S.boat = {
   name: "Boat", note: "Driving a boat.",
   keys: {
     W: ["Throttle", "vehicle"], S: ["Reverse", "vehicle"], A: ["Turn left", "vehicle"], D: ["Turn right", "vehicle"],
-    F: ["Exit", "action"], E: ["Horn", "vehicle"], R: ["Strafe", "vehicle"], X: ["Strafe right", "vehicle"],
+    F: ["Exit", "action"], E: ["Lock on to a person (hold)", "action"], G: ["Horn", "vehicle"], R: ["Strafe", "vehicle"], X: ["Strafe right", "vehicle"],
     C: ["Look behind", "camera"], V: ["Camera view", "camera"],
   },
   mouse: { lmb: ["Shoot", "combat"], rmb: ["Aim", "combat"], mmb: ["Look behind", "camera"], wheel: ["Weapon", "combat"], move: ["Look around", "camera"] },
 };
 S.air = {
-  name: "Helicopter & plane", note: "Flying. With NumLock off the arrow keys do the same jobs as Num 8 / 5 / 4 / 6.",
+  name: "Helicopter & plane", note: "Flying. Pitch and roll are on Num 8 / 5 / 4 / 6 (NumLock on); the arrow keys keep their D-pad jobs.",
   keys: {
     W: ["Throttle up", "vehicle"], S: ["Throttle down", "vehicle"], A: ["Rudder left", "vehicle"], D: ["Rudder right", "vehicle"],
     Num8: ["Pitch down", "vehicle"], Num5: ["Pitch up", "vehicle"], Num4: ["Roll left", "vehicle"], Num6: ["Roll right", "vehicle"],
-    Up: ["Pitch down", "vehicle"], Down: ["Pitch up", "vehicle"], Left: ["Roll left", "vehicle"], Right: ["Roll right", "vehicle"],
     Num7: ["Target left", "combat"], Num9: ["Target right", "combat"], E: ["Vertical flight mode", "vehicle"],
     F: ["Exit / bail out", "action"], C: ["Look behind", "camera"], V: ["Camera view", "camera"],
   },

@@ -24,7 +24,8 @@ Native keyboard & mouse controls for one console build of a game that PC hosts c
 2. Run the installer, press **Browse…** and pick the game folder (the one with the game's `.exe`). It checks
    that the game is the [supported build](#supported-build).
 3. Press **Install**.
-4. Start the game with your host the way you always do. **Shift+F10** turns truekeys off and on.
+4. Start the game with your host the way you always do. truekeys is on for the whole session; to play
+   without it, uninstall it (or start the game without it).
 
 To update, run a newer installer and press **Update**: your `truekeys.ini` gets the new default
 bindings and keeps every line you changed, added or removed (the old file stays as
@@ -126,7 +127,6 @@ these copies on Uninstall.
 
 - **Bindings:** `truekeys.ini` next to the game. Saved changes apply within a second while the
   game runs. The file documents its own format.
-- **Shift+F10** turns the plug-in off and on.
 - **Logs** next to the game: `truekeys.log` (start-up, icon library, prompt keycaps) and
   `truekeys-run<N>.log` (bindings read, states, key presses).
 - **Weapon slots:** 1-6 pick a weapon class (1 unarmed, 2 melee, 3 sidearms, 4 binoculars /
@@ -291,7 +291,7 @@ stays off inside it so the two never run at once.
 **Cause.** `host_pad = keep` in `truekeys.ini`, so the host's own keyboard-to-controller mapping
 counts too.
 
-**Fix.** Set `host_pad = ignore` (the default). A controller then needs Shift+F10 (truekeys off).
+**Fix.** Set `host_pad = ignore` (the default). A controller then needs `host_pad = keep` (or the game without truekeys).
 
 </details>
 
