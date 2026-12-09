@@ -1617,10 +1617,11 @@ mod game {
                     crate::worldmap::pan(dx, dy);
                 }
             }
-            for (code, notch) in [(config::WHEEL_UP, 1), (config::WHEEL_DOWN, -1)] {
-                if held.contains(&code) && !k.down.get(&code).copied().unwrap_or(false) {
-                    crate::worldmap::zoom(if k.cfg.map_wheel_invert { -notch } else { notch });
-                }
+            // The wheel's own scroll (120 a notch), not the queued notch keys: every notch counts
+            // at once, however fast the wheel turns, and the map update eases each in.
+            if wheel_delta != 0 && focus.is_some() {
+                let notches = wheel_delta as f32 / 120.0;
+                crate::worldmap::zoom(if k.cfg.map_wheel_invert { -notches } else { notches });
             }
             let button = held.contains(&0x01);
             if button && !k.map_button {
