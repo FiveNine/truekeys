@@ -40,6 +40,7 @@ mod weapons;
 mod srclookup;
 mod worldmap;
 mod fishing;
+mod menu_confirm;
 #[cfg(not(test))]
 mod phone_hud;
 mod phone_navigation;
@@ -208,6 +209,16 @@ mod game {
         (0..count).map(|i| ((array + 8 * i) as *const usize).read_unaligned()).filter(|&m| ptr_ok(m)).collect()
     }
 
+    fn active_file_screen(base: usize) -> Option<crate::menu_confirm::ConfirmScreen> {
+        use crate::menu_confirm::ConfirmScreen;
+        crate::menu::file_picker_screen(base).filter(|screen| {
+            match screen {
+                ConfirmScreen::FileSlots => action_active(base, 0x18C), // FRONTEND_ACCEPT
+                ConfirmScreen::FileDialog => action_active(base, 0x29E), // FEED_MESSAGE_ACCEPT
+            }
+        })
+    }
+
     /// Points the action's mappings back at the game's lists (only mappings still holding one of
     /// the mod's lists). Returns whether anything changed.
     unsafe fn restore_lists(base: usize, id: usize, lists: &[(usize, usize)]) -> bool {
@@ -319,6 +330,7 @@ mod game {
         /// The world map (worldmap.rs): open last tick, when the last pan step was, the left
         /// button held on it, how far the mouse moved since (counts), whether that is a drag.
         map_open: bool,
+        map_pan_run: Option<(i32, i32, u64)>,
         map_step_ms: u64,
         map_button: bool,
         map_moved: i32,
@@ -423,6 +435,8 @@ mod game {
         /// Menu hover (menu.rs): installed, the plug-in's own pointer, menu trees dumped so far.
         menu_ok: bool,
         menu_ptr: (f32, f32),
+        pause_probe_at: u64,
+        menu_confirm: crate::menu_confirm::MenuConfirm,
         menu_on: bool,
         menu_dumps: u32,
         phone_on: bool,
@@ -1593,9 +1607,15 @@ mod game {
             k.map_step_ms = now;
             let key = |c: u8| held.contains(&u16::from(c));
             let (x, y) = (i32::from(key(b'D')) - i32::from(key(b'A')), i32::from(key(b'S')) - i32::from(key(b'W')));
-            if (x, y) != (0, 0) && dt > 0 {
-                let step = k.cfg.map_pan_speed * dt as f32 / 1000.0;
-                crate::worldmap::pan(x as f32 * step, y as f32 * step);
+            if (x, y) == (0, 0) || focus.is_none() {
+                k.map_pan_run = None;
+            } else {
+                let start = k.map_pan_run.filter(|&(old_x, old_y, _)| (old_x, old_y) == (x, y)).map_or(now, |(_, _, start)| start);
+                k.map_pan_run = Some((x, y, start));
+                if dt != 0 {
+                    let (dx, dy) = crate::worldmap::keyboard_pan_step(x, y, now.saturating_sub(start), dt, k.cfg.map_pan_speed);
+                    crate::worldmap::pan(dx, dy);
+                }
             }
             for (code, notch) in [(config::WHEEL_UP, 1), (config::WHEEL_DOWN, -1)] {
                 if held.contains(&code) && !k.down.get(&code).copied().unwrap_or(false) {
@@ -1617,6 +1637,7 @@ mod game {
             k.map_button = button;
             held.retain(|&c| c != 0x01);
         } else if k.map_open {
+            k.map_pan_run = None;
             crate::worldmap::clear();
             k.map_button = false;
             k.map_dragging = false;
@@ -1751,16 +1772,15 @@ mod game {
         // Reuse only the phone menu's mouse controls. Their gameplay bindings would fire
         // or change weapons behind the phone.
         let phone_mouse = |code| matches!(code, 0x01 | 0x02 | config::WHEEL_UP | config::WHEEL_DOWN);
-        const SYSTEM_PAUSE: usize = 0x0744_6278;
         let hook_pressed = held.contains(&0x01) && !k.down.get(&0x01).copied().unwrap_or(false);
         let fishing_axes = if focus.is_some() && state == "foot" && !on_map && !minigame
             && !phone_here && !k.picker_open && !shop_tabs && !shop_accept
+            && !crate::menu::system_paused(base)
         {
             if wheel_delta != 0 || hook_pressed
                 || (now >= k.fishing_probe_at && (k.fishing_active || held.contains(&0x02)))
             {
-                k.fishing_active = crate::peek::r8(base + SYSTEM_PAUSE) != 1
-                    && has_fishing_binding(base, crate::fishing::REEL_HORIZONTAL)
+                k.fishing_active = has_fishing_binding(base, crate::fishing::REEL_HORIZONTAL)
                     && has_fishing_binding(base, crate::fishing::REEL_VERTICAL);
                 k.fishing_probe_at = now + 80;
             }
@@ -1798,6 +1818,20 @@ mod game {
                 k.fishing_fast = false;
             }
         }
+        if focus.is_none() {
+            k.pause_probe_at = 0;
+            runtime::set_paused_hint_scan(false);
+        } else if now >= k.pause_probe_at {
+            k.pause_probe_at = now + 80;
+            runtime::set_paused_hint_scan(crate::menu::system_paused(base));
+        }
+        let file_confirm = k.menu_confirm.update(now, held.contains(&0x20), || {
+            if focus.is_some() && own_pad && !minigame && !phone_here && !held.contains(&0x0D) {
+                active_file_screen(base)
+            } else {
+                None
+            }
+        });
         let aim = k.cfg.aim_key.is_some_and(|a| held.contains(&a)) && !phone_here;
         let mut chain = k.cfg.chain(state, aim);
         // A key holding the weapon wheel (Tab = pad:LB): the [wheel] section first, no aim layer.
@@ -1894,7 +1928,7 @@ mod game {
         let mut new_presses: Vec<(u16, Vec<Target>)> = Vec::new();
         // Keys the mod presses in the game's input queue this tick.
         let mut virt: Vec<u16> = phone_nav_key.into_iter().collect();
-        if confirm_item {
+        if file_confirm || confirm_item {
             virt.push(enter);
         }
         let mut weapon_ops: Vec<config::WeaponOp> = Vec::new();
@@ -3048,6 +3082,7 @@ mod game {
                 lr_next: 0,
                 toggled: Vec::new(),
                 map_open: false,
+                map_pan_run: None,
                 map_step_ms: 0,
                 map_button: false,
                 map_moved: 0,
@@ -3105,6 +3140,8 @@ mod game {
                 slots: crate::weapons::Slots::new(),
                 menu_ok,
                 menu_ptr: (0.5, 0.5),
+                pause_probe_at: 0,
+                menu_confirm: crate::menu_confirm::MenuConfirm::default(),
                 menu_on: false,
                 menu_dumps: 0,
                 phone_on: false,
@@ -3170,6 +3207,24 @@ mod game {
         }
         static STARTED: AtomicBool = AtomicBool::new(false);
         static SLOW_AT: AtomicU64 = AtomicU64::new(0);
+        static PAUSED_HINT_SCAN: AtomicBool = AtomicBool::new(false);
+        pub(crate) fn set_paused_hint_scan(paused: bool) {
+            PAUSED_HINT_SCAN.store(paused, Ordering::Relaxed);
+        }
+
+        pub fn paused_hint_scan() -> bool {
+            PAUSED_HINT_SCAN.load(Ordering::Relaxed)
+        }
+
+        pub fn pause_menu_open(base: usize) -> bool {
+            crate::menu::pause_menu_open(base)
+        }
+
+        // Called from the hint resolver, which can run before the input mappings activate.
+        pub fn file_hint_action(base: usize) -> Option<&'static str> {
+            crate::menu::file_picker_screen(base).map(|screen| screen.file_hint_action())
+        }
+
         static PICKER_SPACE_HINT: AtomicBool = AtomicBool::new(false);
 
         pub(crate) fn set_picker_space_hint(open: bool) {
