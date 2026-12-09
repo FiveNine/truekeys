@@ -1,6 +1,6 @@
 # Research notes: weapons, menus, map, camera
 
-Notes behind the weapon slots, the menu hover, the map extras and the F7 / F8 tools. The research
+Notes behind the weapon slots, the menu hover, the map extras and the F11 / F8 tools. The research
 and the first versions are Night6767's; truekeys rebuilt them in its own crates. Addresses are for
 the supported build (see the README), from the preferred image base `0x140000000`. Every function
 the plug-in calls or hooks is checked against its first bytes before anything is placed.
@@ -113,4 +113,4 @@ Ghidra scripts used for this (decompile a list of addresses, trace callers, read
 3. Never write into a shared mapping set; give the mapping a copy of its own.
 4. Keep hooks of per-ped functions to the player's own objects.
 5. Confirm offsets and prologues statically first (the Ghidra scripts). Then confirm the live values
-   with a read-only dump (F7) before writing a hook.
+   with a read-only dump (F11) before writing a hook.

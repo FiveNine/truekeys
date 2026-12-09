@@ -449,7 +449,7 @@ mod game {
         wheel_ui_noted: bool,
         /// Keys hold the right stick (`pad:RS_*`).
         rstick_keys: bool,
-        /// F7 / F8 (devtools.rs).
+        /// F11 / F8 (devtools.rs).
         dev: crate::devtools::Dev,
     }
 
@@ -829,7 +829,7 @@ mod game {
     }
 
     /// Hidden mappings (not in the action table) that belong with one action, by binding id
-    /// (0x20000 + the control's index, as the F7 dump's `ctl`): they go to that action's native
+    /// (0x20000 + the control's index, as the F11 dump's `ctl`): they go to that action's native
     /// key instead of the arrow their D-pad source would give them.
     /// * 0x20103: INPUT_PHONE_CAMERA, not in the action table: a timed (`steps`) mapping on the
     ///   D-pad up, in the input context that holds the D-pad's long presses (with
@@ -2821,16 +2821,17 @@ mod game {
             }
             k.log.line(&l);
         }
-        // F7 / F8 (devtools.rs).
+        // F11 / F8 (devtools.rs).
         {
-            let f7 = focus.is_some() && table.0[0x76] & KEY_DOWN != 0;
+            // LarpCity uses F7 to toggle first-person view.
+            let f11 = focus.is_some() && table.0[0x7A] & KEY_DOWN != 0;
             let f8 = focus.is_some() && table.0[0x77] & KEY_DOWN != 0;
             let hashes = &k.hashes;
             let name_of = |h: u32| hashes.iter().position(|&x| x == h).map_or_else(|| alloc::format!("{h:#010x}"), table_name);
             let names = &k.names;
             let name = |id: usize| names.get(&id).cloned().unwrap_or_else(|| table_name(id));
             k.dev.frame(base, &crate::devtools::Frame { state, layer: &layer, held: &held, values: &k.last, mouse: rec_mouse, name: &name }, &name_of);
-            if k.dev.wants(f7, f8) {
+            if k.dev.wants(f11, f8) {
                 let keys: Vec<String> = held.iter().map(|&c| config::key_name(c)).collect();
                 let header = alloc::format!(
                     "truekeys {}: state {state}{layer}, keys {}, menu pointer {:.3},{:.3}",
@@ -2841,7 +2842,7 @@ mod game {
                 );
                 let slots = &k.slots;
                 let mut extra = |out: &mut Vec<String>| crate::weapons::dump(base, slots, out);
-                for l in k.dev.keys(base, f7, f8, &header, hashes, &name_of, &mut extra) {
+                for l in k.dev.keys(base, f11, f8, &header, hashes, &name_of, &mut extra) {
                     k.log.line(&l);
                 }
             }
