@@ -106,6 +106,7 @@ body.shot { padding-block: 26px; }
 body.shot .lede, body.shot .tabs, body.shot .lists, body.shot .foot { display: none; }
 body.shot .wrap { max-width: none; width: max-content; gap: 16px; }
 body.shot .board-scroll { overflow: visible; height: auto !important; }
+body.shot .state-head { contain: inline-size; }
 body.shot h1 { font-size: 30px; }
 .site-link { color: var(--accent); }
 </style>
@@ -215,7 +216,7 @@ S.aim = {
     G: ["Greet (locked on) / quick throw", "action"], H: ["Dress (wardrobe) / taunt (locked on)", "action"], CapsLock: ["Focus mode", "combat"],
     Space: ["Jump", "move"], LCtrl: ["Crouch", "move"], Q: ["Cover", "action"],
   },
-  mouse: { lmb: ["Shoot", "combat"], rmb: ["Aim (held)", "combat"], mmb: ["Look behind", "camera"], wheel: ["Scope zoom in / out", "camera"], move: ["Aim", "camera"] },
+  mouse: { lmb: ["Shoot", "combat"], rmb: ["Aim (held)", "combat"], mmb: ["Look behind", "camera"], wheel: ["Scope / binoculars zoom in / out", "camera"], move: ["Aim", "camera"] },
 };
 S.wheel = {
   name: "Weapon wheel", note: "While Tab is held. The mouse points at a slot.",
@@ -294,16 +295,16 @@ S.lockpick = {
   mouse: { lmb: ["—", ""], rmb: ["—", ""], mmb: ["—", ""], wheel: ["—", ""], move: ["Right stick", "move"] },
 };
 S.menu = {
-  name: "Menus & map", note: "Pause menu, settings, the map, shops and the phone. In menus the item under the mouse gets the focus and a click picks it. On the map the mouse moves the cursor; a click sets a waypoint, hold the left button and drag to move the map with it; side buttons switch tabs.",
+  name: "Menus & map", note: "Pause menu, settings, the map, shops and the phone. In menus the item under the mouse gets the focus and a click picks it. In Settings, click < or > to change a value (hold to repeat), drag along a 1-10 bar, or drag the scrollbar right of the list. On the map the mouse moves the cursor; a click sets a waypoint, hold the left button and drag to move the map with it; side buttons switch tabs.",
   keys: {
     W: ["Navigate / pan map", "menu"], A: ["Navigate / pan map", "menu"], S: ["Navigate / pan map", "menu"], D: ["Navigate / pan map", "menu"],
-    Up: ["Navigate", "menu"], Down: ["Navigate", "menu"], Left: ["Navigate", "menu"], Right: ["Navigate", "menu"],
+    Up: ["Navigate", "menu"], Down: ["Navigate", "menu"], Left: ["Navigate / value down", "menu"], Right: ["Navigate / value up", "menu"],
     Enter: ["Accept", "menu"], Space: ["Accept", "menu"], LCtrl: ["Back", "menu"], Esc: ["Back / pause", "menu"], Backspace: ["Back", "menu"],
     Q: ["Previous tab", "menu"], E: ["Next tab", "menu"], PageUp: ["Previous sub-tab", "menu"], PageDown: ["Next sub-tab", "menu"],
     R: ["Option / add marker", "menu"], Y: ["Extra option", "menu"], Tab: ["Extra option", "menu"], Delete: ["Delete", "menu"],
     C: ["Recenter map", "camera"], V: ["2D map view", "camera"], M: ["Select / close map", "menu"],
   },
-  mouse: { lmb: ["Pick the item under the mouse / map: waypoint; drag: move map", "menu"], rmb: ["Back", "menu"], mmb: ["Map: add marker", "menu"], wheel: ["Menus: up / down; map: zoom at the cursor", "camera"], move: ["Menu pointer / map cursor", "menu"] },
+  mouse: { lmb: ["Pick the item / Settings: < > and bars / map: waypoint, drag", "menu"], rmb: ["Back", "menu"], mmb: ["Map: add marker", "menu"], wheel: ["Menus: up / down; map: zoom at the cursor", "camera"], move: ["Menu pointer / map cursor", "menu"] },
 };
 const ORDER = ["foot", "aim", "wheel", "car", "radio", "bicycle", "boat", "air", "parachute", "lockpick", "menu"];
 
