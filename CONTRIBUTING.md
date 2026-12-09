@@ -76,7 +76,7 @@ These rules cover the defaults and the code. Players can bind anything they like
 ## Finding the right action
 
 - `data/actions.tsv`: the game's action table (index, name hash, name where known).
-- **F7** in game writes `truekeys-dump-<n>.txt`, the game's controls by input context.
+- **F11** in game writes `truekeys-dump-<n>.txt`, the game's controls by input context.
   **F8** records `truekeys-timeline-<n>.txt`, which shows which actions a key press set.
 - Actions that share a binding id across contexts are one function. Name a hidden mapping by its
   binding id rather than guessing from one context.

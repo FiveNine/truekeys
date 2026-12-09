@@ -82,7 +82,7 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 static LOCKED: AtomicBool = AtomicBool::new(false);
 static LOCK_X: AtomicU32 = AtomicU32::new(0);
 static LOCK_Y: AtomicU32 = AtomicU32::new(0);
-/// F7 asks for a dump of the focus trees (generation; taken by the next walk).
+/// F11 asks for a dump of the focus trees (generation; taken by the next walk).
 static DUMP_ASK: AtomicU32 = AtomicU32::new(0);
 static DUMP_DONE: AtomicU32 = AtomicU32::new(0);
 static DUMPS: AtomicU32 = AtomicU32::new(0);
@@ -1110,7 +1110,7 @@ fn settings_controls(base: usize, entries: &[(usize, usize)], now: u64, nx: f32,
     true
 }
 
-// --- F7: the focus trees, to truekeys-menu-tree-<n>.txt -------------------------------------------
+// --- F11: the focus trees, to truekeys-menu-tree-<n>.txt -------------------------------------------
 
 const DUMP_LINES: usize = 6000;
 
