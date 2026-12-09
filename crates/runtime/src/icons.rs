@@ -319,8 +319,12 @@ mod tests {
     }
 
     #[test]
-    fn the_throttle_key_is_w_in_a_car() {
+    fn the_throttle_has_no_wheel_by_default() {
+        // The level is the pressure meter (pressure_key + mouse) now: rev prompts show plain W.
         let (c, _) = Config::parse(include_str!("../../../config/truekeys.ini"));
+        assert_eq!(wheel_level_key(&c, "car"), None);
+        // A file that still steps it with the wheel while W is held keeps the "W + wheel" icon.
+        let (c, _) = Config::parse("[car]\nW = VEH_ACCELERATE*level layer:throttle\n[throttle : -]\nWheelUp = level:+0.05\nWheelDown = level:-0.05\n");
         assert_eq!(wheel_level_key(&c, "car"), Some(0x57));
         assert_eq!(wheel_level_key(&c, "foot"), None);
     }

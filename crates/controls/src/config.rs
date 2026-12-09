@@ -74,9 +74,9 @@ pub enum WeaponOp {
     Prev,
 }
 
-/// An action value of `*level` (e.g. `VEH_ACCELERATE*level`): the action gets the throttle level
-/// (0.05 to 1, 1 to begin with) instead of a fixed value; `level:` targets change it, and it goes
-/// back to 1 when no key using it has been held for `throttle_reset_ms`.
+/// An action value of `*level` (e.g. `VEH_ACCELERATE*level`): the action gets the trigger pressure
+/// meter's level (0 to 1, 1 to begin with) instead of a fixed value. The pressure key + the mouse
+/// set it, `level:` targets step it; it stays where it is set.
 pub const LEVEL: f32 = f32::INFINITY;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -184,8 +184,16 @@ pub struct Config {
     /// `log_reads = on`: the run log says which actions the game starts / stops reading (finding
     /// what a new screen or minigame listens to).
     pub log_reads: bool,
-    /// The throttle level (`*level`) goes back to 1 after this long with no key using it held.
-    pub throttle_reset_ms: u64,
+    /// The trigger pressure meter's key: while held, the mouse's up / down sets the meter (and
+    /// doesn't turn the camera). None: no meter (`*level` stays at full).
+    pub pressure_key: Option<u16>,
+    /// Mouse counts for the meter to go from empty to full.
+    pub pressure_counts: f32,
+    /// Show the game's toast about the pressure key on each load into the world (toast.rs).
+    pub pressure_note: bool,
+    /// Actions whose analog value the meter scales whatever presses them (native keys too).
+    /// `*level` targets use the meter as their value already.
+    pub pressure_actions: Vec<String>,
     /// The world map: W A S D pan speed (screen pixels per second).
     pub map_pan_speed: f32,
     /// The world map's cursor: screen pixels per mouse count (at 1920 x 1080).
@@ -225,7 +233,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { sections: Vec::new(), aim_key: None, tap_ms: 120, wheel_ms: 120, wheel_gap_ms: 130, host_pad_ignored: true, log_reads: false, throttle_reset_ms: 2000, map_pan_speed: 600.0, map_cursor_speed: 1.0, map_click_slop: 30, write_watch: false, map_drag_invert: false, map_wheel_invert: false, write_actions: Vec::new(), snap_action: None, caller_action: None, watch_action: None, scan_action: None, rebind: Vec::new(), memscan_action: None, rebind_copy: Vec::new(), native_actions: Vec::new(), keybind: Vec::new(), kinds: Vec::new(), mouse: Mouse::default() }
+        Config { sections: Vec::new(), aim_key: None, tap_ms: 120, wheel_ms: 120, wheel_gap_ms: 130, host_pad_ignored: true, log_reads: false, pressure_key: Some(0xA4), pressure_counts: 500.0, pressure_note: true, pressure_actions: Vec::new(), map_pan_speed: 600.0, map_cursor_speed: 1.0, map_click_slop: 30, write_watch: false, map_drag_invert: false, map_wheel_invert: false, write_actions: Vec::new(), snap_action: None, caller_action: None, watch_action: None, scan_action: None, rebind: Vec::new(), memscan_action: None, rebind_copy: Vec::new(), native_actions: Vec::new(), keybind: Vec::new(), kinds: Vec::new(), mouse: Mouse::default() }
     }
 }
 
@@ -582,7 +590,30 @@ impl Config {
             "tap_ms" => self.tap_ms = ms()?,
             "wheel_ms" => self.wheel_ms = ms()?,
             "wheel_gap_ms" => self.wheel_gap_ms = ms()?,
-            "throttle_reset_ms" => self.throttle_reset_ms = ms()?,
+            // Gone (the throttle level is the pressure meter now, which stays where it is set);
+            // still read so older files load without a note.
+            "throttle_reset_ms" => {
+                ms()?;
+            }
+            "pressure_key" if value.is_empty() => self.pressure_key = None,
+            "pressure_key" => self.pressure_key = Some(key_code(value).ok_or_else(|| alloc::format!("unknown key {value}"))?),
+            "pressure_counts" => {
+                self.pressure_counts = value.parse::<f32>().ok().filter(|v| v.is_finite() && (20.0..=20_000.0).contains(v)).ok_or_else(|| alloc::format!("{key}: expected 20-20000 mouse counts"))?
+            }
+            "pressure_note" => {
+                self.pressure_note = match value.to_ascii_lowercase().as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(alloc::format!("pressure_note: expected on or off, not {value}")),
+                }
+            }
+            "pressure_actions" => {
+                self.pressure_actions = value
+                    .split(|c: char| c.is_whitespace() || c == ',')
+                    .filter(|w| !w.is_empty())
+                    .map(|w| w.trim_start_matches("INPUT_").to_uppercase())
+                    .collect()
+            }
             "map_pan_speed" | "map_cursor_speed" => {
                 let v = value.parse::<f32>().ok().filter(|v| v.is_finite() && *v > 0.0).ok_or_else(|| alloc::format!("{key}: expected a number above 0"))?;
                 match key {
@@ -779,15 +810,6 @@ impl Config {
         self.index(name).is_some_and(|i| self.sections[i].binds.iter().any(|(c, _)| *c == key))
     }
 
-    /// The section whose wheel steps the throttle level (`WheelUp = level:+0.05`): the layer a rev
-    /// prompt turns on by itself.
-    pub fn level_layer(&self) -> Option<&str> {
-        self.sections
-            .iter()
-            .find(|s| s.binds.iter().any(|(k, ts)| (*k == WHEEL_UP || *k == WHEEL_DOWN) && ts.iter().any(|t| matches!(t.what, What::Level(_)))))
-            .map(|s| s.name.as_str())
-    }
-
     /// `chain` with the section `name` in front (a `layer:` that is on), if the file has one.
     pub fn with_layer(&self, mut chain: Vec<usize>, name: &str) -> Vec<usize> {
         if let Some(i) = self.index(name) {
@@ -824,6 +846,9 @@ impl Config {
         let mut v: Vec<u16> = self.sections.iter().flat_map(|s| s.binds.iter().map(|(c, _)| *c)).collect();
         if let Some(a) = self.aim_key {
             v.push(a);
+        }
+        if let Some(p) = self.pressure_key {
+            v.push(p);
         }
         v.extend(self.keybind.iter().map(|(_, c)| *c));
         v.sort_unstable();
@@ -905,6 +930,25 @@ Space = VEH_HANDBRAKE
 [aim : -]
 WheelUp = SNIPER_ZOOM_IN_SECONDARY
 "#;
+
+    #[test]
+    fn pressure_options() {
+        let (c, notes) = Config::parse("[options]\nthrottle_reset_ms = 2000\n");
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(c.pressure_key, Some(0xA4), "LAlt unless the file says otherwise");
+        assert!(c.keys().contains(&0xA4));
+        let (c, notes) = Config::parse("[options]\npressure_key = RAlt\npressure_counts = 800\npressure_actions = INPUT_SCRIPT_RT, script_lt\n");
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(c.pressure_key, Some(0xA5));
+        assert_eq!(c.pressure_counts, 800.0);
+        assert_eq!(c.pressure_actions, ["SCRIPT_RT", "SCRIPT_LT"]);
+        assert!(c.pressure_note, "on unless the file says otherwise");
+        assert!(!Config::parse("[options]\npressure_note = off\n").0.pressure_note);
+        let (c, _) = Config::parse("[options]\npressure_key =\n");
+        assert_eq!(c.pressure_key, None);
+        let (_, notes) = Config::parse("[options]\npressure_counts = 0\n");
+        assert_eq!(notes.len(), 1);
+    }
 
     #[test]
     fn parses_sections_groups_and_options() {
