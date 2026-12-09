@@ -246,10 +246,12 @@ unsafe extern "system" fn icon_list(a: usize, list: *mut u32, c: usize, d: usize
                 refresh(st);
                 n = (list.cast::<u8>().add(0x18).cast::<u32>().read() as usize).min(6);
                 let mut shown = [0u32; 6];
+                let picker_hint = n == 1 && st.url.is_some() && truekeys_controls::runtime::picker_space_hint();
                 for idx in 0..n {
                     let id = list.add(idx).read();
                     saved[idx] = id;
-                    let to = st.map.iter().find(|(from, _)| *from == id).map_or(id, |&(_, to)| to);
+                    let picker_cap = if picker_hint { icons::picker_accept_keycap(&st.keycaps, id) } else { None };
+                    let to = picker_cap.unwrap_or_else(|| st.map.iter().find(|(from, _)| *from == id).map_or(id, |&(_, to)| to));
                     shown[idx] = to;
                     list.add(idx).write(to);
                 }
@@ -390,6 +392,9 @@ fn combined_icon(st: &mut State, token: &str) -> Option<u32> {
 
 /// The keycap icon for `action` in the current state (None: no key, or no keycap for it).
 fn keycap_for(st: &mut State, action: &str, token: &str) -> Option<u32> {
+    if action == "GAME_MENU_ACCEPT" && truekeys_controls::runtime::picker_space_hint() {
+        return icons::space_keycap(&st.keycaps);
+    }
     let state = st.state;
     // A `layer:` section that is on (the radio menu's [radio]) decides first; a wheel notch there
     // shows the scroll wheel picture. Not cached: layers come and go.
@@ -509,6 +514,11 @@ unsafe extern "system" fn button_icon(input: u32, a: u8, b: u8) -> i32 {
     let Some(st) = guard.as_ref() else { return id };
     if st.url.is_none() {
         return id;
+    }
+    if id == 30 && truekeys_controls::runtime::picker_space_hint() {
+        if let Some(keycap) = icons::picker_accept_keycap(&st.keycaps, id as u32) {
+            return keycap as i32;
+        }
     }
     let Some(&(_, mut to)) = st.map.iter().find(|(from, _)| *from == id as u32) else { return id };
     let state = st.state;
