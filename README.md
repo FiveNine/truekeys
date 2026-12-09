@@ -396,6 +396,11 @@ data/actions.tsv  the game's action table: index, name hash, name (where used)
 patches/          larp-amd changes only the older patched exe needs
 ```
 
+## Contributing
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) first: native keyboard & mouse only (never controller
+input), and one key per function. AI agents: [AGENTS.md](AGENTS.md).
+
 ## License
 
 MIT (see `LICENSE`) for everything except the third-party pictures listed in `THIRD-PARTY.md`.
