@@ -226,6 +226,9 @@ pub fn nested_layer_key_for_action(cfg: &Config, layers: &[&str], action: &str) 
 /// The key that, held in `state`, opens a layer where the wheel steps the throttle level
 /// (`W = ... layer:throttle`, `[throttle] WheelUp = level:+0.05`): its prompts show "key + wheel".
 pub fn wheel_level_key(cfg: &Config, state: &str) -> Option<u16> {
+    if cfg.throttle_preselect && matches!(state, "car" | "motorbike" | "boat" | "vehicle" | "plane" | "heli") {
+        return None;
+    }
     let chain = cfg.chain(state, false);
     let keys = deciding(cfg, &chain);
     keys.iter().find_map(|&(code, si, bi)| {
@@ -323,5 +326,9 @@ mod tests {
         let (c, _) = Config::parse(include_str!("../../../config/truekeys.ini"));
         assert_eq!(wheel_level_key(&c, "car"), Some(0x57));
         assert_eq!(wheel_level_key(&c, "foot"), None);
+        let mut c = c;
+        c.throttle_preselect = true;
+        assert_eq!(wheel_level_key(&c, "car"), None);
+        assert_eq!(key_for_action(&c, "car", "VEH_CAR_ACCELERATE"), Some(0x57));
     }
 }

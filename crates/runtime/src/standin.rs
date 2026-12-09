@@ -11,6 +11,12 @@ use core::ffi::c_void;
 
 use crate::{truekeys_start, TRUEKEYS_IMPORT_DIR};
 
+/// Optional host HUD callback. The argument is the wheel-selected throttle, from 0 to 100.
+#[no_mangle]
+pub extern "system" fn truekeys_register_throttle_overlay_v1(show: Option<extern "system" fn(u32)>) {
+    truekeys_controls::register_throttle_overlay(show);
+}
+
 /// The supported build, checked in the mapped header before anything is touched: its link time
 /// stamp and image size, and its import directory (hosts clear the header's copy).
 const BUILD_TIME_STAMP: u32 = 0x6AF7_83D4;

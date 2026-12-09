@@ -33,6 +33,9 @@ mod weapons;
 #[cfg(not(test))]
 mod srclookup;
 mod worldmap;
+#[cfg(not(test))]
+mod phone_hud;
+mod throttle;
 /// The native mouse look's call sites are redirected (camera.rs).
 #[cfg(not(test))]
 static LOOK_HOOKED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -76,7 +79,7 @@ mod game {
     use alloc::string::String;
     use alloc::vec::Vec;
     use core::fmt::Write as _;
-    use core::sync::atomic::{AtomicI32, AtomicIsize, Ordering};
+    use core::sync::atomic::{AtomicIsize, AtomicU64, AtomicUsize, Ordering};
 
     use host::sys::{self, File, WidePath};
 
@@ -294,6 +297,7 @@ mod game {
         /// The throttle level (`*level` values, config::LEVEL): 1 to begin with; when a key using it
         /// was last held.
         throttle: f32,
+        throttle_selected: i32,
         throttle_used_ms: u64,
         /// A rev prompt is up (the ring asking for the throttle key + wheel): the level layer is on
         /// without its key; when it or the throttle was last active.
@@ -442,7 +446,23 @@ mod game {
 
     // --- Mouse wheel ---------------------------------------------------------------------
 
-    static WHEEL: AtomicI32 = AtomicI32::new(0);
+    // Keep old scroll pulses (low word) and raw wheel units (high word) in one snapshot.
+    static WHEEL: AtomicU64 = AtomicU64::new(0);
+    static THROTTLE_OVERLAY: AtomicUsize = AtomicUsize::new(0);
+
+    /// Registers the optional host callback. The host must keep it callable until shutdown.
+    pub fn register_throttle_overlay(show: Option<extern "system" fn(u32)>) {
+        THROTTLE_OVERLAY.store(show.map_or(0, |callback| callback as usize), Ordering::Release);
+    }
+
+    fn show_throttle(percent: u32) {
+        let address = THROTTLE_OVERLAY.load(Ordering::Acquire);
+        if address != 0 {
+            // SAFETY: the registration function only publishes callbacks of this type.
+            let show: extern "system" fn(u32) = unsafe { core::mem::transmute(address) };
+            show(percent);
+        }
+    }
     /// The step wants the Windows cursor out (a menu, `[mouse] menu_cursor`); the window procedure
     /// (on the window's thread, which owns the cursor's show count) does it and notes it in CURSOR_OUT.
     static CURSOR_WANT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -468,8 +488,12 @@ mod game {
             camera::on_raw_input(lparam);
         }
         if msg == host::os::WM_MOUSEWHEEL {
-            let delta = ((wparam >> 16) as u16) as i16;
-            WHEEL.fetch_add(i32::from(delta.signum()), Ordering::Relaxed);
+            let delta = i32::from((wparam >> 16) as i16);
+            let _ = WHEEL.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |sample| {
+                let steps = (sample as i32).saturating_add(delta.signum());
+                let units = ((sample >> 32) as i32).saturating_add(delta);
+                Some((u64::from(units as u32) << 32) | u64::from(steps as u32))
+            });
         }
         host::os::call_window_proc(OLD_WNDPROC.load(Ordering::Acquire), hwnd, msg, wparam, lparam)
     }
@@ -602,6 +626,9 @@ mod game {
             );
             self.log.line(&l);
             self.keys = cfg.keys();
+            if self.cfg.throttle_preselect != cfg.throttle_preselect {
+                self.throttle_selected = crate::throttle::FULL;
+            }
             self.cfg = cfg;
         }
 
@@ -1422,7 +1449,9 @@ mod game {
         // Scroll notches become key presses one at a time: each press lasts wheel_ms, then the key
         // stays up for a gap before the next, and at most 2 notches wait (a fast spin is 1-2
         // steps, not a jump through the whole list).
-        let wheel = WHEEL.swap(0, Ordering::Relaxed);
+        let wheel_sample = WHEEL.swap(0, Ordering::Relaxed);
+        let wheel_delta = (wheel_sample >> 32) as i32;
+        let wheel = wheel_sample as i32;
         if wheel != 0 {
             if k.wheel_queue.signum() != wheel.signum() {
                 k.wheel_queue = 0;
@@ -1569,18 +1598,22 @@ mod game {
                 }
             }
         }
+        let driving = matches!(state, "car" | "motorbike" | "boat" | "vehicle");
+        let piloting = matches!(state, "plane" | "heli");
+        let preselect = k.cfg.throttle_preselect && (driving || piloting);
+        let level_layer = preselect.then(|| k.cfg.level_layer()).flatten();
         // A rev prompt (glyphs.rs saw the ring ask for the throttle key + wheel): the wheel sets the
         // level on its own while it's up; W only applies it. Over 3 s after the last sign of it (the
         // ring, W, the wheel) or out of the vehicle: the wheel is the weapons' again, level 100%.
         let ring = runtime::rev_prompt_ms();
-        if in_vehicle && ring != 0 && now.saturating_sub(ring) <= 800 {
+        if !k.cfg.throttle_preselect && in_vehicle && ring != 0 && now.saturating_sub(ring) <= 800 {
             if !k.rev_mode {
                 k.rev_mode = true;
                 k.log.line("THROTTLE rev prompt: the wheel sets the level, W applies it");
             }
             k.rev_active_ms = k.rev_active_ms.max(ring.min(now));
         }
-        if k.rev_mode && (!in_vehicle || now.saturating_sub(k.rev_active_ms) > 3000) {
+        if k.rev_mode && (k.cfg.throttle_preselect || !in_vehicle || now.saturating_sub(k.rev_active_ms) > 3000) {
             k.rev_mode = false;
             k.throttle = 1.0;
             k.log.line("THROTTLE rev prompt over: level 100%, the wheel is the weapons' again");
@@ -1608,7 +1641,7 @@ mod game {
             if let Some(ts) = k.cfg.lookup(&chain, c) {
                 for t in ts {
                     if let (What::Layer(n), false) = (&t.what, t.toggle) {
-                        if !layers.contains(n) && !held_layers.contains(n) {
+                        if Some(n.as_str()) != level_layer && !layers.contains(n) && !held_layers.contains(n) {
                             held_layers.push(n.clone());
                         }
                     }
@@ -1619,6 +1652,26 @@ mod game {
             chain = k.cfg.with_layer(chain, n);
         }
         layers.extend(held_layers);
+        let vehicle_menu = layers.iter().any(|layer| matches!(layer.as_str(), "radio" | "radio_tabs" | "talk"));
+        let wheel_busy = wheel_key || now.saturating_sub(k.wheel_key_ms) < 500;
+        let scroll = wheel != 0 || wheel_delta != 0 || k.wheel_queue != 0
+            || held.iter().any(|&code| matches!(code, config::WHEEL_UP | config::WHEEL_DOWN));
+        let can_select_throttle = preselect && focus.is_some() && !minigame && !vehicle_menu && !wheel_busy;
+        if can_select_throttle && scroll && !crate::phone_hud::visible(base) {
+            held.retain(|&code| !matches!(code, config::WHEEL_UP | config::WHEEL_DOWN));
+            k.wheel_until = [0; 2];
+            k.wheel_queue = 0;
+            k.wheel_next = 0;
+            let previous = crate::throttle::percent(k.throttle_selected);
+            k.throttle_selected =
+                crate::throttle::adjusted(k.throttle_selected, wheel_delta, k.cfg.throttle_step_percent);
+            let percent = crate::throttle::percent(k.throttle_selected);
+            if previous != percent {
+                k.log.line(&alloc::format!("THROTTLE {percent}%"));
+                show_throttle(percent);
+            }
+        }
+        let full_throttle = can_select_throttle && driving && host::os::async_key_down(0x10);
         runtime::set_layers(&layers);
         let frame = hooks::learn::next_frame();
         if k.learn_map_state != state {
@@ -1658,8 +1711,21 @@ mod game {
             }
         };
         // `*level` values: the throttle level (config::LEVEL).
-        let throttle = k.throttle;
+        let throttle = if preselect {
+            if full_throttle { 1.0 } else { k.throttle_selected as f32 / crate::throttle::FULL as f32 }
+        } else {
+            k.throttle
+        };
         let level = |v: f32| if v == config::LEVEL { throttle } else { v };
+        // These had full-scale native W binds before they became configurable throttle actions.
+        let vehicle_level = |name: &str, value: f32| {
+            if !preselect && value == config::LEVEL && matches!(name,
+                "VEH_BOAT_ACCELERATE" | "VEH_OAR_DRIVEN_BOAT_ACCELERATE" | "VEH_FLY_THROTTLE_UP" | "VEH_PLANE_THROTTLE_UP") {
+                1.0
+            } else {
+                level(value)
+            }
+        };
         let mut level_used = false;
         let mut level_step = 0.0f32;
         let mut new_presses: Vec<(u16, Vec<Target>)> = Vec::new();
@@ -1692,12 +1758,12 @@ mod game {
                     (from, to) => (now + u64::from(from), now + u64::from(to)),
                 };
                 match (&t.what, t.tap) {
-                    (What::Action(_, Some(id), v), false) => {
+                    (What::Action(name, Some(id), v), false) => {
                         level_used |= *v == config::LEVEL;
-                        *values.entry(*id).or_insert(0.0) += level(*v);
+                        *values.entry(*id).or_insert(0.0) += vehicle_level(name, *v);
                     }
                     (What::Action(_, Some(id), v), true) if pressed => k.taps.push((*id, level(*v), on, off)),
-                    (What::Level(d), _) if pressed => level_step += *d,
+                    (What::Level(d), _) if pressed && !preselect => level_step += *d,
                     (What::Pad(p), false) => pad(*p, &mut buttons, &mut lt, &mut rt, &mut stick),
                     (What::Pad(p), true) if pressed => k.pad_taps.push((*p, on, off)),
                     (What::Key(c), false) => virt.push(*c),
@@ -2704,6 +2770,7 @@ mod game {
                 map_moved: 0,
                 map_dragging: false,
                 throttle: 1.0,
+                throttle_selected: crate::throttle::FULL,
                 throttle_used_ms: 0,
                 rev_mode: false,
                 rev_active_ms: 0,

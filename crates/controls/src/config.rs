@@ -186,6 +186,8 @@ pub struct Config {
     pub log_reads: bool,
     /// The throttle level (`*level`) goes back to 1 after this long with no key using it held.
     pub throttle_reset_ms: u64,
+    pub throttle_preselect: bool,
+    pub throttle_step_percent: u8,
     /// The world map: W A S D pan speed (screen pixels per second).
     pub map_pan_speed: f32,
     /// The world map's cursor: screen pixels per mouse count (at 1920 x 1080).
@@ -225,7 +227,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { sections: Vec::new(), aim_key: None, tap_ms: 120, wheel_ms: 120, wheel_gap_ms: 130, host_pad_ignored: true, log_reads: false, throttle_reset_ms: 2000, map_pan_speed: 600.0, map_cursor_speed: 1.0, map_click_slop: 30, write_watch: false, map_drag_invert: false, map_wheel_invert: false, write_actions: Vec::new(), snap_action: None, caller_action: None, watch_action: None, scan_action: None, rebind: Vec::new(), memscan_action: None, rebind_copy: Vec::new(), native_actions: Vec::new(), keybind: Vec::new(), kinds: Vec::new(), mouse: Mouse::default() }
+        Config { sections: Vec::new(), aim_key: None, tap_ms: 120, wheel_ms: 120, wheel_gap_ms: 130, host_pad_ignored: true, log_reads: false, throttle_reset_ms: 2000, throttle_preselect: false, throttle_step_percent: 5, map_pan_speed: 600.0, map_cursor_speed: 1.0, map_click_slop: 30, write_watch: false, map_drag_invert: false, map_wheel_invert: false, write_actions: Vec::new(), snap_action: None, caller_action: None, watch_action: None, scan_action: None, rebind: Vec::new(), memscan_action: None, rebind_copy: Vec::new(), native_actions: Vec::new(), keybind: Vec::new(), kinds: Vec::new(), mouse: Mouse::default() }
     }
 }
 
@@ -583,6 +585,14 @@ impl Config {
             "wheel_ms" => self.wheel_ms = ms()?,
             "wheel_gap_ms" => self.wheel_gap_ms = ms()?,
             "throttle_reset_ms" => self.throttle_reset_ms = ms()?,
+            "throttle_preselect" => self.throttle_preselect = match value.to_ascii_lowercase().as_str() {
+                "on" | "true" | "1" => true,
+                "off" | "false" | "0" => false,
+                _ => return Err(String::from("throttle_preselect: expected on or off")),
+            },
+            "throttle_step_percent" => self.throttle_step_percent = value.parse::<u8>()
+                .ok().filter(|n| (1..=100).contains(n))
+                .ok_or_else(|| String::from("throttle_step_percent must be 1..=100"))?,
             "map_pan_speed" | "map_cursor_speed" => {
                 let v = value.parse::<f32>().ok().filter(|v| v.is_finite() && *v > 0.0).ok_or_else(|| alloc::format!("{key}: expected a number above 0"))?;
                 match key {
@@ -956,6 +966,20 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
         assert_eq!((t[2].tap, t[2].window), (true, (0, 0)));
         let (_, notes) = Config::parse("[car]\nPeriod = tap(500-400):JUMP tap(x-1):JUMP tap(1-2:JUMP\n");
         assert_eq!(notes.len(), 3, "{notes:?}"); // one note per bad word
+    }
+
+    #[test]
+    fn throttle_preselect_is_opt_in() {
+        let c = Config::default();
+        assert!(!c.throttle_preselect);
+        assert_eq!(c.throttle_step_percent, 5);
+        let (c, notes) = Config::parse("throttle_preselect = on\nthrottle_step_percent = 10\n");
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(c.throttle_preselect);
+        assert_eq!(c.throttle_step_percent, 10);
+        let (c, notes) = Config::parse("throttle_step_percent = 0\n");
+        assert_eq!(notes.len(), 1);
+        assert_eq!(c.throttle_step_percent, 5);
     }
 
     #[test]
