@@ -129,7 +129,7 @@ these copies on Uninstall.
   game runs, except `[native]` lines: change those with the game closed. The file documents its own
   format: besides plain actions a key can carry `tap:` / `tap(from-to):` (timed taps), `toggle:`
   (on until pressed again), `key:` (acts as another key), `layer:` (a section in front while it is
-  held or toggled), `level:` (the throttle level) and `weapon:` (weapon slots).
+  held or toggled), `level:` (steps the trigger pressure) and `weapon:` (weapon slots).
 - **Logs** next to the game: `truekeys.log` (start-up, icon library, prompt keycaps) and
   `truekeys-run<N>.log` (bindings read, states, key presses).
 - **Mouse** (`[mouse]`): `camera = native` (the default) puts the mouse straight into the cameras'
@@ -143,11 +143,17 @@ these copies on Uninstall.
   flashlight / fishing rod, 5 long guns, 6 other firearms / throwables); pressing it again goes to
   that class's next item. The wheel goes through the weapons, gadgets left out; through a scope or
   binoculars it zooms instead.
-- **Vehicles:** W accelerates at the throttle level, 100% unless changed. On a rev prompt (the
-  ring that shows W + wheel) the wheel sets the level by itself and W applies it; elsewhere W held +
-  wheel sets it, and it goes back to 100% once W has been let go for `throttle_reset_ms`. Q opens
-  and closes the vehicle / radio menu, which the mouse works. Motorbike and bicycle lean still use
-  the pad's left stick (`Num8` / `Num5`): the game leans only from the stick, a known gap.
+- **Trigger pressure:** some things read how far a controller's trigger is pulled (gym reps, the
+  safe drill, revving). **Tap Alt** to open the pressure meter, move the mouse up / down to set
+  0-100%, and tap Alt again to close it; or hold Alt to adjust only while held. The level stays
+  where you leave it. For gym reps: hold both mouse buttons to lift, tap Alt, move the mouse slowly
+  down to lower the weight, then back up for the next rep without letting go of the buttons. The key,
+  the mouse travel and the affected actions are `pressure_key`, `pressure_counts` and
+  `pressure_actions`; `pressure_note = off` hides the reminder shown on loading in.
+- **Vehicles:** W accelerates at the trigger pressure, 100% unless changed: if a car crawls or
+  won't move, raise the meter. For a rev prompt, set the level the engine should hold, then hold W. Q
+  opens and closes the vehicle / radio menu, which the mouse works. Motorbike and bicycle lean still
+  use the pad's left stick (`Num8` / `Num5`): the game leans only from the stick, a known gap.
 - **Minigames:** while a lockpick minigame is open (slim jim, hotwire) the mouse is the right
   stick and W A S D the left one; a `[minigame]` section goes in front for other keys.
 - **Menus with the mouse:** the item under the mouse gets the focus, a click picks it (only over
@@ -415,7 +421,9 @@ as `truekeys.ini.before-<n>`.
   goes through the game's own functions, reached by redirected call sites (and one UI vtable slot)
   checked against the supported build: the cameras' look input (`camera.rs`), the menus' focus, Settings controls and hover
   (`menu.rs`), the world map's camera (`worldmap.rs`), weapon slots through the game's equip
-  function (`weapons.rs`), and the action readers and pad writers (`hooks.rs`).
+  function (`weapons.rs`), the pressure meter as a small movie of our own on the game's UI (`ui.rs`,
+  `meter.rs`), the note in the game's help text box (`toast.rs`), and the action readers and pad
+  writers (`hooks.rs`).
 - **Host layer** (`crates/host`): Windows plumbing without a C runtime: allocator, files, log,
   checked call-site redirects.
 - **Icon library** (`tools/build_icon_library.py`): written from scratch (SWF / Scaleform GFx
