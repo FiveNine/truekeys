@@ -37,16 +37,6 @@ pub const BUTTONS: &[(u32, Pad, &str)] = &[
     (15, Pad::LeftStick(1.0, 0.0), "LS_RIGHT"),
 ];
 
-/// The shop's own action labels follow the native keys routed by the controls.
-pub fn shop_hint_key(action: &str, tabs: bool, accept: bool) -> Option<u16> {
-    match action {
-        "FRONTEND_LB" | "GAME_MENU_TAB_LEFT" | "GAME_MENU_TAB_LEFT_ALT" if tabs => Some(0x51),
-        "FRONTEND_RB" | "GAME_MENU_TAB_RIGHT" | "GAME_MENU_TAB_RIGHT_ALT" if tabs => Some(0x45),
-        "FRONTEND_ACCEPT" | "GAME_MENU_ACCEPT" | "FRONTEND_RDOWN" if accept => Some(0x20),
-        _ => None,
-    }
-}
-
 /// What a button mostly does in `state` (the actions to look for, in order).
 pub fn primary(state: &str, button: &str) -> &'static [&'static str] {
     let family = match state {
@@ -207,6 +197,16 @@ pub fn key_for_action(cfg: &Config, state: &str, action: &str) -> Option<u16> {
     hit(&deciding(cfg, &plain), &|w| matches!(w, What::Key(k) if *k == native))
 }
 
+/// The shop's own action labels follow the native keys routed by the controls.
+pub fn shop_hint_key(action: &str, tabs: bool, accept: bool) -> Option<u16> {
+    match action {
+        "FRONTEND_LB" | "GAME_MENU_TAB_LEFT" | "GAME_MENU_TAB_LEFT_ALT" if tabs => Some(0x51),
+        "FRONTEND_RB" | "GAME_MENU_TAB_RIGHT" | "GAME_MENU_TAB_RIGHT_ALT" if tabs => Some(0x45),
+        "FRONTEND_ACCEPT" | "GAME_MENU_ACCEPT" | "FRONTEND_RDOWN" if accept => Some(0x20),
+        _ => None,
+    }
+}
+
 /// The key a `layer:` section that is on binds to `action` (the first of `layers` that does).
 pub fn layer_key_for_action(cfg: &Config, layers: &[&str], action: &str) -> Option<u16> {
     layers.iter().find_map(|name| {
@@ -313,16 +313,6 @@ mod tests {
     }
 
     #[test]
-    fn shop_hints_only_override_the_active_shop_actions() {
-        assert_eq!(shop_hint_key("GAME_MENU_TAB_LEFT", true, false), Some(0x51));
-        assert_eq!(shop_hint_key("GAME_MENU_TAB_RIGHT_ALT", true, false), Some(0x45));
-        assert_eq!(shop_hint_key("GAME_MENU_ACCEPT", false, true), Some(0x20));
-        assert_eq!(shop_hint_key("GAME_MENU_ACCEPT", true, false), None);
-        assert_eq!(shop_hint_key("GAME_MENU_TAB_LEFT", false, true), None);
-        assert_eq!(shop_hint_key("SHOP_BUY", true, true), None);
-    }
-
-    #[test]
     fn layer_keys_for_radio_menu() {
         let (c, _) = Config::parse(include_str!("../../../config/truekeys.ini"));
         let on = ["radio"];
@@ -343,5 +333,14 @@ mod tests {
         let (c, _) = Config::parse(include_str!("../../../config/truekeys.ini"));
         assert_eq!(wheel_level_key(&c, "car"), Some(0x57));
         assert_eq!(wheel_level_key(&c, "foot"), None);
+    }
+    #[test]
+    fn shop_hints_only_override_the_active_shop_actions() {
+        assert_eq!(shop_hint_key("GAME_MENU_TAB_LEFT", true, false), Some(0x51));
+        assert_eq!(shop_hint_key("GAME_MENU_TAB_RIGHT_ALT", true, false), Some(0x45));
+        assert_eq!(shop_hint_key("GAME_MENU_ACCEPT", false, true), Some(0x20));
+        assert_eq!(shop_hint_key("GAME_MENU_ACCEPT", true, false), None);
+        assert_eq!(shop_hint_key("GAME_MENU_TAB_LEFT", false, true), None);
+        assert_eq!(shop_hint_key("SHOP_BUY", true, true), None);
     }
 }

@@ -189,12 +189,6 @@ mod game {
         (0..count).map(|i| ((array + 8 * i) as *const usize).read_unaligned()).filter(|&m| ptr_ok(m)).collect()
     }
 
-    fn action_active(base: usize, id: usize) -> bool {
-        // SAFETY: the supported title is mapped and mappings() validates the current list.
-        let maps = unsafe { mappings(base, id) };
-        maps.into_iter().any(|mapping| crate::peek::r8(mapping + 0x41) == 1)
-    }
-
     /// Points the action's mappings back at the game's lists (only mappings still holding one of
     /// the mod's lists). Returns whether anything changed.
     unsafe fn restore_lists(base: usize, id: usize, lists: &[(usize, usize)]) -> bool {
@@ -292,6 +286,9 @@ mod game {
         virt_down: Vec<u16>,
         key_taps: Vec<(u16, u64, u64)>,
         /// Settings `<` / `>` and slider steps still to press (menu.rs), and when the next may go.
+        shop_hints: (bool, bool),
+        shop_scan_at: u64,
+        shop_confirm_until: u64,
         lr_queue: i32,
         lr_next: u64,
         /// Keys whose `toggle:` targets are on (the key, those targets), until pressed again or
@@ -388,9 +385,6 @@ mod game {
         /// Menu hover (menu.rs): installed, the plug-in's own pointer, menu trees dumped so far.
         menu_ok: bool,
         menu_ptr: (f32, f32),
-        shop_hints: (bool, bool),
-        shop_scan_at: u64,
-        shop_confirm_until: u64,
         menu_on: bool,
         menu_dumps: u32,
         /// When the weapon wheel's key was last held; a blocked wheel step was logged.
@@ -512,6 +506,12 @@ mod game {
     // --- Player state ----------------------------------------------------------------------
 
     /// (state name, vehicle kind byte). The kind maps to a section through `kind.N` options.
+    fn shop_action_active(base: usize, id: usize) -> bool {
+        // SAFETY: the supported title is mapped and mappings() validates the current list.
+        let maps = unsafe { mappings(base, id) };
+        maps.into_iter().any(|mapping| crate::peek::r8(mapping + 0x41) == 1)
+    }
+
     unsafe fn play_state(base: usize) -> (bool, bool, bool, u8) {
         let player = ((base + LOCAL_PLAYER) as *const *const u8).read();
         if player.is_null() {
@@ -1561,25 +1561,6 @@ mod game {
         // Menus (not the map): the pointer moves the focus (menu.rs). A left click only goes through
         // over something the pointer can focus (as the pointer last found it).
         let menu_here = k.menu_ok && k.cfg.mouse.menu_hover && state == "menu" && !on_map && focus.is_some();
-        crate::menu::set_button(menu_here && k.menu_on && held.contains(&0x01));
-        // Settings `<` / `>`, slider bars and the scrollbar take the left button instead of accept.
-        let on_control = menu_here && k.menu_on && crate::menu::on_control();
-        if on_control || (menu_here && k.menu_on && k.cfg.mouse.menu_click_on_item && !crate::menu::click_allowed()) {
-            held.retain(|&c| c != 0x01);
-        }
-        // Their left / right steps: the native Left / Right keys, one press at a time.
-        if menu_here && k.menu_on {
-            k.lr_queue = (k.lr_queue + crate::menu::take_lr()).clamp(-10, 10);
-        } else {
-            k.lr_queue = 0;
-        }
-        if k.lr_queue != 0 && now >= k.lr_next {
-            if let Some(code) = config::key_code(if k.lr_queue > 0 { "Right" } else { "Left" }) {
-                k.key_taps.push((code, now, now + LR_HOLD_MS));
-            }
-            k.lr_next = now + LR_HOLD_MS + LR_GAP_MS;
-            k.lr_queue -= k.lr_queue.signum();
-        }
         let shop_ready = focus.is_some() && state == "foot" && !minigame;
         let space_pressed = held.contains(&0x20) && !k.down.get(&0x20).copied().unwrap_or(false);
         let q_pressed = held.contains(&0x51) && !k.down.get(&0x51).copied().unwrap_or(false);
@@ -1589,8 +1570,8 @@ mod game {
         } else if space_pressed || q_pressed || now >= k.shop_scan_at {
             k.shop_hints = if crate::menu::shop_open(base) {
                 (
-                    action_active(base, 0x1B1) || action_active(base, 0x1C5), // GAME_MENU_TAB_LEFT[_ALT]
-                    action_active(base, 0x1A9) || action_active(base, 0x18C), // GAME_MENU_ACCEPT / FRONTEND_ACCEPT
+                    shop_action_active(base, 0x1B1) || shop_action_active(base, 0x1C5), // GAME_MENU_TAB_LEFT[_ALT]
+                    shop_action_active(base, 0x1A9) || shop_action_active(base, 0x18C), // GAME_MENU_ACCEPT / FRONTEND_ACCEPT
                 )
             } else {
                 (false, false)
@@ -1609,9 +1590,28 @@ mod game {
             k.shop_confirm_until = now + 65;
         }
         if now < k.shop_confirm_until
-            && (!crate::menu::shop_open(base) || !(action_active(base, 0x1A9) || action_active(base, 0x18C)))
+            && (!crate::menu::shop_open(base) || !(shop_action_active(base, 0x1A9) || shop_action_active(base, 0x18C)))
         {
             k.shop_confirm_until = 0;
+        }
+        crate::menu::set_button(menu_here && k.menu_on && held.contains(&0x01));
+        // Settings `<` / `>`, slider bars and the scrollbar take the left button instead of accept.
+        let on_control = menu_here && k.menu_on && crate::menu::on_control();
+        if on_control || (menu_here && k.menu_on && k.cfg.mouse.menu_click_on_item && !crate::menu::click_allowed()) {
+            held.retain(|&c| c != 0x01);
+        }
+        // Their left / right steps: the native Left / Right keys, one press at a time.
+        if menu_here && k.menu_on {
+            k.lr_queue = (k.lr_queue + crate::menu::take_lr()).clamp(-10, 10);
+        } else {
+            k.lr_queue = 0;
+        }
+        if k.lr_queue != 0 && now >= k.lr_next {
+            if let Some(code) = config::key_code(if k.lr_queue > 0 { "Right" } else { "Left" }) {
+                k.key_taps.push((code, now, now + LR_HOLD_MS));
+            }
+            k.lr_next = now + LR_HOLD_MS + LR_GAP_MS;
+            k.lr_queue -= k.lr_queue.signum();
         }
         let aim = k.cfg.aim_key.is_some_and(|a| held.contains(&a));
         let mut chain = k.cfg.chain(state, aim);
@@ -1730,13 +1730,13 @@ mod game {
         let mut new_presses: Vec<(u16, Vec<Target>)> = Vec::new();
         // Keys the mod presses in the game's input queue this tick.
         let mut virt: Vec<u16> = Vec::new();
+        let mut weapon_ops: Vec<config::WeaponOp> = Vec::new();
         if now < k.shop_confirm_until {
             virt.push(0x0D); // The shop's native Enter key.
         }
         if shop_tabs && held.contains(&0x51) {
             virt.push(0x7C); // The native previous-tab slot (F13).
         }
-        let mut weapon_ops: Vec<config::WeaponOp> = Vec::new();
         for &code in &held {
             let Some(targets) = k.cfg.lookup(&chain, code) else { continue };
             let pressed = !k.down.get(&code).copied().unwrap_or(false);
@@ -2775,6 +2775,9 @@ mod game {
                 kb_dev: 0xFF,
                 virt_down: Vec::new(),
                 key_taps: Vec::new(),
+                shop_hints: (false, false),
+                shop_scan_at: 0,
+                shop_confirm_until: 0,
                 lr_queue: 0,
                 lr_next: 0,
                 toggled: Vec::new(),
@@ -2826,9 +2829,6 @@ mod game {
                 slots: crate::weapons::Slots::new(),
                 menu_ok,
                 menu_ptr: (0.5, 0.5),
-                shop_hints: (false, false),
-                shop_scan_at: 0,
-                shop_confirm_until: 0,
                 menu_on: false,
                 menu_dumps: 0,
                 wheel_key_ms: 0,
@@ -2877,8 +2877,6 @@ mod game {
         use super::*;
         use core::sync::atomic::{AtomicBool, AtomicU64};
 
-        static STARTED: AtomicBool = AtomicBool::new(false);
-        static SLOW_AT: AtomicU64 = AtomicU64::new(0);
         static SHOP_HINTS: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 
         pub(crate) fn set_shop_hints(tabs: bool, accept: bool) {
@@ -2889,6 +2887,8 @@ mod game {
             let flags = SHOP_HINTS.load(Ordering::Relaxed);
             (flags & 1 != 0, flags & 2 != 0)
         }
+        static STARTED: AtomicBool = AtomicBool::new(false);
+        static SLOW_AT: AtomicU64 = AtomicU64::new(0);
         /// The `layer:` sections on now, as name hashes (for the keycaps: glyphs.rs).
         static LAYERS: [core::sync::atomic::AtomicU32; 8] = [const { core::sync::atomic::AtomicU32::new(0) }; 8];
 

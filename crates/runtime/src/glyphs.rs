@@ -362,10 +362,6 @@ fn log_unknown(token: &str, site: &str, found: impl core::fmt::Display) {
 
 /// The keycap icon for `action` in the current state (None: no key, or no keycap for it).
 fn keycap_for(st: &mut State, action: &str, token: &str) -> Option<u32> {
-    let (tabs, accept) = truekeys_controls::runtime::shop_hints();
-    if let Some(key) = icons::shop_hint_key(action, tabs, accept) {
-        return st.keycaps.iter().position(|&c| c == key).map(|i| icons::KEYCAP_BASE + i as u32);
-    }
     let state = st.state;
     // A `layer:` section that is on (the radio menu's [radio]) decides first; a wheel notch there
     // shows the scroll wheel picture. Not cached: layers come and go.
@@ -386,6 +382,10 @@ fn keycap_for(st: &mut State, action: &str, token: &str) -> Option<u32> {
         } else {
             st.keycaps.iter().position(|&c| c == key).map(|i| icons::KEYCAP_BASE + i as u32)
         };
+    }
+    let (tabs, accept) = truekeys_controls::runtime::shop_hints();
+    if let Some(key) = icons::shop_hint_key(action, tabs, accept) {
+        return st.keycaps.iter().position(|&c| c == key).map(|i| icons::KEYCAP_BASE + i as u32);
     }
     if let Some(&c) = st.caps.get(&(String::from(action), state)) {
         return c;
