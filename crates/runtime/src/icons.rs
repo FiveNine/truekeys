@@ -265,9 +265,34 @@ pub fn icon_map(cfg: &Config, state: &str, keycaps: &[u16]) -> Vec<(u32, u32)> {
     out
 }
 
+/// The fishing reel prompt names one or both of its right-stick axes.
+pub fn fishing_reel_hint(token: &str) -> bool {
+    let is_axis = |name: &str| {
+        let name = name.trim().trim_matches('~');
+        name.eq_ignore_ascii_case("INPUTHC_0x4fd4e558") // ID_292, horizontal
+            || name.eq_ignore_ascii_case("INPUTHC_0x95f2f193") // ID_293, vertical
+    };
+    let token = token.split('|').next().unwrap_or("");
+    match token.split_once(',') {
+        Some((first, second)) => is_axis(first) && is_axis(second),
+        None => is_axis(token),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_fishing_reel_axes_use_the_scroll_hint() {
+        assert!(fishing_reel_hint("INPUTHC_0x4fd4e558,INPUTHC_0x95f2f193"));
+        assert!(fishing_reel_hint("~INPUTHC_0x95F2F193~, ~INPUTHC_0x4fd4e558~|"));
+        assert!(fishing_reel_hint("~INPUTHC_0x95f2f193~"));
+        assert!(!fishing_reel_hint("INPUTHC_0x69b10623")); // Left-stick lean
+        assert!(!fishing_reel_hint("INPUTHC_0xa1cd103a")); // Hook
+        assert!(!fishing_reel_hint("INPUTHC_0x4fd4e558,INPUTHC_0xa1cd103a"));
+    }
+
     use crate::config::key_code;
 
     #[test]

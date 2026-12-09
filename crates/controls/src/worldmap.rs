@@ -210,7 +210,7 @@ pub fn world_delta(right: f32, down: f32, heading_deg: f32, zoom: f32, scale: f3
 
 /// Sine and cosine without libm: the angle brought into -pi/2..pi/2, then Taylor series (about 1e-7
 /// there, plenty for turning a pan).
-fn sin_cos(a: f32) -> (f32, f32) {
+pub(crate) fn sin_cos(a: f32) -> (f32, f32) {
     const PI: f32 = core::f32::consts::PI;
     // Whole turns off (truncation, no fmod), then into -pi..pi.
     let turns = (a / (2.0 * PI)) as i32;

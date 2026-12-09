@@ -33,6 +33,7 @@ mod weapons;
 #[cfg(not(test))]
 mod srclookup;
 mod worldmap;
+mod fishing;
 /// The native mouse look's call sites are redirected (camera.rs).
 #[cfg(not(test))]
 static LOOK_HOOKED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -76,7 +77,7 @@ mod game {
     use alloc::string::String;
     use alloc::vec::Vec;
     use core::fmt::Write as _;
-    use core::sync::atomic::{AtomicI32, AtomicIsize, Ordering};
+    use core::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
 
     /// A Settings left / right step: the native key held this long, then this long up before the next.
     const LR_HOLD_MS: u64 = 90;
@@ -340,6 +341,11 @@ mod game {
         pad_taps: Vec<(Pad, u64, u64)>,
         /// Mouse wheel: key held until (ms).
         wheel_until: [u64; 2],
+        fishing_probe_at: u64,
+        fishing_active: bool,
+        fishing_wheel: crate::fishing::FishingWheel,
+        fishing_phase: crate::fishing::FishingPhase,
+        fishing_fast: bool,
         wheel_queue: i32,
         wheel_next: u64,
         last: BTreeMap<usize, f32>,
@@ -449,7 +455,8 @@ mod game {
 
     // --- Mouse wheel ---------------------------------------------------------------------
 
-    static WHEEL: AtomicI32 = AtomicI32::new(0);
+    // Keep raw scroll units and legacy wheel-key steps in the same sample.
+    static WHEEL: AtomicU64 = AtomicU64::new(0);
     /// The step wants the Windows cursor out (a menu, `[mouse] menu_cursor`); the window procedure
     /// (on the window's thread, which owns the cursor's show count) does it and notes it in CURSOR_OUT.
     static CURSOR_WANT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -475,8 +482,12 @@ mod game {
             camera::on_raw_input(lparam);
         }
         if msg == host::os::WM_MOUSEWHEEL {
-            let delta = ((wparam >> 16) as u16) as i16;
-            WHEEL.fetch_add(i32::from(delta.signum()), Ordering::Relaxed);
+            let delta = i32::from(((wparam >> 16) as u16) as i16);
+            let _ = WHEEL.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |sample| {
+                let steps = (sample as i32).saturating_add(delta.signum());
+                let units = ((sample >> 32) as i32).saturating_add(delta);
+                Some((u64::from(units as u32) << 32) | u64::from(steps as u32))
+            });
         }
         host::os::call_window_proc(OLD_WNDPROC.load(Ordering::Acquire), hwnd, msg, wparam, lparam)
     }
@@ -498,6 +509,12 @@ mod game {
                 HOOK_NOTE.store(hwnd as isize, Ordering::Release);
             }
         }
+    }
+
+    fn has_fishing_binding(base: usize, id: usize) -> bool {
+        // SAFETY: the supported title is mapped and mappings() validates the current list.
+        let maps = unsafe { mappings(base, id) };
+        maps.into_iter().any(|mapping| crate::peek::r8(mapping + 0x41) == 1)
     }
 
     // --- Player state ----------------------------------------------------------------------
@@ -893,7 +910,7 @@ mod game {
             k.menu_dumps = dumps;
         }
         // `log_reads`: which actions the game starts / stops reading (twice a second).
-        hooks::learn::LOG_READS.store(k.cfg.log_reads as u32, Ordering::Relaxed);
+        hooks::learn::set_tracking(hooks::learn::LOG_READS, k.cfg.log_reads);
         if k.cfg.log_reads && now >= k.reads_check_at {
             k.reads_check_at = now + 500;
             let frame = hooks::learn::frame();
@@ -1429,7 +1446,9 @@ mod game {
         // Scroll notches become key presses one at a time: each press lasts wheel_ms, then the key
         // stays up for a gap before the next, and at most 2 notches wait (a fast spin is 1-2
         // steps, not a jump through the whole list).
-        let wheel = WHEEL.swap(0, Ordering::Relaxed);
+        let wheel_sample = WHEEL.swap(0, Ordering::Relaxed);
+        let wheel_delta = (wheel_sample >> 32) as i32;
+        let wheel = wheel_sample as i32;
         if wheel != 0 {
             if k.wheel_queue.signum() != wheel.signum() {
                 k.wheel_queue = 0;
@@ -1570,6 +1589,51 @@ mod game {
             }
             k.lr_next = now + LR_HOLD_MS + LR_GAP_MS;
             k.lr_queue -= k.lr_queue.signum();
+        }
+        const SYSTEM_PAUSE: usize = 0x0744_6278;
+        let hook_pressed = held.contains(&0x01) && !k.down.get(&0x01).copied().unwrap_or(false);
+        let fishing_axes = if focus.is_some() && state == "foot" && !on_map && !minigame {
+            if wheel_delta != 0 || hook_pressed
+                || (now >= k.fishing_probe_at && (k.fishing_active || held.contains(&0x02)))
+            {
+                k.fishing_active = crate::peek::r8(base + SYSTEM_PAUSE) != 1
+                    && has_fishing_binding(base, crate::fishing::REEL_HORIZONTAL)
+                    && has_fishing_binding(base, crate::fishing::REEL_VERTICAL);
+                k.fishing_probe_at = now + 80;
+            }
+            if k.fishing_active {
+                // Consume both the raw detent and its queued synthetic scroll key.
+                held.retain(|&code| !matches!(code, config::WHEEL_UP | config::WHEEL_DOWN));
+                k.wheel_queue = 0;
+                k.wheel_until = [0; 2];
+                k.wheel_next = 0;
+                let reads = crate::fishing::FishingReads::from_recent(hooks::learn::read_recently);
+                let automatic = k.fishing_phase.update(now, reads, hook_pressed);
+                if automatic != k.fishing_fast {
+                    k.log.line(if automatic {
+                        "FISHING phase: hooked, automatic 90 deg/detent"
+                    } else {
+                        "FISHING phase: cast, automatic 30 deg/detent"
+                    });
+                    k.fishing_fast = automatic;
+                }
+                let faster = automatic || host::os::async_key_down(0xA4); // Left Alt override
+                k.fishing_wheel.update(now, wheel_delta, faster)
+            } else {
+                None
+            }
+        } else {
+            k.fishing_active = false;
+            None
+        };
+        hooks::learn::set_tracking(hooks::learn::FISHING_READS, k.fishing_active);
+        if !k.fishing_active {
+            k.fishing_wheel = crate::fishing::FishingWheel::default();
+            k.fishing_phase = crate::fishing::FishingPhase::default();
+            if k.fishing_fast {
+                k.log.line("FISHING phase: left fishing, automatic 30 deg/detent");
+                k.fishing_fast = false;
+            }
         }
         let aim = k.cfg.aim_key.is_some_and(|a| held.contains(&a));
         let mut chain = k.cfg.chain(state, aim);
@@ -1838,6 +1902,17 @@ mod game {
         for &(p, on, _) in &k.pad_taps {
             if now >= on {
                 pad(p, &mut buttons, &mut lt, &mut rt, &mut stick);
+            }
+        }
+
+        if let Some((horizontal, vertical)) = fishing_axes {
+            use crate::fishing::{REEL_DOWN, REEL_HORIZONTAL, REEL_VERTICAL};
+            for (id, value) in [
+                (REEL_HORIZONTAL, horizontal),
+                (REEL_VERTICAL, vertical),
+                (REEL_DOWN, vertical.max(0.0)),
+            ] {
+                *values.entry(id).or_insert(0.0) += value;
             }
         }
 
@@ -2746,6 +2821,11 @@ mod game {
                 taps: Vec::new(),
                 pad_taps: Vec::new(),
                 wheel_until: [0; 2],
+                fishing_probe_at: 0,
+                fishing_active: false,
+                fishing_wheel: crate::fishing::FishingWheel::default(),
+                fishing_phase: Default::default(),
+                fishing_fast: false,
                 wheel_queue: 0,
                 wheel_next: 0,
                 last: BTreeMap::new(),
