@@ -32,9 +32,9 @@ mod meter;
 mod meter_font;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod toast;
-mod training;
 mod ui;
 mod peek;
+mod picker;
 mod weapons;
 #[cfg(not(test))]
 mod srclookup;
@@ -191,6 +191,10 @@ mod game {
         unsafe { mappings(base, id) }.into_iter().any(|mapping| crate::peek::r8(mapping + 0x41) == 1)
     }
 
+    fn picker_is_active(base: usize) -> bool {
+        action_active(base, 0x1A9) && !action_active(base, 0x29E) && crate::menu::item_picker_open(base)
+    }
+
     /// [`mappings`] of the action in the control object at `pad_rva`.
     unsafe fn mappings_in(base: usize, pad_rva: usize, id: usize) -> Vec<usize> {
         let Some(st) = hooks::action_state_in(base, pad_rva, id) else { return Vec::new() };
@@ -298,8 +302,9 @@ mod game {
         kb_dev: u8,
         /// Keys the mod holds down in the game's input queue (key: targets, native mouse buttons).
         virt_down: Vec<u16>,
-        training: crate::training::Training,
-        training_scan_at: u64,
+        picker_confirm: crate::picker::Confirm,
+        picker_open: bool,
+        picker_scan_at: u64,
         key_taps: Vec<(u16, u64, u64)>,
         /// Settings `<` / `>` and slider steps still to press (menu.rs), and when the next may go.
         lr_queue: i32,
@@ -1649,24 +1654,22 @@ mod game {
             k.phone_scan_at = now + 50;
         }
         let phone_here = k.phone_on;
-        let training_ready = world && focus.is_some() && state == "foot" && !phone_here && !minigame
-            && !held.contains(&0xA2); // Left Ctrl quits the exercise by default.
-        if !training_ready {
-            k.training.weight_open = false;
-            k.training_scan_at = 0;
-        } else if now >= k.training_scan_at {
-            k.training.weight_open = action_active(base, 0x1A9) && crate::menu::weight_selection_open(base);
-            k.training_scan_at = now + 80;
-        }
+        let space = table.0[0x20] & KEY_DOWN != 0;
         let enter = 0x0D;
-        let weight_alias = k.training.weight_open && k.kb_dev < 32
+        let picker_ready = world && focus.is_some() && state == "foot" && !phone_here && !minigame
+            && !held.contains(&0xA2); // Left Ctrl cancels by default.
+        if !picker_ready {
+            k.picker_open = false;
+            k.picker_scan_at = 0;
+        } else if now >= k.picker_scan_at || k.picker_confirm.fresh_press(space) {
+            k.picker_open = picker_is_active(base);
+            k.picker_scan_at = now + 80;
+        }
+        let picker_alias = k.picker_open && k.kb_dev < 32
             && k.cfg.keybind.iter().any(|(action, code)| action == "GAME_MENU_ACCEPT" && *code == enter);
-        runtime::set_weight_hint(weight_alias);
-        let confirm_weight = k.training.confirm_weight(
-            table.0[0x20] & KEY_DOWN != 0,
-            weight_alias && table.0[usize::from(enter)] & KEY_DOWN == 0,
-            || action_active(base, 0x1A9) && crate::menu::weight_selection_open(base),
-        );
+        runtime::set_picker_space_hint(picker_alias);
+        let confirm_item = k.picker_confirm.update(space, picker_alias && table.0[usize::from(enter)] & KEY_DOWN == 0,
+            || picker_is_active(base));
         let phone_click = held.contains(&0x01);
         if !phone_here {
             k.phone_accept_until = 0;
@@ -1789,7 +1792,7 @@ mod game {
         let mut new_presses: Vec<(u16, Vec<Target>)> = Vec::new();
         // Keys the mod presses in the game's input queue this tick.
         let mut virt: Vec<u16> = phone_nav_key.into_iter().collect();
-        if confirm_weight {
+        if confirm_item {
             virt.push(enter);
         }
         let mut weapon_ops: Vec<config::WeaponOp> = Vec::new();
@@ -2053,7 +2056,7 @@ mod game {
                 }
             }
             k.cam_pending = None;
-        } else if native && live && !wheel_now {
+        } else if native && live && !wheel_now && !k.picker_open {
             // The cameras take the counts themselves (camera.rs look_pull), inside their update.
             let m = k.cfg.mouse;
             let mut mult = m.sensitivity;
@@ -2119,7 +2122,12 @@ mod game {
             }
             if live {
                 let mut cfg_mouse = k.cfg.mouse;
-                if cfg_mouse.camera == CameraMode::Native {
+                if k.picker_open {
+                    // This in-world menu still reports `foot`. Drain camera deltas
+                    // while leaving button and scroll-wheel input alone.
+                    cfg_mouse.camera = CameraMode::Off;
+                    k.cam_pending = None;
+                } else if cfg_mouse.camera == CameraMode::Native {
                     // Not hooked: the old way.
                     cfg_mouse.camera = CameraMode::Direct;
                 }
@@ -2907,8 +2915,9 @@ mod game {
                 mg_ptr: (0.0, 0.0),
                 kb_dev: 0xFF,
                 virt_down: Vec::new(),
-                training: Default::default(),
-                training_scan_at: 0,
+                picker_confirm: Default::default(),
+                picker_open: false,
+                picker_scan_at: 0,
                 key_taps: Vec::new(),
                 lr_queue: 0,
                 lr_next: 0,
@@ -3021,14 +3030,14 @@ mod game {
 
         static STARTED: AtomicBool = AtomicBool::new(false);
         static SLOW_AT: AtomicU64 = AtomicU64::new(0);
-        static WEIGHT_HINT: AtomicBool = AtomicBool::new(false);
+        static PICKER_SPACE_HINT: AtomicBool = AtomicBool::new(false);
 
-        pub(crate) fn set_weight_hint(open: bool) {
-            WEIGHT_HINT.store(open, Ordering::Relaxed);
+        pub(crate) fn set_picker_space_hint(open: bool) {
+            PICKER_SPACE_HINT.store(open, Ordering::Relaxed);
         }
 
-        pub fn weight_hint() -> bool {
-            WEIGHT_HINT.load(Ordering::Relaxed)
+        pub fn picker_space_hint() -> bool {
+            PICKER_SPACE_HINT.load(Ordering::Relaxed)
         }
         /// The `layer:` sections on now, as name hashes (for the keycaps: glyphs.rs).
         static LAYERS: [core::sync::atomic::AtomicU32; 8] = [const { core::sync::atomic::AtomicU32::new(0) }; 8];

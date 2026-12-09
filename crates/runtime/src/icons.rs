@@ -13,6 +13,20 @@ use crate::config::{Config, Pad, What};
 
 pub const KEYCAP_BASE: u32 = 1000;
 
+pub fn picker_accept_keycap(keycaps: &[u16], icon: u32) -> Option<u32> {
+    let key = icon.checked_sub(KEYCAP_BASE).and_then(|index| keycaps.get(index as usize));
+    // The builder may supply the raw controller A icon or an already resolved keycap.
+    if icon == 30 || key == Some(&0x0D) {
+        space_keycap(keycaps)
+    } else {
+        None
+    }
+}
+
+pub fn space_keycap(keycaps: &[u16]) -> Option<u32> {
+    keycaps.iter().position(|&code| code == 0x20).map(|i| KEYCAP_BASE + i as u32)
+}
+
 /// (icon number, pad input, name).
 pub const BUTTONS: &[(u32, Pad, &str)] = &[
     (30, Pad::Button(0x6), "A"),
@@ -267,6 +281,16 @@ pub fn icon_map(cfg: &Config, state: &str, keycaps: &[u16]) -> Vec<(u32, u32)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn picker_accept_replaces_only_the_confirm_icon() {
+        use super::{picker_accept_keycap, KEYCAP_BASE};
+        let keys = [0xA2, 0x20, 0x0D];
+        assert_eq!(picker_accept_keycap(&keys, 30), Some(KEYCAP_BASE + 1));
+        assert_eq!(picker_accept_keycap(&keys, KEYCAP_BASE + 2), Some(KEYCAP_BASE + 1));
+        assert_eq!(picker_accept_keycap(&keys, KEYCAP_BASE), None);
+        assert_eq!(picker_accept_keycap(&keys, 31), None);
+        assert_eq!(picker_accept_keycap(&[0x0D], 30), None);
+    }
     use super::*;
     use crate::config::key_code;
 
