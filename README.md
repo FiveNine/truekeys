@@ -62,8 +62,8 @@ common x64 instruction pattern, met by the installer's GUI library).
 
 Each key sends the game's **own control actions** for the player's current state (on foot, in
 each kind of vehicle, in menus) instead of pretending to be a controller. The mouse turns the
-camera inside the game's own camera update, and button prompts show keycaps instead of controller
-buttons.
+camera inside the game's own camera update and works the menus, the map, the weapon wheel and the
+lockpick minigames, and button prompts show keycaps instead of controller buttons.
 
 Nothing from the game is included, and the game's exe isn't changed: the installer puts truekeys
 next to **your own copy** of the game (`game.exe`, the supported build below), and your host runs
@@ -126,13 +126,30 @@ these copies on Uninstall.
 ## Using it
 
 - **Bindings:** `truekeys.ini` next to the game. Saved changes apply within a second while the
-  game runs. The file documents its own format.
+  game runs, except `[native]` lines: change those with the game closed. The file documents its own
+  format: besides plain actions a key can carry `tap:` / `tap(from-to):` (timed taps), `toggle:`
+  (on until pressed again), `key:` (acts as another key), `layer:` (a section in front while it is
+  held or toggled), `level:` (the throttle level) and `weapon:` (weapon slots).
 - **Logs** next to the game: `truekeys.log` (start-up, icon library, prompt keycaps) and
   `truekeys-run<N>.log` (bindings read, states, key presses).
+- **Mouse** (`[mouse]`): `camera = native` (the default) puts the mouse straight into the cameras'
+  own look input, 1:1 with no stick and no lag; `direct`, `look` and `off` are the other ways.
+  `sensitivity`, with `aim_sensitivity` (right mouse held) and `vehicle_sensitivity` on top,
+  `vertical_sensitivity` and `invert_y`; scopes turn slower by their field of view (`zoom_scale`).
+  In vehicles the camera stays where the mouse leaves it (`vehicle_auto_center = off`); `on` is the
+  game's own swing back behind the vehicle, `auto` swings back 1.5 s after the mouse last moved.
+  While the weapon wheel is held (Tab) the mouse points at a slot (`wheel_sensitivity`).
 - **Weapon slots:** 1-6 pick a weapon class (1 unarmed, 2 melee, 3 sidearms, 4 binoculars /
   flashlight / fishing rod, 5 long guns, 6 other firearms / throwables); pressing it again goes to
   that class's next item. The wheel goes through the weapons, gadgets left out; through a scope or
   binoculars it zooms instead.
+- **Vehicles:** W accelerates at the throttle level, 100% unless changed. On a rev prompt (the
+  ring that shows W + wheel) the wheel sets the level by itself and W applies it; elsewhere W held +
+  wheel sets it, and it goes back to 100% once W has been let go for `throttle_reset_ms`. Q opens
+  and closes the vehicle / radio menu, which the mouse works. Motorbike and bicycle lean still use
+  the pad's left stick (`Num8` / `Num5`): the game leans only from the stick, a known gap.
+- **Minigames:** while a lockpick minigame is open (slim jim, hotwire) the mouse is the right
+  stick and W A S D the left one; a `[minigame]` section goes in front for other keys.
 - **Menus with the mouse:** the item under the mouse gets the focus, a click picks it (only over
   an item), and the wheel moves up and down. On the map, a click sets a waypoint, a drag moves the
   map, the middle button adds a marker and the side buttons switch tabs.
@@ -140,8 +157,9 @@ these copies on Uninstall.
   drag along a 1-10 bar to set it, and drag the scrollbar right of the list to scroll. These send
   the native Left / Right keys, so they work wherever the arrow keys do.
 - **F7 / F8** (for finding things out): F7 writes `truekeys-dump-<n>.txt` (the game's controls by
-  input context, the camera, the inventory) and the menus' focus trees; F8 starts and stops an input
-  recording, `truekeys-timeline-<n>.txt`. Notes behind these: [docs/research](docs/research/native-input-notes.md).
+  input context, the camera, the inventory), the menus' focus trees (`truekeys-menu-tree-<n>.txt`)
+  and an `INPUT_` name scan (`truekeys-names-<n>.txt`); F8 starts and stops an input recording,
+  `truekeys-timeline-<n>.txt`. Notes behind these: [docs/research](docs/research/native-input-notes.md).
 
 ### Default controls
 
@@ -313,6 +331,20 @@ delivering it. `truekeys-run<N>.log` then says *no WM_INPUT has reached the mod'
 </details>
 
 <details>
+<summary><b>The car camera swings back behind the car, or the mouse turns too fast or slow</b></summary>
+
+&nbsp;
+
+**Cause.** `[mouse]` in `truekeys.ini`: `vehicle_auto_center = on` (the game's own swing back), or
+the sensitivities.
+
+**Fix.** `vehicle_auto_center = off` keeps the camera where the mouse leaves it (`auto`: until the
+mouse has been still for 1.5 s). `sensitivity` sets the overall speed; `aim_sensitivity`,
+`vehicle_sensitivity` and `vertical_sensitivity` multiply it. Saved changes apply at once.
+
+</details>
+
+<details>
 <summary><b>Prompts show controller buttons, or two kinds of keycaps</b></summary>
 
 &nbsp;
@@ -376,7 +408,11 @@ as `truekeys.ini.before-<n>`.
 - **Controls** (`crates/controls`): per frame (from the game's pad update) reads the keys, works out
   the player's state, and hands the bound actions' values to the game's action readers. Most
   keys are native bindings: the game's own keyboard device is attached to the player's controls
-  and each action gets the key as its source, so the game itself decides what is active.
+  and each action gets the key as its source, so the game itself decides what is active. The rest
+  goes through the game's own functions, reached by redirected call sites (and one UI vtable slot)
+  checked against the supported build: the cameras' look input (`camera.rs`), the menus' focus, Settings controls and hover
+  (`menu.rs`), the world map's camera (`worldmap.rs`), weapon slots through the game's equip
+  function (`weapons.rs`), and the action readers and pad writers (`hooks.rs`).
 - **Host layer** (`crates/host`): Windows plumbing without a C runtime: allocator, files, log,
   checked call-site redirects.
 - **Icon library** (`tools/build_icon_library.py`): written from scratch (SWF / Scaleform GFx
@@ -396,6 +432,7 @@ assets/keycaps    keycap and stick pictures (glyphs.bin = keycap order)
 assets/kenney     Kenney "Input Prompts" pictures used for controller buttons
 config/           default truekeys.ini; previous/: every earlier default (for the upgrade)
 docs/             the control map page (GitHub Pages) and the README images
+docs/research     notes on the game's control system, Ghidra scripts
 data/actions.tsv  the game's action table: index, name hash, name (where used)
 patches/          larp-amd changes only the older patched exe needs
 ```
