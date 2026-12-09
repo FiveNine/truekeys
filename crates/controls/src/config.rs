@@ -973,11 +973,11 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
         let c = Config::default();
         assert!(!c.throttle_preselect);
         assert_eq!(c.throttle_step_percent, 5);
-        let (c, notes) = Config::parse("throttle_preselect = on\nthrottle_step_percent = 10\n");
+        let (c, notes) = Config::parse("[options]\nthrottle_preselect = on\nthrottle_step_percent = 10\n");
         assert!(notes.is_empty(), "{notes:?}");
         assert!(c.throttle_preselect);
         assert_eq!(c.throttle_step_percent, 10);
-        let (c, notes) = Config::parse("throttle_step_percent = 0\n");
+        let (c, notes) = Config::parse("[options]\nthrottle_step_percent = 0\n");
         assert_eq!(notes.len(), 1);
         assert_eq!(c.throttle_step_percent, 5);
     }
