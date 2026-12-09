@@ -274,8 +274,11 @@ unsafe fn row(count: u32, rows: *const Row, index: u32, state: *const u8, counte
         return original;
     }
     minigame_seen(state as usize);
-    if core::ptr::eq(counter, &READ_NOW) && learn::LOG_READS.load(Ordering::Relaxed) != 0 {
-        learn::read(state as usize);
+    if core::ptr::eq(counter, &READ_NOW) {
+        let tracking = learn::READ_TRACKING.load(Ordering::Relaxed);
+        if tracking != 0 {
+            learn::read(state as usize, tracking);
+        }
     }
     if core::ptr::eq(counter, &READ_NOW) && original.cast::<u32>().add(1).read_unaligned() & 0x7FFF_FFFF != 0 {
         learn::hit(state as usize);
@@ -391,12 +394,32 @@ pub mod learn {
     pub static HITS: [AtomicU32; ACTIONS] = [ZERO; ACTIONS];
     /// `log_reads`: the frame each action's current value was last read in (by anything).
     pub static READ: [AtomicU32; ACTIONS] = [ZERO; ACTIONS];
-    pub static LOG_READS: AtomicU32 = AtomicU32::new(0);
+    pub static READ_TRACKING: AtomicU32 = AtomicU32::new(0);
+    pub const LOG_READS: u32 = 1;
+    pub const FISHING_READS: u32 = 2;
+
+    pub fn set_tracking(mask: u32, enabled: bool) {
+        let current = READ_TRACKING.load(Ordering::Relaxed) & mask != 0;
+        if current != enabled {
+            if enabled {
+                READ_TRACKING.fetch_or(mask, Ordering::Relaxed);
+            } else {
+                READ_TRACKING.fetch_and(!mask, Ordering::Relaxed);
+            }
+        }
+    }
+
+    pub fn read_recently(id: usize) -> bool {
+        let at = READ[id].load(Ordering::Relaxed);
+        at != 0 && frame().wrapping_sub(at) <= 20
+    }
 
     #[inline]
-    pub fn read(state: usize) {
+    pub fn read(state: usize, tracking: u32) {
         if let Some(id) = id_of(state) {
-            READ[id].store(frame(), Ordering::Relaxed);
+            if tracking & LOG_READS != 0 || crate::fishing::watches_action(id) {
+                READ[id].store(frame(), Ordering::Relaxed);
+            }
         }
     }
     pub static LAST: [AtomicU32; ACTIONS] = [ZERO; ACTIONS];

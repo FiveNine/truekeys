@@ -166,6 +166,9 @@ these copies on Uninstall.
   input context, the camera, the inventory), the menus' focus trees (`truekeys-menu-tree-<n>.txt`)
   and an `INPUT_` name scan (`truekeys-names-<n>.txt`); F8 starts and stops an input recording,
   `truekeys-timeline-<n>.txt`. Notes behind these: [docs/research](docs/research/native-input-notes.md).
+- **Fishing:** Scroll down (toward you) to reel in and up to pay out. Each notch turns the
+  reel input by 30? while luring and 90? after a successful hook. Left Alt can temporarily
+  select the faster rate. Both reel prompts show the scroll-wheel icon.
 
 ### Default controls
 

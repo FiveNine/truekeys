@@ -411,6 +411,11 @@ fn combined_icon(st: &mut State, token: &str) -> Option<u32> {
 
 /// The keycap icon for `action` in the current state (None: no key, or no keycap for it).
 fn keycap_for(st: &mut State, action: &str, token: &str) -> Option<u32> {
+    if icons::fishing_reel_hint(token) {
+        log_once("fishing reel hint", format_args!("keycaps: fishing reel {token} -> scroll icon {SCROLL_ICON}"));
+        return Some(SCROLL_ICON);
+    }
+
     if (action == "GAME_MENU_ACCEPT" && truekeys_controls::runtime::picker_space_hint())
         || confirm_uses_space(st, action)
     {
@@ -499,7 +504,7 @@ unsafe extern "system" fn icon_resolve(this: usize, token: *const u8, list: *mut
         keycap_for(st, &action, &text)
     };
     match cap {
-        Some(id) if r == 0 || count == 0 => {
+        Some(id) if r == 0 || count == 0 || (id == SCROLL_ICON && icons::fishing_reel_hint(&text)) => {
             list.write(id);
             count_at.write(1);
             kind_at.write(5);
