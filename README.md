@@ -131,10 +131,14 @@ these copies on Uninstall.
   `truekeys-run<N>.log` (bindings read, states, key presses).
 - **Weapon slots:** 1-6 pick a weapon class (1 unarmed, 2 melee, 3 sidearms, 4 binoculars /
   flashlight / fishing rod, 5 long guns, 6 other firearms / throwables); pressing it again goes to
-  that class's next item. The wheel goes through the weapons, gadgets left out.
+  that class's next item. The wheel goes through the weapons, gadgets left out; through a scope or
+  binoculars it zooms instead.
 - **Menus with the mouse:** the item under the mouse gets the focus, a click picks it (only over
-  an item), the wheel moves up and down. On the map a click sets a waypoint, a drag moves the map,
-  the middle button adds a marker and the side buttons switch tabs.
+  an item), and the wheel moves up and down. On the map, a click sets a waypoint, a drag moves the
+  map, the middle button adds a marker and the side buttons switch tabs.
+- **Settings with the mouse:** click `<` or `>` on a row to change its value (hold to repeat),
+  drag along a 1-10 bar to set it, and drag the scrollbar right of the list to scroll. These send
+  the native Left / Right keys, so they work wherever the arrow keys do.
 - **F7 / F8** (for finding things out): F7 writes `truekeys-dump-<n>.txt` (the game's controls by
   input context, the camera, the inventory) and the menus' focus trees; F8 starts and stops an input
   recording, `truekeys-timeline-<n>.txt`. Notes behind these: [docs/research](docs/research/native-input-notes.md).
