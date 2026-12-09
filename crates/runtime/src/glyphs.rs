@@ -246,12 +246,13 @@ unsafe extern "system" fn icon_list(a: usize, list: *mut u32, c: usize, d: usize
                 refresh(st);
                 n = (list.cast::<u8>().add(0x18).cast::<u32>().read() as usize).min(6);
                 let mut shown = [0u32; 6];
-                let picker_hint = n == 1 && st.url.is_some() && truekeys_controls::runtime::picker_space_hint();
+                let confirm_hint = n == 1 && st.url.is_some()
+                    && (truekeys_controls::runtime::picker_space_hint() || truekeys_controls::runtime::shop_hints().1);
                 for idx in 0..n {
                     let id = list.add(idx).read();
                     saved[idx] = id;
-                    let picker_cap = if picker_hint { icons::picker_accept_keycap(&st.keycaps, id) } else { None };
-                    let to = picker_cap.unwrap_or_else(|| st.map.iter().find(|(from, _)| *from == id).map_or(id, |&(_, to)| to));
+                    let confirm_cap = if confirm_hint { icons::picker_accept_keycap(&st.keycaps, id) } else { None };
+                    let to = confirm_cap.unwrap_or_else(|| st.map.iter().find(|(from, _)| *from == id).map_or(id, |&(_, to)| to));
                     shown[idx] = to;
                     list.add(idx).write(to);
                 }
@@ -418,6 +419,10 @@ fn keycap_for(st: &mut State, action: &str, token: &str) -> Option<u32> {
     }
     if let Some(icon) = combined_icon(st, token) {
         return Some(icon);
+    }
+    let (tabs, accept) = truekeys_controls::runtime::shop_hints();
+    if let Some(key) = icons::shop_hint_key(action, tabs, accept) {
+        return st.keycaps.iter().position(|&c| c == key).map(|i| icons::KEYCAP_BASE + i as u32);
     }
     if let Some(&c) = st.caps.get(&(String::from(action), state)) {
         return c;

@@ -307,6 +307,9 @@ mod game {
         picker_scan_at: u64,
         key_taps: Vec<(u16, u64, u64)>,
         /// Settings `<` / `>` and slider steps still to press (menu.rs), and when the next may go.
+        shop_hints: (bool, bool),
+        shop_scan_at: u64,
+        shop_confirm_until: u64,
         lr_queue: i32,
         lr_next: u64,
         /// Keys whose `toggle:` targets are on (the key, those targets), until pressed again or
@@ -1654,9 +1657,42 @@ mod game {
             k.phone_scan_at = now + 50;
         }
         let phone_here = k.phone_on;
+        let shop_ready = focus.is_some() && state == "foot" && !minigame && !phone_here;
+        let space_pressed = held.contains(&0x20) && !k.down.get(&0x20).copied().unwrap_or(false);
+        let q_pressed = held.contains(&0x51) && !k.down.get(&0x51).copied().unwrap_or(false);
+        let shop_accept_active = || !action_active(base, 0x29E) // FEED_MESSAGE_ACCEPT is a separate dialog.
+            && (action_active(base, 0x1A9) || action_active(base, 0x18C)); // GAME_MENU_ACCEPT / FRONTEND_ACCEPT
+        if !shop_ready {
+            k.shop_hints = (false, false);
+            k.shop_scan_at = 0;
+        } else if space_pressed || q_pressed || now >= k.shop_scan_at {
+            k.shop_hints = if crate::menu::shop_open(base) {
+                (
+                    action_active(base, 0x1B1) || action_active(base, 0x1C5), // GAME_MENU_TAB_LEFT[_ALT]
+                    shop_accept_active(),
+                )
+            } else {
+                (false, false)
+            };
+            k.shop_scan_at = now + 80;
+        }
+        let (shop_tabs, shop_accept) = k.shop_hints;
+        runtime::set_shop_hints(shop_tabs, shop_accept);
+        if shop_tabs {
+            // In this shop context Q reaches the old Tab binding.
+            held.retain(|&code| code != 0x09);
+        }
+        if !shop_accept || held.contains(&0x0D) {
+            k.shop_confirm_until = 0;
+        } else if space_pressed {
+            k.shop_confirm_until = now + 65;
+        }
+        if now < k.shop_confirm_until && (!crate::menu::shop_open(base) || !shop_accept_active()) {
+            k.shop_confirm_until = 0;
+        }
         let space = table.0[0x20] & KEY_DOWN != 0;
         let enter = 0x0D;
-        let picker_ready = world && focus.is_some() && state == "foot" && !phone_here && !minigame
+        let picker_ready = world && shop_ready && !shop_accept
             && !held.contains(&0xA2); // Left Ctrl cancels by default.
         if !picker_ready {
             k.picker_open = false;
@@ -1796,6 +1832,12 @@ mod game {
             virt.push(enter);
         }
         let mut weapon_ops: Vec<config::WeaponOp> = Vec::new();
+        if now < k.shop_confirm_until {
+            virt.push(0x0D); // The shop's native Enter key.
+        }
+        if shop_tabs && held.contains(&0x51) {
+            virt.push(0x7C); // The native previous-tab slot (F13).
+        }
         if let Some(menu) = phone_menu.as_deref() {
             for code in [0x01, 0x02, config::WHEEL_UP, config::WHEEL_DOWN] {
                 let active = if code == 0x01 { now < k.phone_accept_until } else { phone_was && held.contains(&code) };
@@ -1999,6 +2041,7 @@ mod game {
         // The mouse (only for the game's own window, not in menus that took the pad).
         let wheel_now = wheel_held || k.ids.wheel.is_some_and(|id| values.contains_key(&id));
         let live = focus.is_some() && state != "menu" && !phone_here;
+        let menu_blocks_look = k.picker_open || shop_accept;
         let native = k.cfg.mouse.camera == CameraMode::Native && crate::LOOK_HOOKED.load(Ordering::Relaxed);
         camera::NATIVE_Y_FACTOR.store(k.cfg.mouse.vertical_sensitivity.to_bits(), Ordering::Relaxed);
         camera::NO_COAST.store(k.cfg.mouse.no_coast, Ordering::Relaxed);
@@ -2056,7 +2099,7 @@ mod game {
                 }
             }
             k.cam_pending = None;
-        } else if native && live && !wheel_now && !k.picker_open {
+        } else if native && live && !wheel_now && !menu_blocks_look {
             // The cameras take the counts themselves (camera.rs look_pull), inside their update.
             let m = k.cfg.mouse;
             let mut mult = m.sensitivity;
@@ -2122,7 +2165,7 @@ mod game {
             }
             if live {
                 let mut cfg_mouse = k.cfg.mouse;
-                if k.picker_open {
+                if menu_blocks_look {
                     // This in-world menu still reports `foot`. Drain camera deltas
                     // while leaving button and scroll-wheel input alone.
                     cfg_mouse.camera = CameraMode::Off;
@@ -2919,6 +2962,9 @@ mod game {
                 picker_open: false,
                 picker_scan_at: 0,
                 key_taps: Vec::new(),
+                shop_hints: (false, false),
+                shop_scan_at: 0,
+                shop_confirm_until: 0,
                 lr_queue: 0,
                 lr_next: 0,
                 toggled: Vec::new(),
@@ -3028,6 +3074,16 @@ mod game {
         use super::*;
         use core::sync::atomic::{AtomicBool, AtomicU64};
 
+        static SHOP_HINTS: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+        pub(crate) fn set_shop_hints(tabs: bool, accept: bool) {
+            SHOP_HINTS.store(u8::from(tabs) | (u8::from(accept) << 1), Ordering::Relaxed);
+        }
+
+        pub fn shop_hints() -> (bool, bool) {
+            let flags = SHOP_HINTS.load(Ordering::Relaxed);
+            (flags & 1 != 0, flags & 2 != 0)
+        }
         static STARTED: AtomicBool = AtomicBool::new(false);
         static SLOW_AT: AtomicU64 = AtomicU64::new(0);
         static PICKER_SPACE_HINT: AtomicBool = AtomicBool::new(false);
