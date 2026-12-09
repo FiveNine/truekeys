@@ -298,6 +298,48 @@ fn visible(base: usize, w: usize) -> bool {
     obj(base, w) && r32(w + 0x148) & 0x400 == 0 && r8(w + 0x155) == 1
 }
 
+// Shape recorded on both weight-picker snapshots: one visible scrolling
+// widget, with two spacer rows on each side of the four weight cards.
+pub fn weight_selection_open(base: usize) -> bool {
+    for system in &SYSTEMS {
+        let ui = system.load(Ordering::Acquire);
+        if !ptr(ui) || r64(ui) != base + UI_VTABLE {
+            continue;
+        }
+        let entries = stack(ui);
+        let [(1, screens)] = entries.as_slice() else { continue };
+        let wrapper = r64(*screens);
+        if !ptr(wrapper) || r8(wrapper + 8) != 0 {
+            continue;
+        }
+        let node = r64(wrapper);
+        let (_, count_at, list_at, _) = layout(false);
+        if !obj(base, node) || r64(node) != base + 0x061B_9F10 || !focus_active(node)
+            || r16(node + count_at) != 0 || r32(node + list_at) != 8
+        {
+            continue;
+        }
+        let Some(root) = widget_of(r64(node + 0x30)) else { continue };
+        if !visible(base, root) || r64(root) != base + 0x0631_1FE0 || r32(root + 0x16C) != 1 {
+            continue;
+        }
+        let children = r64(root + 0x170);
+        let list = if ptr(children) { r64(children) } else { 0 };
+        if !visible(base, list) || r64(list) != base + 0x0631_B060 || r32(list + 0x16C) != 8 {
+            continue;
+        }
+        let rows = r64(list + 0x170);
+        if ptr(rows) && (0..8).all(|i| {
+            let card = (2..6).contains(&i);
+            let widget = r64(rows + 8 * i);
+            ptr(widget) && r64(widget) == base + if card { 0x0631_00A0 } else { 0x0631_0470 }
+        }) {
+            return true;
+        }
+    }
+    false
+}
+
 fn focus_active(node: usize) -> bool {
     ptr(node) && {
         let p = r64(node + 0x48);
