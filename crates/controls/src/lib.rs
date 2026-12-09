@@ -39,6 +39,7 @@ mod weapons;
 #[cfg(not(test))]
 mod srclookup;
 mod worldmap;
+mod menu_confirm;
 #[cfg(not(test))]
 mod phone_hud;
 mod phone_navigation;
@@ -205,6 +206,16 @@ mod game {
             return Vec::new();
         }
         (0..count).map(|i| ((array + 8 * i) as *const usize).read_unaligned()).filter(|&m| ptr_ok(m)).collect()
+    }
+
+    fn active_file_screen(base: usize) -> Option<crate::menu_confirm::ConfirmScreen> {
+        use crate::menu_confirm::ConfirmScreen;
+        crate::menu::file_picker_screen(base).filter(|screen| {
+            match screen {
+                ConfirmScreen::FileSlots => action_active(base, 0x18C), // FRONTEND_ACCEPT
+                ConfirmScreen::FileDialog => action_active(base, 0x29E), // FEED_MESSAGE_ACCEPT
+            }
+        })
     }
 
     /// Points the action's mappings back at the game's lists (only mappings still holding one of
@@ -418,6 +429,8 @@ mod game {
         /// Menu hover (menu.rs): installed, the plug-in's own pointer, menu trees dumped so far.
         menu_ok: bool,
         menu_ptr: (f32, f32),
+        pause_probe_at: u64,
+        menu_confirm: crate::menu_confirm::MenuConfirm,
         menu_on: bool,
         menu_dumps: u32,
         phone_on: bool,
@@ -1740,6 +1753,20 @@ mod game {
         // Reuse only the phone menu's mouse controls. Their gameplay bindings would fire
         // or change weapons behind the phone.
         let phone_mouse = |code| matches!(code, 0x01 | 0x02 | config::WHEEL_UP | config::WHEEL_DOWN);
+        if focus.is_none() {
+            k.pause_probe_at = 0;
+            runtime::set_paused_hint_scan(false);
+        } else if now >= k.pause_probe_at {
+            k.pause_probe_at = now + 80;
+            runtime::set_paused_hint_scan(crate::menu::system_paused(base));
+        }
+        let file_confirm = k.menu_confirm.update(now, held.contains(&0x20), || {
+            if focus.is_some() && own_pad && !minigame && !phone_here && !held.contains(&0x0D) {
+                active_file_screen(base)
+            } else {
+                None
+            }
+        });
         let aim = k.cfg.aim_key.is_some_and(|a| held.contains(&a)) && !phone_here;
         let mut chain = k.cfg.chain(state, aim);
         // A key holding the weapon wheel (Tab = pad:LB): the [wheel] section first, no aim layer.
@@ -1836,7 +1863,7 @@ mod game {
         let mut new_presses: Vec<(u16, Vec<Target>)> = Vec::new();
         // Keys the mod presses in the game's input queue this tick.
         let mut virt: Vec<u16> = phone_nav_key.into_iter().collect();
-        if confirm_item {
+        if file_confirm || confirm_item {
             virt.push(enter);
         }
         let mut weapon_ops: Vec<config::WeaponOp> = Vec::new();
@@ -3030,6 +3057,8 @@ mod game {
                 slots: crate::weapons::Slots::new(),
                 menu_ok,
                 menu_ptr: (0.5, 0.5),
+                pause_probe_at: 0,
+                menu_confirm: crate::menu_confirm::MenuConfirm::default(),
                 menu_on: false,
                 menu_dumps: 0,
                 phone_on: false,
@@ -3095,6 +3124,24 @@ mod game {
         }
         static STARTED: AtomicBool = AtomicBool::new(false);
         static SLOW_AT: AtomicU64 = AtomicU64::new(0);
+        static PAUSED_HINT_SCAN: AtomicBool = AtomicBool::new(false);
+        pub(crate) fn set_paused_hint_scan(paused: bool) {
+            PAUSED_HINT_SCAN.store(paused, Ordering::Relaxed);
+        }
+
+        pub fn paused_hint_scan() -> bool {
+            PAUSED_HINT_SCAN.load(Ordering::Relaxed)
+        }
+
+        pub fn pause_menu_open(base: usize) -> bool {
+            crate::menu::pause_menu_open(base)
+        }
+
+        // Called from the hint resolver, which can run before the input mappings activate.
+        pub fn file_hint_action(base: usize) -> Option<&'static str> {
+            crate::menu::file_picker_screen(base).map(|screen| screen.file_hint_action())
+        }
+
         static PICKER_SPACE_HINT: AtomicBool = AtomicBool::new(false);
 
         pub(crate) fn set_picker_space_hint(open: bool) {
