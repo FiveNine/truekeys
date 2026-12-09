@@ -33,6 +33,9 @@ mod weapons;
 #[cfg(not(test))]
 mod srclookup;
 mod worldmap;
+#[cfg(not(test))]
+mod phone_hud;
+mod phone_navigation;
 /// The native mouse look's call sites are redirected (camera.rs).
 #[cfg(not(test))]
 static LOOK_HOOKED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -377,6 +380,11 @@ mod game {
         menu_ptr: (f32, f32),
         menu_on: bool,
         menu_dumps: u32,
+        phone_on: bool,
+        phone_scan_at: u64,
+        phone_click_down: bool,
+        phone_accept_until: u64,
+        phone_navigation: crate::phone_navigation::PhoneNavigation,
         /// When the weapon wheel's key was last held; a blocked wheel step was logged.
         wheel_key_ms: u64,
         wheel_ui_noted: bool,
@@ -1548,7 +1556,43 @@ mod game {
         if menu_here && k.menu_on && k.cfg.mouse.menu_click_on_item && !crate::menu::click_allowed() {
             held.retain(|&c| c != 0x01);
         }
-        let aim = k.cfg.aim_key.is_some_and(|a| held.contains(&a));
+        let phone_sensitivity = k.cfg.mouse.phone_navigation_sensitivity;
+        let phone_was = k.phone_on;
+        if phone_sensitivity == 0.0 || focus.is_none() || !own_pad || minigame {
+            k.phone_on = false;
+            k.phone_scan_at = 0;
+        } else if now >= k.phone_scan_at {
+            k.phone_on = crate::phone_hud::visible(base);
+            k.phone_scan_at = now + 50;
+        }
+        let phone_here = k.phone_on;
+        let phone_click = held.contains(&0x01);
+        if !phone_here {
+            k.phone_accept_until = 0;
+        } else if phone_was && phone_click && !k.phone_click_down {
+            k.phone_accept_until = now + k.cfg.tap_ms;
+        }
+        k.phone_click_down = phone_click;
+        let phone_motion = if phone_here {
+            camera::NATIVE_ON.store(false, Ordering::Release);
+            Some(camera::take())
+        } else {
+            if phone_was {
+                k.phone_navigation = Default::default();
+                let _ = camera::take();
+            }
+            None
+        };
+        let phone_nav_key = phone_motion.and_then(|(dx, dy)| {
+            let other_input = held.iter().any(|&code| matches!(code,
+                0x01 | 0x02 | 0x0D | 0x25..=0x28 | 0xA2 | config::WHEEL_UP | config::WHEEL_DOWN));
+            k.phone_navigation.update(now, dx, dy, phone_sensitivity, !phone_was || other_input)
+        });
+        let phone_menu = phone_here.then(|| k.cfg.chain("menu", false));
+        // Reuse only the phone menu's mouse controls. Their gameplay bindings would fire
+        // or change weapons behind the phone.
+        let phone_mouse = |code| matches!(code, 0x01 | 0x02 | config::WHEEL_UP | config::WHEEL_DOWN);
+        let aim = k.cfg.aim_key.is_some_and(|a| held.contains(&a)) && !phone_here;
         let mut chain = k.cfg.chain(state, aim);
         // A key holding the weapon wheel (Tab = pad:LB): the [wheel] section first, no aim layer.
         let wheel_key = held.iter().any(|&c| {
@@ -1605,6 +1649,9 @@ mod game {
         // another layer, e.g. [radio] Mouse2 = layer:radio_tabs).
         let mut held_layers: Vec<String> = Vec::new();
         for &c in &held {
+            if phone_here && phone_mouse(c) {
+                continue;
+            }
             if let Some(ts) = k.cfg.lookup(&chain, c) {
                 for t in ts {
                     if let (What::Layer(n), false) = (&t.what, t.toggle) {
@@ -1664,9 +1711,22 @@ mod game {
         let mut level_step = 0.0f32;
         let mut new_presses: Vec<(u16, Vec<Target>)> = Vec::new();
         // Keys the mod presses in the game's input queue this tick.
-        let mut virt: Vec<u16> = Vec::new();
+        let mut virt: Vec<u16> = phone_nav_key.into_iter().collect();
         let mut weapon_ops: Vec<config::WeaponOp> = Vec::new();
+        if let Some(menu) = phone_menu.as_deref() {
+            for code in [0x01, 0x02, config::WHEEL_UP, config::WHEEL_DOWN] {
+                let active = if code == 0x01 { now < k.phone_accept_until } else { phone_was && held.contains(&code) };
+                if active {
+                    virt.extend(k.cfg.lookup(menu, code).unwrap_or_default().iter().filter_map(|target| {
+                        if let What::Key(key) = target.what { Some(key) } else { None }
+                    }));
+                }
+            }
+        }
         for &code in &held {
+            if phone_here && phone_mouse(code) {
+                continue;
+            }
             let Some(targets) = k.cfg.lookup(&chain, code) else { continue };
             let pressed = !k.down.get(&code).copied().unwrap_or(false);
             if pressed {
@@ -1785,7 +1845,8 @@ mod game {
         let wheel_open = wheel_key || now.saturating_sub(k.wheel_key_ms) < 300;
         let layer_binds = |c: u16| layers.iter().any(|n| k.cfg.binds_in(n, c)) || (wheel_open && k.cfg.binds_in("wheel", c));
         for &c in &held {
-            if config::is_mouse_button(c) && k.cfg.keybind.iter().any(|(_, kc)| *kc == c) && !layer_binds(c) {
+            if config::is_mouse_button(c) && k.cfg.keybind.iter().any(|(_, kc)| *kc == c) && !layer_binds(c)
+                && !(phone_here && phone_mouse(c)) {
                 virt.push(c);
             }
         }
@@ -1820,7 +1881,7 @@ mod game {
 
         // The mouse (only for the game's own window, not in menus that took the pad).
         let wheel_now = wheel_held || k.ids.wheel.is_some_and(|id| values.contains_key(&id));
-        let live = focus.is_some() && state != "menu";
+        let live = focus.is_some() && state != "menu" && !phone_here;
         let native = k.cfg.mouse.camera == CameraMode::Native && crate::LOOK_HOOKED.load(Ordering::Relaxed);
         camera::NATIVE_Y_FACTOR.store(k.cfg.mouse.vertical_sensitivity.to_bits(), Ordering::Relaxed);
         camera::NO_COAST.store(k.cfg.mouse.no_coast, Ordering::Relaxed);
@@ -1869,7 +1930,7 @@ mod game {
             k.cam_pending = None;
         } else {
             camera::NATIVE_ON.store(false, Ordering::Release);
-            let (mdx, mdy) = camera::take();
+            let (mdx, mdy) = phone_motion.unwrap_or_else(camera::take);
             rec_mouse = (mdx, mdy);
             if menu_here {
                 // The Windows cursor where the host shows it; else the plug-in's own pointer, moved
@@ -2748,6 +2809,11 @@ mod game {
                 menu_ptr: (0.5, 0.5),
                 menu_on: false,
                 menu_dumps: 0,
+                phone_on: false,
+                phone_scan_at: 0,
+                phone_click_down: false,
+                phone_accept_until: 0,
+                phone_navigation: Default::default(),
                 wheel_key_ms: 0,
                 wheel_ui_noted: false,
                 rstick_keys: false,
