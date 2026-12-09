@@ -757,6 +757,12 @@ mod game {
         (0x200A1, "REVEAL_HUD"),
     ];
 
+    /// The door / safe keypad's buttons: hidden mappings on one D-pad direction each, made when a
+    /// keypad opens (binding ids as above). They go to W / S / A / D instead of the arrows: the
+    /// player can't walk while a keypad is open, and Space presses the digit. Its left (0x2014A)
+    /// would otherwise go with the other D-pad-left-only mappings to the radio menu's key (F15).
+    const KEYPAD_BY_BINDING: [(u32, u16); 4] = [(0x201F6, 0x57), (0x2010E, 0x53), (0x2014A, 0x41), (0x20269, 0x44)];
+
     /// Slow jobs, a few times a second: bindings file, field of view, log.
     /// The slow work (settings reload, caught mappings, scans, reports), a few times a second.
     /// `fov`: the gameplay camera's field of view (0 = unknown).
@@ -815,8 +821,11 @@ mod game {
                         // action it belongs with (when that action has one), before the
                         // by-source rules below.
                         let by_binding = HIDDEN_BY_BINDING.iter().find(|&&(b, _)| b == binding).and_then(|&(_, a)| key_of(a));
+                        let keypad = KEYPAD_BY_BINDING.iter().find(|&&(b, _)| b == binding).map(|&(_, vk)| vk);
                         let (tag, key) = if by_binding.is_some() {
                             ("DPADMAP", by_binding)
+                        } else if keypad.is_some() {
+                            ("KEYPADMAP", keypad)
                         } else if only_lb {
                             ("WHEELMAP", wheel_key)
                         } else if focus {
