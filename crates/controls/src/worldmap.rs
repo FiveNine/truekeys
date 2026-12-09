@@ -387,9 +387,26 @@ unsafe fn stop_easing(camera: usize) {
     }
 }
 
+/// Keyboard pan begins at a quarter of full speed and reaches it after 150 ms.
+pub fn keyboard_pan_step(x: i32, y: i32, elapsed_ms: u64, dt_ms: u64, speed: f32) -> (f32, f32) {
+    let ramp = (elapsed_ms as f32 / 150.0).clamp(0.0, 1.0);
+    let diagonal = if x != 0 && y != 0 { core::f32::consts::FRAC_1_SQRT_2 } else { 1.0 };
+    let distance = speed * dt_ms as f32 / 1000.0 * (0.25 + 0.75 * ramp) * diagonal;
+    (x as f32 * distance, y as f32 * distance)
+}
+
 #[cfg(test)]
 mod tests {
     use super::world_delta;
+
+    #[test]
+    fn map_pan_ramps_without_a_diagonal_speed_bonus() {
+        assert_eq!(super::keyboard_pan_step(1, 0, 0, 20, 300.0), (1.5, 0.0));
+        assert_eq!(super::keyboard_pan_step(1, 0, 150, 20, 300.0), (6.0, 0.0));
+        let (x, y) = super::keyboard_pan_step(1, -1, 150, 20, 300.0);
+        assert!((x.hypot(y) - 6.0).abs() < 0.001);
+        assert_eq!(super::keyboard_pan_step(0, 0, 150, 20, 300.0), (0.0, 0.0));
+    }
 
     #[test]
     fn north_up_map_moves_with_the_screen() {

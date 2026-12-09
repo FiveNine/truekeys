@@ -318,6 +318,7 @@ mod game {
         /// The world map (worldmap.rs): open last tick, when the last pan step was, the left
         /// button held on it, how far the mouse moved since (counts), whether that is a drag.
         map_open: bool,
+        map_pan_run: Option<(i32, i32, u64)>,
         map_step_ms: u64,
         map_button: bool,
         map_moved: i32,
@@ -1574,9 +1575,15 @@ mod game {
             k.map_step_ms = now;
             let key = |c: u8| held.contains(&u16::from(c));
             let (x, y) = (i32::from(key(b'D')) - i32::from(key(b'A')), i32::from(key(b'S')) - i32::from(key(b'W')));
-            if (x, y) != (0, 0) && dt > 0 {
-                let step = k.cfg.map_pan_speed * dt as f32 / 1000.0;
-                crate::worldmap::pan(x as f32 * step, y as f32 * step);
+            if (x, y) == (0, 0) || focus.is_none() {
+                k.map_pan_run = None;
+            } else {
+                let start = k.map_pan_run.filter(|&(old_x, old_y, _)| (old_x, old_y) == (x, y)).map_or(now, |(_, _, start)| start);
+                k.map_pan_run = Some((x, y, start));
+                if dt != 0 {
+                    let (dx, dy) = crate::worldmap::keyboard_pan_step(x, y, now.saturating_sub(start), dt, k.cfg.map_pan_speed);
+                    crate::worldmap::pan(dx, dy);
+                }
             }
             for (code, notch) in [(config::WHEEL_UP, 1), (config::WHEEL_DOWN, -1)] {
                 if held.contains(&code) && !k.down.get(&code).copied().unwrap_or(false) {
@@ -1598,6 +1605,7 @@ mod game {
             k.map_button = button;
             held.retain(|&c| c != 0x01);
         } else if k.map_open {
+            k.map_pan_run = None;
             crate::worldmap::clear();
             k.map_button = false;
             k.map_dragging = false;
@@ -2969,6 +2977,7 @@ mod game {
                 lr_next: 0,
                 toggled: Vec::new(),
                 map_open: false,
+                map_pan_run: None,
                 map_step_ms: 0,
                 map_button: false,
                 map_moved: 0,
