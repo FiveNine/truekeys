@@ -54,6 +54,11 @@ EXTRA = {
     2002: {'pair': ('keycap:W', 'mouse_scroll_vertical')},   # W held + wheel (the throttle level)
     2003: {'pair': ('keycap:Left', 'keycap:Right')},   # Left / Right arrows (the phone photos' previous / next image)
     2004: ('mouse_right', 'mirror:mouse_right'),   # both buttons held (the gym's lift: LT + RT)
+    # A button held while the mouse moves (the safe drill's two gauges: a level for each trigger).
+    2005: {'stick': 27, 'lit': 'right'},   # right button + up / down
+    2006: {'stick': 28, 'lit': 'left'},    # left button + sideways
+    2007: {'stick': 27, 'lit': 'left'},
+    2008: {'stick': 28, 'lit': 'right'},
 }
 # Every icon number the game's library has (Main's statics), in order.
 GAME_ICONS = sorted(list(PAD) + STICKS)
@@ -111,6 +116,29 @@ def lit(*ims):
     return out
 
 
+def button_lit(im, side):
+    """One of our mouse-with-arrows pictures (sticks/) with its left or right button in the red of
+    Kenney's lit buttons."""
+    out = im.convert('RGBA')
+    px = out.load()
+    # The button: the first visible patch from the top, that side of the middle and off the arrow.
+    x = out.width // 2 + (9 if side == 'right' else -9)
+    y = next(y for y in range(out.height) if px[x, y][3] > 200)
+    todo, seen = [(x, y)], set()
+    while todo:
+        x, y = todo.pop()
+        if (x, y) in seen or not (0 <= x < out.width and 0 <= y < out.height) or px[x, y][3] <= 60:
+            continue
+        seen.add((x, y))
+        todo += [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)]
+    if not 20 <= len(seen) <= 200:
+        sys.exit(f'the mouse picture\'s {side} button is not a patch of its own ({len(seen)} pixels)')
+    for x, y in {(x + i, y + j) for x, y in seen for i in (-1, 0, 1) for j in (-1, 0, 1)}:
+        if 0 < px[x, y][3] and ((x, y) in seen or px[x, y][3] <= 60):
+            px[x, y] = (231, 50, 70, px[x, y][3])
+    return out
+
+
 def pair(left, right, right_h=46):
     """Two pictures side by side in one icon (a key and the mouse part used with it, or two keys at
     one height)."""
@@ -162,6 +190,10 @@ def pictures(glyphs, pack):
         out.append((n, fit(Image.open(path)), f'stick (keyboard & mouse) sticks/{n}.png'))
     keyboard = os.path.join(pack, 'Keyboard & Mouse')
     for n, name in EXTRA.items():
+        if isinstance(name, dict) and 'stick' in name:
+            img = button_lit(Image.open(os.path.join(glyphs, 'sticks', f"{name['stick']}.png")), name['lit'])
+            out.append((n, fit(solid(img)), f"sticks/{name['stick']}.png, {name['lit']} button lit"))
+            continue
         if isinstance(name, dict):
             parts = [Image.open(os.path.join(glyphs, p[len('keycap:'):] + '.png')) if p.startswith('keycap:')
                      else Image.open(os.path.join(keyboard, p + '.png')) for p in name['pair']]

@@ -1070,6 +1070,18 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
     }
 
     #[test]
+    fn g_and_h_answer_with_or_without_aiming() {
+        // The safe's "retry?" prompt asks for the lock-on replies while nobody is aiming.
+        let (c, _) = Config::parse(include_str!("../../../config/truekeys.ini"));
+        for (key, action) in [("G", "INTERACT_LOCKON_POS"), ("H", "INTERACT_LOCKON_NEG")] {
+            for aiming in [false, true] {
+                let t = c.lookup(&c.chain("foot", aiming), key_code(key).unwrap()).expect("bound on foot");
+                assert!(t.iter().any(|t| matches!(&t.what, What::Action(n, ..) if n == action)), "{key}, aiming: {aiming}");
+            }
+        }
+    }
+
+    #[test]
     fn vehicle_e_talks_and_g_honks() {
         // In vehicles E locks on to a person (natively) and, held, makes the mouse buttons the
         // replies; the horn is on G. One key each: the lock-on is off the Up arrow.
