@@ -19,10 +19,15 @@ def git(*args):
 
 def main():
     current = open(os.path.join(ROOT, 'config', 'truekeys.ini'), 'rb').read()
-    commits = git('log', '--format=%h', '--follow', '--', 'config/truekeys.ini').decode().split()
+    # -m: a merge can hold a default that neither side had.
+    log = git('log', '-m', '--format=%h', '--follow', '--', 'config/truekeys.ini').decode().split()
+    commits = list(dict.fromkeys(reversed(log)))
     os.makedirs(OUT, exist_ok=True)
-    seen, written = set(), 0
-    for n, sha in enumerate(reversed(commits), 1):
+    names = sorted(f for f in os.listdir(OUT) if f.endswith('.ini'))
+    seen = {open(os.path.join(OUT, f), 'rb').read() for f in names}
+    n = int(names[-1].split('-')[0]) if names else 0
+    written = 0
+    for sha in commits:
         try:
             text = git('show', f'{sha}:config/truekeys.ini')
         except subprocess.CalledProcessError:
@@ -30,10 +35,9 @@ def main():
         if text == current or text in seen:
             continue
         seen.add(text)
-        path = os.path.join(OUT, f'{n:03d}-{sha}.ini')
-        if not os.path.exists(path):
-            open(path, 'wb').write(text)
-            written += 1
+        n += 1
+        open(os.path.join(OUT, f'{n:03d}-{sha}.ini'), 'wb').write(text)
+        written += 1
     print(f'{OUT}: {len(seen)} earlier defaults ({written} new)')
 
 
