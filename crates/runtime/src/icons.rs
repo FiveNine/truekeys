@@ -224,6 +224,21 @@ pub fn key_for_action(cfg: &Config, state: &str, action: &str) -> Option<u16> {
     hit(&deciding(cfg, &plain), &|w| matches!(w, What::Key(k) if *k == native))
 }
 
+/// The two keys that move a signed axis in the active state, in negative/positive order.
+pub fn axis_keys(cfg: &Config, state: &str, action: &str) -> Option<[u16; 2]> {
+    let keys = deciding(cfg, &cfg.chain(state, false));
+    let find = |direction| {
+        keys.iter().find_map(|&(code, si, bi)| {
+            cfg.sections[si].binds[bi].1.iter().any(|target| {
+                matches!(&target.what, What::Action(name, _, value)
+                    if name == action && *value * direction > 0.0)
+            }).then_some(code)
+        })
+    };
+    let (left, right) = (find(-1.0)?, find(1.0)?);
+    (left != right).then_some([left, right])
+}
+
 /// The shop's own action labels follow the native keys routed by the controls.
 pub fn shop_hint_key(action: &str, tabs: bool, accept: bool) -> Option<u16> {
     match action {
@@ -334,6 +349,19 @@ mod tests {
         assert_eq!(picker_accept_keycap(&[0x0D], 30), None);
     }
     use super::*;
+
+    #[test]
+    fn stash_axis_keys_follow_effective_bindings() {
+        const AXIS: &str = "GAME_MENU_LEFT_AXIS_X";
+        let (defaults, notes) = Config::parse(include_str!("../../../config/truekeys.ini"));
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(axis_keys(&defaults, "foot", AXIS), Some([0x41, 0x44]));
+        let (custom, _) = Config::parse(
+            "[foot]\nJ = GAME_MENU_LEFT_AXIS_X*-1\nL = GAME_MENU_LEFT_AXIS_X\n[menu : -]\nJ = GAME_MENU_LEFT_AXIS_X*-1\n",
+        );
+        assert_eq!(axis_keys(&custom, "foot", AXIS), Some([0x4A, 0x4C]));
+        assert_eq!(axis_keys(&custom, "menu", AXIS), None);
+    }
 
     #[test]
     fn only_fishing_reel_axes_use_the_scroll_hint() {
