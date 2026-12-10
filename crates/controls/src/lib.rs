@@ -195,6 +195,12 @@ mod game {
         unsafe { mappings(base, id) }.into_iter().any(|mapping| crate::peek::r8(mapping + 0x41) == 1)
     }
 
+    const ATM_CONFIRM: (usize, u16, u16) = (0x1A9, 0x0D, 0x20); // GAME_MENU_ACCEPT, Enter -> Space
+    const ATM_AMOUNT: [(usize, u16, u16); 2] = [
+        (0x1C9, 0x25, 0x41), // GAME_MENU_DECREASE_AMOUNT, Left -> A
+        (0x1C8, 0x27, 0x44), // GAME_MENU_INCREASE_AMOUNT, Right -> D
+    ];
+
     fn picker_is_active(base: usize) -> bool {
         action_active(base, 0x1A9) && !action_active(base, 0x29E) && crate::menu::item_picker_open(base)
     }
@@ -1143,6 +1149,24 @@ mod game {
             // Not while the game has a full rebind pending (it would replace the mappings).
             // SAFETY: a flag byte in the mapped image.
             let rebind_pending = unsafe { ((base_now + MAPPER + 0x2788) as *const u8).read_volatile() } != 0;
+            // Only override the stock keys while the ATM has focus. A custom [native]
+            // binding stays in charge, and the same actions retain their keys elsewhere.
+            let atm_screen = (!rebind_pending
+                && action_active(base_now, ATM_CONFIRM.0)
+                && ATM_AMOUNT.iter().all(|&(id, _, _)| action_active(base_now, id)))
+                .then(|| crate::menu::atm_screen(base_now)).flatten();
+            let mut remap_atm = |(id, original, replacement)| {
+                if want.get(&id) != Some(&original) || want_combo.contains_key(&id) {
+                    return false;
+                }
+                want.insert(id, replacement);
+                true
+            };
+            let atm_confirm = atm_screen.is_some() && remap_atm(ATM_CONFIRM);
+            let mut atm_amount = [false; 2];
+            if atm_screen == Some(crate::menu::AtmScreen::Amount) {
+                atm_amount = ATM_AMOUNT.map(&mut remap_atm);
+            }
             let mut changed = false;
             let (mut fresh, mut again) = (0u32, 0u32);
             // SAFETY: game functions at their checked addresses, called with the game's own
@@ -1341,6 +1365,11 @@ mod game {
                     let l = alloc::format!("BINDDUMP {bound} of {} actions have bindings -> truekeys-bindings-dump.tsv ({})", hooks::ACTIONS, if ok { "written" } else { "FAILED" });
                     k.log.line(&l);
                 }
+                let is_bound = |(id, _, key)| k.keybound.get(&id).is_some_and(|(vk, lists)| *vk == key && !lists.is_empty());
+                runtime::set_atm_hints(
+                    atm_confirm && is_bound(ATM_CONFIRM),
+                    [0, 1].map(|i| atm_amount[i] && is_bound(ATM_AMOUNT[i])),
+                );
                 if changed {
                     let mark: unsafe extern "system" fn(usize) = core::mem::transmute(base_now + MARK_ROUTING_DIRTY);
                     mark(base_now + MAPPER);
@@ -3353,6 +3382,17 @@ mod game {
         // Called from the hint resolver, which can run before the input mappings activate.
         pub fn file_hint_action(base: usize) -> Option<&'static str> {
             crate::menu::file_picker_screen(base).map(|screen| screen.file_hint_action())
+        }
+
+        static ATM_HINTS: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+        pub(crate) fn set_atm_hints(confirm: bool, amount: [bool; 2]) {
+            ATM_HINTS.store(u8::from(confirm) | (u8::from(amount[0]) << 1) | (u8::from(amount[1]) << 2), Ordering::Relaxed);
+        }
+
+        pub fn atm_hints() -> (bool, [bool; 2]) {
+            let hints = ATM_HINTS.load(Ordering::Relaxed);
+            (hints & 1 != 0, [hints & 2 != 0, hints & 4 != 0])
         }
 
         static PICKER_SPACE_HINT: AtomicBool = AtomicBool::new(false);

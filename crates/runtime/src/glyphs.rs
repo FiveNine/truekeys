@@ -60,7 +60,7 @@ const GAUGE_ICON_JUMP: u32 = 0x0572_71AA;
 ///   wheel in [wheel]) -> the scroll wheel.
 /// - `INPUTHC_0x7f725989`: the phone photos' "next image" (D-pad left / right: the arrow keys,
 ///   natively) -> Left / Right.
-const GROUP_ICONS: &[(&str, u32)] = &[("INPUTHC_0x11e33690", SCROLL_ICON), ("INPUTHC_0x7f725989", ARROWS_LR_ICON)];
+const GROUP_ICONS: &[(&str, u32)] = &[("INPUTHC_0x11e33690", SCROLL_ICON), (LEFT_RIGHT_GROUP, ARROWS_LR_ICON)];
 /// The scroll wheel picture (tools/build_icon_library.py EXTRA 2000).
 const SCROLL_ICON: u32 = 2000;
 /// The right button held + the wheel (EXTRA 2001).
@@ -69,6 +69,7 @@ const RIGHT_SCROLL_ICON: u32 = 2001;
 const W_SCROLL_ICON: u32 = 2002;
 /// The Left and Right arrow keycaps side by side (EXTRA 2003).
 const ARROWS_LR_ICON: u32 = 2003;
+const LEFT_RIGHT_GROUP: &str = "INPUTHC_0x7f725989";
 /// Both mouse buttons on one mouse (EXTRA 2004): a prompt asking for two actions that are the
 /// left and the right button (the gym's lift: LT + RT).
 const BOTH_BUTTONS_ICON: u32 = 2004;
@@ -408,6 +409,9 @@ fn log_unknown(token: &str, site: &str, found: impl core::fmt::Display) {
 /// For confirmation tokens, use the UI's current scope as the hint is built.
 fn confirm_uses_space(st: &State, action: &str) -> bool {
     use truekeys_controls::runtime;
+    if action == "GAME_MENU_ACCEPT" && runtime::atm_hints().0 {
+        return true;
+    }
     if icons::is_menu_accept(action) {
         (st.menu_space_alias && (st.state == "menu" || runtime::pause_menu_open(game_base())))
             || (action == "FRONTEND_ACCEPT"
@@ -415,6 +419,37 @@ fn confirm_uses_space(st: &State, action: &str) -> bool {
     } else {
         action == "FEED_MESSAGE_ACCEPT" && runtime::file_hint_action(game_base()) == Some(action)
     }
+}
+
+fn atm_amount_icons() -> Option<[u32; 2]> {
+    let (_, remapped) = truekeys_controls::runtime::atm_hints();
+    if remapped == [false; 2] {
+        return None;
+    }
+    let mut guard = STATE.try_lock()?;
+    let st = guard.as_mut()?;
+    st.url?;
+    refresh(st);
+    let [left, right] = [
+        ("GAME_MENU_DECREASE_AMOUNT", remapped[0], b'A'),
+        ("GAME_MENU_INCREASE_AMOUNT", remapped[1], b'D'),
+    ].map(|(action, moved, replacement)| {
+        let key = if moved { Some(u16::from(replacement)) } else { key_now(st, action) }?;
+        st.keycaps.iter().position(|&code| code == key).map(|i| icons::KEYCAP_BASE + i as u32)
+    });
+    Some([left?, right?])
+}
+
+unsafe fn write_atm_amount_icons(text: &str, list: *mut u32) -> bool {
+    if group_icon(text) != Some(ARROWS_LR_ICON) {
+        return false;
+    }
+    let Some([left, right]) = atm_amount_icons() else { return false };
+    list.write(left);
+    list.add(1).write(right);
+    list.add(6).write(2);
+    list.add(7).write(5);
+    true
 }
 
 /// The key the player presses for `action` now (in this state, else in any).
@@ -510,6 +545,9 @@ unsafe extern "system" fn icon_resolve(this: usize, token: *const u8, list: *mut
     }
     let text = c_text(token, 96);
     let Some(action) = token_action(&text) else {
+        if write_atm_amount_icons(&text, list) {
+            return 1;
+        }
         let count = (list.cast::<u8>().add(0x18).cast::<u32>().read() as usize).min(6);
         if let Some(id) = group_icon(&text) {
             if r == 0 || count == 0 {
@@ -711,6 +749,9 @@ unsafe extern "system" fn icon_source(this: usize, name: *const u8, len: usize, 
     }
     let text = c_text(name, 96);
     let Some(action) = token_action(&text) else {
+        if write_atm_amount_icons(&text, list) {
+            return 2;
+        }
         if n > 0 {
             return n;
         }
@@ -779,22 +820,26 @@ fn refresh_confirmation_hint(widget: usize, token: &str, fingerprint: u64, now: 
         "INPUT_FEED_MESSAGE_ACCEPT" | "INPUTHC_0x79767699" => Some("FEED_MESSAGE_ACCEPT"),
         _ => None,
     };
-    let use_space = if let Some(action) = action {
+    let glyphs = if let Some(action) = action {
         let Some(st) = STATE.try_lock() else { return false };
-        st.as_ref().is_some_and(|st| st.url.is_some() && confirm_uses_space(st, action))
+        st.as_ref().is_some_and(|st| st.url.is_some() && confirm_uses_space(st, action)).then_some(0)
+    } else if name == LEFT_RIGHT_GROUP {
+        atm_amount_icons().map(|[left, right]| left | (right << 16))
     } else {
-        false
+        None
     };
+    let refresh = glyphs.is_some();
+    let fingerprint = fingerprint ^ u64::from(glyphs.unwrap_or_default());
     let Some(mut seen) = CONFIRM_HINTS.try_lock() else { return false };
     let last = CONFIRM_HINTS_LAST_ACTIVE.load(Ordering::Relaxed);
     if now.saturating_sub(last) >= 1_000 {
         seen.clear();
     }
-    if use_space {
+    if refresh {
         CONFIRM_HINTS_LAST_ACTIVE.store(now, Ordering::Relaxed);
     }
     let prior = seen.iter().position(|&(w, _)| w == widget);
-    match (prior, use_space) {
+    match (prior, refresh) {
         (Some(i), true) if seen[i].1 == fingerprint => return false,
         (Some(i), true) => seen[i].1 = fingerprint,
         (Some(i), false) => { seen.swap_remove(i); }
@@ -824,7 +869,9 @@ unsafe extern "system" fn hint_pre_update(w: usize, b: usize) -> u64 {
     let count = (w as *const u8).add(0x1C8).cast::<i32>().read_unaligned();
     let now = win::now_ms();
     let last = CONFIRM_HINTS_LAST_ACTIVE.load(Ordering::Relaxed);
+    let atm = truekeys_controls::runtime::atm_hints();
     let check_confirm = truekeys_controls::runtime::paused_hint_scan()
+        || atm.0 || atm.1 != [false; 2]
         || (last != 0 && now.saturating_sub(last) < 1_000);
     if flags & 0x600 != 0 || (!check_confirm && (count != 0 || flags & 2 != 0)) {
         return r;
