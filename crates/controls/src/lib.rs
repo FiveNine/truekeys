@@ -40,6 +40,8 @@ mod weapons;
 mod srclookup;
 mod worldmap;
 mod fishing;
+#[cfg_attr(test, allow(dead_code))]
+mod cable;
 mod menu_confirm;
 #[cfg(not(test))]
 mod phone_hud;
@@ -350,6 +352,20 @@ mod game {
         pressure_let_go: bool,
         /// The bottom-of-a-rep re-press (meter.rs).
         repress: crate::meter::Repress,
+        /// The triggers at a level each (meter.rs), for the safe drill.
+        split: crate::meter::Split,
+        split_ms: u64,
+        /// The safe drill's ring gauges are on screen (meter.rs), and the meter was opened for them.
+        rings: crate::meter::Rings,
+        rings_opened: bool,
+        /// Since when the reads the drill is told by are kept (0: they aren't).
+        drill_watch_ms: u64,
+        /// The camera cable at the safe is being guided (cable.rs): the mouse as its stick, the
+        /// last step's time, and since when its reads are kept (0: they aren't).
+        cable: bool,
+        cable_stick: crate::cable::Stick,
+        cable_ms: u64,
+        cable_watch_ms: u64,
         /// When the pressure actions' states were last looked up.
         pressure_states_ms: u64,
         /// The meter on the game's own UI (ui.rs).
@@ -511,6 +527,8 @@ mod game {
 
     // Keep raw scroll units and legacy wheel-key steps in the same sample.
     static WHEEL: AtomicU64 = AtomicU64::new(0);
+    /// How long the game's reads are kept before they tell whether the safe drill is on.
+    const DRILL_WATCH_MS: u64 = 120;
     const WM_SYSCOMMAND: u32 = 0x0112;
     const SC_KEYMENU: usize = 0xF100;
     /// The pressure key is an Alt key (the window procedure keeps Alt from opening the system menu).
@@ -1665,6 +1683,25 @@ mod game {
             let l = alloc::format!("MINIGAME {} ({state})", if minigame { "open: mouse = right stick, WASD = left stick ([minigame] keys too)" } else { "closed" });
             k.log.line(&l);
         }
+        // The camera cable at the safe (cable.rs): looked for while the game reads its push / pull.
+        // SAFETY: as for play_state; reads only.
+        hooks::CABLE_STATE.store(unsafe { hooks::action_state(base, crate::cable::MOVE) }.unwrap_or(0), Ordering::Relaxed);
+        let seen = hooks::CABLE_FRAME.load(Ordering::Relaxed);
+        let cable_watch = seen != 0 && state == "foot" && hooks::learn::frame().wrapping_sub(seen) <= 20;
+        hooks::learn::set_tracking(hooks::learn::CABLE_READS, cable_watch);
+        if !cable_watch {
+            k.cable_watch_ms = 0;
+        } else if k.cable_watch_ms == 0 {
+            k.cable_watch_ms = now;
+        }
+        let cable = cable_watch && !minigame && now.saturating_sub(k.cable_watch_ms) >= DRILL_WATCH_MS
+            && crate::cable::guiding(hooks::learn::read_recently);
+        if cable != k.cable {
+            k.cable = cable;
+            k.cable_stick = Default::default();
+            k.log.line(if cable { "CABLE guided: the mouse sideways = LOOK_LR" } else { "CABLE no longer guided" });
+        }
+        let cable_dt = now.saturating_sub(core::mem::replace(&mut k.cable_ms, now));
         // Menus (not the map): the pointer moves the focus (menu.rs). A left click only goes through
         // over something the pointer can focus (as the pointer last found it).
         let menu_here = k.menu_ok && k.cfg.mouse.menu_hover && state == "menu" && !on_map && focus.is_some();
@@ -2067,16 +2104,27 @@ mod game {
         // meter is open: the same buttons shoot and aim.
         let (repress, turned) = k.repress.step(k.throttle, now);
         let meter_zero = k.pressure_held && (k.throttle <= hooks::RELEASED_AT || repress);
-        if turned && k.pressure_held {
+        // Split (meter.rs): each trigger's button goes by its own level, and there are no reps.
+        let split = k.split.levels;
+        if turned && k.pressure_held && split.is_none() {
             let pct = (k.throttle * 100.0 + 0.5) as i32;
             k.log.line(&alloc::format!("PRESSURE meter turned back up at {pct}%: a new press of the held trigger buttons"));
         }
         let pressure_button = |c: u16| k.cfg.keybind.iter().any(|(a, kc)| *kc == c && k.cfg.pressure_actions.iter().any(|p| p == a));
+        // The button of the left (0) / right (1) trigger: a pressure action of that side is on it.
+        let trigger_button = |c: u16, side: usize| {
+            k.cfg.keybind.iter().any(|(a, kc)| *kc == c && crate::meter::side(a) == Some(side) && k.cfg.pressure_actions.iter().any(|p| p == a))
+        };
+        let triggers_held = [0, 1].map(|side| held.iter().any(|&c| trigger_button(c, side)));
+        let at_zero = |c: u16| match split {
+            Some(levels) => k.pressure_held && (0..2).any(|i| levels[i] <= hooks::RELEASED_AT && trigger_button(c, i)),
+            None => meter_zero && pressure_button(c),
+        };
         let mut let_go = false;
         for &c in &held {
             if config::is_mouse_button(c) && k.cfg.keybind.iter().any(|(_, kc)| *kc == c) && !layer_binds(c)
                 && !(phone_here && phone_mouse(c)) {
-                if meter_zero && pressure_button(c) {
+                if at_zero(c) {
                     let_go = true;
                     continue;
                 }
@@ -2131,19 +2179,25 @@ mod game {
         {
             let (level, key) = (k.throttle, k.cfg.pressure_key.map(config::key_name).unwrap_or_default());
             let mut lines: Vec<String> = Vec::new();
-            k.meter_ui.update(base, now, k.pressure_held, |_, _| crate::meter::spec(level, &key), &mut |l| lines.push(String::from(l)));
+            let both = triggers_held == [true; 2];
+            let picture = |_: f32, _: f32| match split {
+                Some(levels) => crate::meter::spec_split(levels, &key),
+                None => crate::meter::spec(level, &key, both),
+            };
+            k.meter_ui.update(base, now, k.pressure_held, picture, &mut |l| lines.push(String::from(l)));
             for l in &lines {
                 k.log.line(l);
             }
         }
-        hooks::set_pressure(k.throttle);
-        if k.throttle < 1.0 && !k.cfg.pressure_actions.is_empty() && now.saturating_sub(k.pressure_states_ms) >= 250 {
+        let [left, right] = split.unwrap_or([k.throttle; 2]);
+        hooks::set_pressure([left, right, k.throttle]);
+        if left.min(right).min(k.throttle) < 1.0 && !k.cfg.pressure_actions.is_empty() && now.saturating_sub(k.pressure_states_ms) >= 250 {
             k.pressure_states_ms = now;
-            let mut states: Vec<usize> = Vec::new();
+            let mut states: Vec<(usize, usize)> = Vec::new();
             for n in &k.cfg.pressure_actions {
                 // SAFETY: as for play_state; reads only.
                 if let Some(st) = k.action_id(n).and_then(|id| unsafe { hooks::action_state(base, id) }) {
-                    states.push(st);
+                    states.push((st, crate::meter::side(n).unwrap_or(hooks::SHARED)));
                 }
             }
             hooks::set_pressure_states(&states);
@@ -2166,29 +2220,76 @@ mod game {
         // gets the mouse meanwhile. The meter shows on screen while it is open.
         // Fishing uses Alt for the fast reel rate and owns it while the line is out.
         let pressure_live = live && !k.fishing_active;
+        // The safe drill, by what the game reads (meter.rs): watched while the triggers are in use
+        // or asked for, and told only once the game has had the time to read everything it does.
+        let hint_ms = runtime::trigger_hint_ms();
+        let watch = k.pressure_held || k.split.levels.is_some() || triggers_held != [false; 2] || k.rings.watch(now, hint_ms);
+        hooks::learn::set_tracking(hooks::learn::PRESSURE_READS, watch);
+        if !watch {
+            k.drill_watch_ms = 0;
+        } else if k.drill_watch_ms == 0 {
+            k.drill_watch_ms = now;
+        }
+        let drill = watch && state == "foot" && now.saturating_sub(k.drill_watch_ms) >= DRILL_WATCH_MS
+            && crate::meter::drill(hooks::learn::read_recently);
+        // Its gauges come up: the meter opens with them (their pictures say to move the mouse), both
+        // triggers let go, and closes with them.
+        if k.rings.step(now, pressure_live && state == "foot", drill, hint_ms) {
+            if k.rings.up {
+                k.split.empty();
+                k.pressure_toggle.set(true);
+                k.rings_opened = true;
+            } else if core::mem::take(&mut k.rings_opened) {
+                k.pressure_toggle.set(false);
+            }
+            k.log.line(if k.rings.up { "DRILL gauges up: meter opened, split, from 0%" } else { "DRILL gauges gone" });
+        }
         let pressure_key = pressure_live
             && k.cfg.pressure_key.is_some_and(|p| held.contains(&p) || (focus.is_some() && host::os::async_key_down(i32::from(p))));
-        let pressure_dy = if pressure_live && (pressure_key || k.pressure_toggle.latched) {
+        let (pressure_dx, pressure_dy) = if pressure_live && (pressure_key || k.pressure_toggle.latched) {
             camera::NATIVE_ON.store(false, Ordering::Release);
-            camera::take().1
+            camera::take()
         } else {
-            0
+            (0, 0)
         };
         let pressure_down = k.pressure_toggle.step(pressure_key, pressure_live, now, pressure_dy);
         if pressure_down != k.pressure_held {
             k.pressure_held = pressure_down;
             let pct = (k.throttle * 100.0 + 0.5) as i32;
             let how = if k.pressure_toggle.latched { "tapped: open until the next tap" } else { "held" };
-            let l = if pressure_down {
+            let l = if let Some([left, right]) = k.split.levels {
+                let state = if pressure_down { "open" } else { "closed" };
+                alloc::format!("PRESSURE meter {state} ({how}), split: left {}% right {}%", (left * 100.0 + 0.5) as i32, (right * 100.0 + 0.5) as i32)
+            } else if pressure_down {
                 alloc::format!("PRESSURE meter open ({how}): the mouse sets it ({pct}%)")
             } else {
                 alloc::format!("PRESSURE meter closed at {pct}%")
             };
             k.log.line(&l);
         }
+        let was_split = k.split.levels.is_some();
+        let split_input = crate::meter::SplitInput {
+            open: pressure_down,
+            drill,
+            held: triggers_held,
+            mouse: (pressure_dx, pressure_dy),
+            shared: k.throttle,
+            counts: k.cfg.pressure_counts,
+            dt_ms: now.saturating_sub(k.split_ms),
+        };
+        k.split_ms = now;
+        if k.split.step(split_input) {
+            let pct = (k.throttle * 100.0 + 0.5) as i32;
+            k.log.line(&if k.split.levels.is_some() {
+                let why = if drill { "the safe drill" } else { "moved sideways" };
+                alloc::format!("PRESSURE triggers split ({why}): up / down sets the left one, sideways the right one")
+            } else {
+                alloc::format!("PRESSURE triggers joined again at {pct}%")
+            });
+        }
         if pressure_down {
             camera::NATIVE_ON.store(false, Ordering::Release);
-            if pressure_dy != 0 {
+            if pressure_dy != 0 && !was_split {
                 k.throttle = (k.throttle - pressure_dy as f32 / k.cfg.pressure_counts).clamp(0.0, 1.0);
             }
             k.cam_pending = None;
@@ -2210,6 +2311,14 @@ mod game {
                         *values.entry(id).or_insert(0.0) += v;
                     }
                 }
+            }
+            k.cam_pending = None;
+        } else if cable && live {
+            camera::NATIVE_ON.store(false, Ordering::Release);
+            let (dx, _) = camera::take();
+            let v = k.cable_stick.step(dx, k.cfg.mouse.wheel_sensitivity, cable_dt);
+            if let (Some(id), true) = (k.ids.look_lr, v != 0.0) {
+                *values.entry(id).or_insert(0.0) += v;
             }
             k.cam_pending = None;
         } else if native && live && !wheel_now && !menu_blocks_look {
@@ -3095,6 +3204,15 @@ mod game {
                 pressure_toggle: crate::meter::Toggle::default(),
                 pressure_let_go: false,
                 repress: crate::meter::Repress::default(),
+                split: crate::meter::Split::default(),
+                split_ms: 0,
+                rings: crate::meter::Rings::default(),
+                rings_opened: false,
+                drill_watch_ms: 0,
+                cable: false,
+                cable_stick: Default::default(),
+                cable_ms: 0,
+                cable_watch_ms: 0,
                 pressure_states_ms: 0,
                 meter_ui: crate::ui::Meter::default(),
                 reads_seen: Vec::new(),
@@ -3206,6 +3324,17 @@ mod game {
             let flags = SHOP_HINTS.load(Ordering::Relaxed);
             (flags & 1 != 0, flags & 2 != 0)
         }
+        /// When the game last asked for the button of SCRIPT_LT / SCRIPT_RT in a prompt or a gauge.
+        static TRIGGER_HINT_MS: AtomicU64 = AtomicU64::new(0);
+
+        pub fn note_trigger_hint() {
+            TRIGGER_HINT_MS.store(sys::now_ms(), Ordering::Relaxed);
+        }
+
+        pub(crate) fn trigger_hint_ms() -> u64 {
+            TRIGGER_HINT_MS.load(Ordering::Relaxed)
+        }
+
         static STARTED: AtomicBool = AtomicBool::new(false);
         static SLOW_AT: AtomicU64 = AtomicU64::new(0);
         static PAUSED_HINT_SCAN: AtomicBool = AtomicBool::new(false);

@@ -46,6 +46,13 @@ const UI_MARK_DIRTY: u32 = 0x0076_C100;
 /// (a hold ring) are drawn from that list with no other icon hook in between.
 const BUTTON_ICON: u32 = 0x01B4_E7C0;
 const BUTTON_ICON_CALLS: [u32; 2] = [0x01B4_E61F, 0x01B4_E791];
+/// Sets the icon number of one gauge (0x145727260: gauges in rcx, slot 0 / 1 in dl, icon in r8d) of
+/// the minigames' two ring gauges (the safe drill's). Its caller 0x145727160 looks the number up
+/// for the action each slot holds, past every other hook here, and passes 0 (an empty ring) for
+/// an action that is on a key.
+const GAUGE_ICON: u32 = 0x0572_7260;
+const GAUGE_ICON_CALL: u32 = 0x0572_7186;
+const GAUGE_ICON_JUMP: u32 = 0x0572_71AA;
 
 /// Prompt tokens that aren't one action (input groups), with the library icon they get when the
 /// game finds none (tools/build_icon_library.py EXTRA):
@@ -65,6 +72,12 @@ const ARROWS_LR_ICON: u32 = 2003;
 /// Both mouse buttons on one mouse (EXTRA 2004): a prompt asking for two actions that are the
 /// left and the right button (the gym's lift: LT + RT).
 const BOTH_BUTTONS_ICON: u32 = 2004;
+/// One mouse with the button to hold lit and arrows for the way to move it (EXTRA 2005-2008): a
+/// trigger whose level the split pressure meter sets.
+const RIGHT_UP_DOWN_ICON: u32 = 2005;
+const LEFT_SIDEWAYS_ICON: u32 = 2006;
+const LEFT_UP_DOWN_ICON: u32 = 2007;
+const RIGHT_SIDEWAYS_ICON: u32 = 2008;
 /// (action a prompt asks for, the action the ini binds for that input in a layer).
 const SAME_INPUT: &[(&str, &str)] = &[("GAME_MENU_RIGHT_AXIS_Y", "HUD_QUICK_SELECT_RIGHT_AXIS_Y")];
 
@@ -307,14 +320,25 @@ pub unsafe fn install(base: usize) {
     let d = swap_slot(base, base + ICON_SOURCE as usize, icon_source as *const () as usize);
     let e = hook::redirect(base, HINT_PRE_UPDATE_CALL, HINT_PRE_UPDATE, hint_pre_update as *const () as usize);
     let f = BUTTON_ICON_CALLS.iter().all(|&at| hook::redirect(base, at, BUTTON_ICON, button_icon as *const () as usize));
+    let gauge = gauge_icon as *const core::ffi::c_void;
+    let g = truekeys_host::hooks::redirect_with_tail_jumps(
+        base,
+        truekeys_host::hooks::game_size(),
+        &[truekeys_host::hooks::CallSite { call_rva: GAUGE_ICON_CALL, original_rva: GAUGE_ICON, replacement: gauge }],
+        &[truekeys_host::hooks::TailJumpSite { jump_rva: GAUGE_ICON_JUMP, original_rva: GAUGE_ICON, replacement: gauge }],
+    );
+    if let Err(e) = &g {
+        log::line(format_args!("hook: gauge icons: {e}"));
+    }
     log::line(format_args!(
-        "hooks: UI file lookup {}, prompt icons {}, token resolver {}, icon source {}, hint update {}, button icons {}",
+        "hooks: UI file lookup {}, prompt icons {}, token resolver {}, icon source {}, hint update {}, button icons {}, gauge icons {}",
         ok(a),
         ok(b),
         ok(c),
         ok(d),
         ok(e),
-        ok(f)
+        ok(f),
+        ok(g.is_ok())
     ));
 }
 
@@ -348,6 +372,15 @@ fn action_by_hash(hash: u32) -> Option<String> {
                 Some(alloc::format!("ID_{i:03X}"))
             }
         }
+    })
+}
+
+/// The name hash of the action with this id.
+fn action_hash(id: usize) -> Option<u32> {
+    ACTION_NAMES.lines().find_map(|line| {
+        let mut f = line.split('\t');
+        let i = usize::from_str_radix(f.next()?.trim_start_matches("0x"), 16).ok()?;
+        (i == id).then(|| u32::from_str_radix(f.next()?.trim_start_matches("0x"), 16).ok())?
     })
 }
 
@@ -491,6 +524,9 @@ unsafe extern "system" fn icon_resolve(this: usize, token: *const u8, list: *mut
         log_unknown(&text, "resolver", alloc::format!("{r}, icons {ids:?}"));
         return r;
     };
+    if icons::is_script_trigger(&action) {
+        truekeys_controls::runtime::note_trigger_hint();
+    }
     let count_at = list.cast::<u8>().add(0x18).cast::<u32>();
     let kind_at = list.cast::<u8>().add(0x1C).cast::<u32>();
     let count = (count_at.read() as usize).min(6);
@@ -566,6 +602,91 @@ unsafe extern "system" fn button_icon(input: u32, a: u8, b: u8) -> i32 {
     }
     log_once(&alloc::format!("button {state} {id}"), format_args!("keycaps: button icon {id} (input {input:#x}) in {state} -> {to}"));
     to as i32
+}
+
+/// The prompt token for the action(s) gauge `slot` shows, from its record in the component
+/// (`0x1A8 + 0x30 * slot`: +0 a fixed icon, +4 the actions' binding slots, +0x1C how many,
+/// +0x20 an action's hash, +0x24 a group's, +0x28 an action's id, +0x2C which of them it is).
+/// None for a fixed icon.
+unsafe fn gauge_token(base: usize, component: usize, slot: usize) -> Option<String> {
+    /// The player's control: each action's binding slot (number, scheme), by action id.
+    const BINDINGS: usize = 0x2A50;
+    const ACTIONS: usize = 0x35A;
+    let at = component + 0x1A8 + 0x30 * slot;
+    let word = |off: usize| ((at + off) as *const u32).read_unaligned();
+    let hashes: Vec<u32> = match word(0x2C) {
+        1 => (0..(word(0x1C) as usize).min(6))
+            .filter_map(|i| {
+                // (u16 number, u8 scheme); the byte after is padding in both.
+                let want = word(4 + 4 * i) & 0x00FF_FFFF;
+                let id = (0..ACTIONS).find(|id| want & 0xFFFF != 0 && ((base + PAD_ONE + BINDINGS + 4 * id) as *const u32).read_unaligned() & 0x00FF_FFFF == want)?;
+                action_hash(id)
+            })
+            .collect(),
+        2 => alloc::vec![word(0x20)],
+        3 => alloc::vec![word(0x24)],
+        4 => action_hash(word(0x28) as usize).into_iter().collect(),
+        _ => return None,
+    };
+    let mut token = String::new();
+    for h in hashes {
+        if !token.is_empty() {
+            token.push(',');
+        }
+        let _ = core::fmt::Write::write_fmt(&mut token, format_args!("INPUTHC_0x{h:08x}"));
+    }
+    Some(token)
+}
+
+/// The icon the gauge of `action` gets when the other gauge has the other trigger: the mouse button
+/// it is on with the way the split pressure meter moves it (the left trigger up / down, the right
+/// one sideways). `key` is the action's key.
+fn trigger_pair_icon(action: &str, other: &str, key: Option<u16>) -> Option<u32> {
+    let left = match (action, other) {
+        ("SCRIPT_LT", "SCRIPT_RT") => true,
+        ("SCRIPT_RT", "SCRIPT_LT") => false,
+        _ => return None,
+    };
+    match (key?, left) {
+        (0x02, true) => Some(RIGHT_UP_DOWN_ICON),
+        (0x01, false) => Some(LEFT_SIDEWAYS_ICON),
+        (0x01, true) => Some(LEFT_UP_DOWN_ICON),
+        (0x02, false) => Some(RIGHT_SIDEWAYS_ICON),
+        _ => None,
+    }
+}
+
+/// A ring gauge's icon: the key the player presses for its action, in the game's own ring.
+unsafe extern "system" fn gauge_icon(gauges: usize, slot: u8, icon: u32) {
+    let base = game_base();
+    let orig: unsafe extern "system" fn(usize, u8, u32) = core::mem::transmute(base + GAUGE_ICON as usize);
+    let shown = if gauges == 0 || slot > 1 { None } else { gauge_key(base, gauges - 8, slot as usize, icon) };
+    orig(gauges, slot, shown.unwrap_or(icon));
+}
+
+unsafe fn gauge_key(base: usize, component: usize, slot: usize, icon: u32) -> Option<u32> {
+    let token = gauge_token(base, component, slot)?;
+    let other = gauge_token(base, component, 1 - slot).and_then(|t| token_action(&t)).unwrap_or_default();
+    let action = token_action(&token);
+    if action.as_deref().is_some_and(icons::is_script_trigger) {
+        truekeys_controls::runtime::note_trigger_hint();
+    }
+    let shown = {
+        let mut guard = STATE.lock();
+        let st = guard.as_mut()?;
+        st.url?;
+        refresh(st);
+        match &action {
+            Some(a) => {
+                let meter = st.cfg.pressure_key.is_some() && st.cfg.pressure_actions.iter().any(|p| p == a);
+                let pair = if meter { trigger_pair_icon(a, &other, key_now(st, a)) } else { None };
+                pair.or_else(|| keycap_for(st, a, &token))
+            }
+            None => group_icon(&token),
+        }
+    };
+    log_once(&alloc::format!("gauge {slot} {token} {shown:?}"), format_args!("keycaps: gauge {slot} asks for {token:?} ({}): the game's icon {icon} -> {shown:?}", action.as_deref().unwrap_or("-")));
+    shown
 }
 
 /// Logs a line once per `key` (a handful of rare cases).
@@ -747,4 +868,28 @@ unsafe extern "system" fn hint_pre_update(w: usize, b: usize) -> u64 {
         mark(w, 0x200);
     }
     r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gauge_icons_for_the_drills_triggers() {
+        // The default keys: LT on the right button (up / down), RT on the left one (sideways).
+        assert_eq!(trigger_pair_icon("SCRIPT_LT", "SCRIPT_RT", Some(0x02)), Some(RIGHT_UP_DOWN_ICON));
+        assert_eq!(trigger_pair_icon("SCRIPT_RT", "SCRIPT_LT", Some(0x01)), Some(LEFT_SIDEWAYS_ICON));
+        // The buttons swapped, another key, a gauge alone.
+        assert_eq!(trigger_pair_icon("SCRIPT_LT", "SCRIPT_RT", Some(0x01)), Some(LEFT_UP_DOWN_ICON));
+        assert_eq!(trigger_pair_icon("SCRIPT_LT", "SCRIPT_RT", Some(0x45)), None);
+        assert_eq!(trigger_pair_icon("SCRIPT_RT", "", Some(0x01)), None);
+        assert_eq!(trigger_pair_icon("CONTEXT_LT", "CONTEXT_RT", Some(0x02)), None);
+    }
+
+    #[test]
+    fn action_ids_and_hashes() {
+        assert_eq!(action_hash(0x2C3), Some(0x2b31_4a1e));
+        assert_eq!(action_by_hash(action_hash(0x2C4).unwrap()).as_deref(), Some("SCRIPT_RT"));
+        assert_eq!(action_hash(0x9999), None);
+    }
 }

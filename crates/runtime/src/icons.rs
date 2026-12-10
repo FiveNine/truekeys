@@ -302,6 +302,11 @@ pub fn icon_map(cfg: &Config, state: &str, keycaps: &[u16]) -> Vec<(u32, u32)> {
     out
 }
 
+/// One of the two script triggers (the safe drill's gauges, meter.rs).
+pub fn is_script_trigger(action: &str) -> bool {
+    matches!(action, "SCRIPT_LT" | "SCRIPT_RT")
+}
+
 /// The fishing reel prompt names one or both of its right-stick axes.
 pub fn fishing_reel_hint(token: &str) -> bool {
     let is_axis = |name: &str| {
