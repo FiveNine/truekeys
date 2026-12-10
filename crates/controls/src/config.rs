@@ -794,6 +794,32 @@ impl Config {
         out
     }
 
+    /// `chain` with the layers the held keys bring in front, and those layers' names (`on`: the
+    /// layers already in it). A held layer's own keys can bring further ones, as a toggled layer's
+    /// can (on foot: Left held = [radio], whose Mouse2 = layer:radio_tabs), so this looks again
+    /// until no key adds one.
+    pub fn with_held_layers(&self, mut chain: Vec<usize>, on: &[String], held: &[u16]) -> (Vec<usize>, Vec<String>) {
+        let mut names: Vec<String> = Vec::new();
+        loop {
+            let before = names.len();
+            for &c in held {
+                for t in self.lookup(&chain, c).unwrap_or_default() {
+                    if let (What::Layer(n), false) = (&t.what, t.toggle) {
+                        if !on.contains(n) && !names.contains(n) {
+                            names.push(n.clone());
+                        }
+                    }
+                }
+            }
+            if names.len() == before {
+                return (chain, names);
+            }
+            for n in &names[before..] {
+                chain = self.with_layer(chain, n);
+            }
+        }
+    }
+
     /// `chain` with the [wheel] section in front (used while a key holds the pad's LB, the weapon
     /// wheel button), if the file has one.
     pub fn with_wheel(&self, mut chain: Vec<usize>) -> Vec<usize> {
@@ -1017,6 +1043,32 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
         assert_eq!(down[0].what, What::Level(-0.05));
         let (_, notes) = Config::parse("[car]\nW = level:0 level:x level:+2\n");
         assert_eq!(notes.len(), 3, "{notes:?}");
+    }
+
+    #[test]
+    fn foot_radio_rail_with_the_aim_key_held() {
+        let (c, _) = Config::parse(include_str!("../../../config/truekeys.ini"));
+        let key = |n: &str| key_code(n).unwrap();
+        let what = |chain: &[usize], n: &str| -> Vec<What> {
+            c.lookup(chain, key(n)).unwrap_or_default().iter().map(|t| t.what.clone()).collect()
+        };
+        // Right click on foot is the aim key too; whichever order the keys come in.
+        for held in [[key("Left"), key("Mouse2")], [key("Mouse2"), key("Left")]] {
+            let (chain, names) = c.with_held_layers(c.chain("foot", true), &[], &held);
+            assert_eq!(names, ["radio", "radio_tabs"]);
+            assert!(what(&chain, "Left").contains(&What::Key(key("F15"))));
+            assert!(matches!(&what(&chain, "WheelUp")[0], What::Action(n, ..) if n == "HUD_QUICK_SELECT_STICK_UP"));
+        }
+        // Without it: the stations. Aiming alone: X switches shoulder and the wheel zooms.
+        let (chain, names) = c.with_held_layers(c.chain("foot", false), &[], &[key("Left")]);
+        assert_eq!(names, ["radio"]);
+        assert!(matches!(&what(&chain, "WheelUp")[0], What::Action(n, ..) if n == "HUD_QUICK_SELECT_AUDIO_SELECTION_PREV"));
+        let (chain, names) = c.with_held_layers(c.chain("foot", true), &[], &[key("Mouse2")]);
+        assert!(names.is_empty());
+        assert_eq!(what(&chain, "X"), [What::Key(key("F16"))]);
+        let shoulder: Vec<u16> = c.keybind.iter().filter(|(a, _)| a == "SWITCH_SHOULDER").map(|&(_, k)| k).collect();
+        assert_eq!(shoulder, [key("F16")]);
+        assert!(matches!(&what(&chain, "WheelUp")[0], What::Action(n, ..) if n == "SNIPER_ZOOM_IN_SECONDARY"));
     }
 
     #[test]

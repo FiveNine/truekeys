@@ -39,7 +39,7 @@ replacement. Don't use it as a precedent.
   on one key.
 - One key doing different things in different states is fine. For example, `Q` is cover on foot and
   the radio menu in a car.
-- `F13`–`F15` are internal `[native]` slots that a single physical key reaches (for example
+- `F13`–`F16` are internal `[native]` slots that a single physical key reaches (for example
   `Tab = key:F13`). They don't count as extra keys.
 - **Exception: menus and the map** (`[menu]`, `[map]`). These keep the usual PC extras: back on Esc,
   Backspace and right-click; accept on Enter, Space and left-click; the mouse wheel for up and down.
