@@ -203,7 +203,7 @@ S.foot = {
     Tab: ["Weapon wheel (hold)", "combat"], X: ["Holster", "combat"], CapsLock: ["Focus mode", "combat"],
     C: ["Look behind", "camera"], V: ["Camera view", "camera"], Z: ["Minimap (hold: nearby locations)", "camera"], B: ["Ping", "camera"],
     N: ["Phone (hold: Waink app)", "menu"], M: ["Map", "menu"], Esc: ["Pause", "menu"], P: ["Pause", "menu"],
-    Up: ["Answer phone / scope", "action"], Left: ["Switch shoulder", "camera"], Right: ["Quick use item", "action"], Down: ["Drop weapon", "combat"],
+    Up: ["Answer phone / scope", "action"], Left: ["Radio menu (hold)", "menu"], Right: ["Quick use item", "action"], Down: ["Drop weapon", "combat"],
     "1": ["Unarmed", "combat"], "2": ["Melee", "combat"], "3": ["Sidearm", "combat"], "4": ["Binoculars / flashlight / rod", "combat"],
     "5": ["Long gun", "combat"], "6": ["Other firearm / throwable", "combat"],
   },
@@ -243,13 +243,13 @@ S.car = {
   mouse: { lmb: ["Shoot / E held: greet / radio menu: on-off", "combat"], rmb: ["Aim / E held: taunt / radio menu: hold + wheel = tabs", "combat"], mmb: ["Look behind", "camera"], wheel: ["Vehicle weapon / radio: station", "combat"], move: ["Look around", "camera"] },
 };
 S.radio = {
-  name: "Radio menu", note: "In a car: Q opens it and it stays open while you drive (WASD still steer); Q again or getting out closes it. The mouse works it, without shooting or aiming.",
+  name: "Radio menu", note: "In a car: Q opens it and it stays open while you drive (WASD still steer); Q again or getting out closes it. On foot: hold Left. The mouse works it, without shooting or aiming.",
   keys: {
-    Q: ["Close the radio menu", "menu"],
+    Q: ["Close the radio menu", "menu"], R: ["View episodes (On Demand)", "menu"],
     W: ["Drive", "vehicle"], S: ["Brake / reverse", "vehicle"], A: ["Steer left", "vehicle"], D: ["Steer right", "vehicle"],
     Space: ["Handbrake", "vehicle"],
   },
-  mouse: { lmb: ["Radio on / off", "menu"], rmb: ["Hold + wheel: Vehicle / Radio / On Demand", "menu"], mmb: ["—", ""], wheel: ["Previous / next station", "menu"], move: ["Look around", "camera"] },
+  mouse: { lmb: ["Radio on / off", "menu"], rmb: ["Hold + wheel: Vehicle / Radio / On Demand", "menu"], mmb: ["—", ""], wheel: ["Previous / next station (episode list: up / down)", "menu"], move: ["Look around", "camera"] },
 };
 S.bicycle = {
   name: "Bicycle", note: "On top of the car layout.",

@@ -41,6 +41,8 @@ mod srclookup;
 mod worldmap;
 mod fishing;
 #[cfg_attr(test, allow(dead_code))]
+mod radiomenu;
+#[cfg_attr(test, allow(dead_code))]
 mod cable;
 mod menu_confirm;
 #[cfg(not(test))]
@@ -410,6 +412,8 @@ mod game {
         fishing_phase: crate::fishing::FishingPhase,
         fishing_fast: bool,
         wheel_queue: i32,
+        /// The radio menu's section was on last tick.
+        radio_was: bool,
         wheel_next: u64,
         last: BTreeMap<usize, f32>,
         state: &'static str,
@@ -1902,25 +1906,26 @@ mod game {
         }
         // Held keys' layers, looked up with the toggled ones in front (a layer's key can name
         // another layer, e.g. [radio] Mouse2 = layer:radio_tabs).
-        let mut held_layers: Vec<String> = Vec::new();
-        for &c in &held {
-            if phone_here && phone_mouse(c) {
-                continue;
-            }
-            if let Some(ts) = k.cfg.lookup(&chain, c) {
-                for t in ts {
-                    if let (What::Layer(n), false) = (&t.what, t.toggle) {
-                        if !layers.contains(n) && !held_layers.contains(n) {
-                            held_layers.push(n.clone());
-                        }
-                    }
-                }
-            }
-        }
-        for n in &held_layers {
-            chain = k.cfg.with_layer(chain, n);
-        }
+        let layer_keys: Vec<u16> = held.iter().copied().filter(|&c| !(phone_here && phone_mouse(c))).collect();
+        let (with_held, held_layers) = k.cfg.with_held_layers(chain, &layers, &layer_keys);
+        chain = with_held;
         layers.extend(held_layers);
+        // The radio menu's episode list has a section of its own (radiomenu.rs).
+        let radio = layers.iter().any(|n| n == "radio");
+        hooks::learn::set_tracking(hooks::learn::RADIO_READS, radio);
+        // Scroll notches still waiting when the menu closes were for the menu: they don't switch
+        // weapons after it.
+        if core::mem::replace(&mut k.radio_was, radio) && !radio {
+            held.retain(|&code| !matches!(code, config::WHEEL_UP | config::WHEEL_DOWN));
+            k.wheel_queue = 0;
+            k.wheel_until = [0; 2];
+            k.wheel_next = 0;
+        }
+        let episodes = radio && k.cfg.has_section("radio_episodes") && crate::radiomenu::episodes_open(hooks::learn::read_recently);
+        if episodes {
+            chain = k.cfg.with_layer(chain, "radio_episodes");
+            layers.push(String::from("radio_episodes"));
+        }
         runtime::set_layers(&layers);
         let frame = hooks::learn::next_frame();
         if k.learn_map_state != state {
@@ -3229,6 +3234,7 @@ mod game {
                 fishing_phase: Default::default(),
                 fishing_fast: false,
                 wheel_queue: 0,
+                radio_was: false,
                 wheel_next: 0,
                 last: BTreeMap::new(),
                 state: "",
