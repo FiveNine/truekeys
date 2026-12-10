@@ -415,6 +415,7 @@ pub mod learn {
     pub const CABLE_READS: u32 = 8;
     pub const RADIO_READS: u32 = 16;
     pub const POOL_READS: u32 = 32;
+    pub const PHONE_READS: u32 = 64;
 
     pub fn set_tracking(mask: u32, enabled: bool) {
         let current = READ_TRACKING.load(Ordering::Relaxed) & mask != 0;
@@ -440,7 +441,7 @@ pub mod learn {
     #[inline]
     pub fn read(state: usize, tracking: u32) {
         if let Some(id) = id_of(state) {
-            if tracking & LOG_READS != 0 || crate::fishing::watches_action(id) || crate::meter::watches_action(id) || crate::cable::watches_action(id) || crate::radiomenu::watches_action(id) || crate::pool::watches_action(id) {
+            if tracking & LOG_READS != 0 || crate::fishing::watches_action(id) || crate::meter::watches_action(id) || crate::cable::watches_action(id) || crate::radiomenu::watches_action(id) || crate::pool::watches_action(id) || crate::phone_call::watches_action(id) {
                 READ[id].store(frame(), Ordering::Relaxed);
             }
         }

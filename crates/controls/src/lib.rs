@@ -47,6 +47,7 @@ mod radiomenu;
 #[cfg_attr(test, allow(dead_code))]
 mod cable;
 mod menu_confirm;
+mod phone_call;
 #[cfg(not(test))]
 mod phone_hud;
 mod phone_navigation;
@@ -476,6 +477,12 @@ mod game {
         menu_on: bool,
         menu_dumps: u32,
         phone_on: bool,
+        /// The phone shows and no call is on: the mouse is the phone's.
+        phone_browsed: bool,
+        phone_call: crate::phone_call::PhoneCall,
+        phone_call_on: bool,
+        /// Mouse buttons (left, right) still down from browsing the phone.
+        phone_buttons: [bool; 2],
         phone_scan_at: u64,
         phone_click_down: bool,
         phone_accept_until: u64,
@@ -1800,7 +1807,7 @@ mod game {
             k.lr_queue -= k.lr_queue.signum();
         }
         let phone_sensitivity = k.cfg.mouse.phone_navigation_sensitivity;
-        let phone_was = k.phone_on;
+        let phone_was = k.phone_browsed;
         if phone_sensitivity == 0.0 || focus.is_none() || !own_pad || minigame {
             k.phone_on = false;
             k.phone_scan_at = 0;
@@ -1808,7 +1815,23 @@ mod game {
             k.phone_on = crate::phone_hud::visible(base);
             k.phone_scan_at = now + 50;
         }
-        let phone_here = k.phone_on;
+        // In a call the phone only shows: the mouse stays the camera's.
+        hooks::learn::set_tracking(hooks::learn::PHONE_READS, k.phone_on);
+        let call = k.phone_call.step(now, k.phone_on, hooks::learn::read_within);
+        if call != k.phone_call_on {
+            k.phone_call_on = call;
+            k.log.line(if call { "PHONE in a call: the mouse is the camera's" } else { "PHONE call over" });
+        }
+        let phone_here = k.phone_on && !call;
+        k.phone_browsed = phone_here;
+        // A click that started the call (or put the phone away) is no attack: its button counts
+        // again once let go.
+        for (down, code) in k.phone_buttons.iter_mut().zip([0x01, 0x02]) {
+            *down = held.contains(&code) && (phone_here || *down);
+            if *down && !phone_here {
+                held.retain(|&c| c != code);
+            }
+        }
         let shop_ready = focus.is_some() && state == "foot" && !minigame && !phone_here;
         let space_pressed = held.contains(&0x20) && !k.down.get(&0x20).copied().unwrap_or(false);
         let q_pressed = held.contains(&0x51) && !k.down.get(&0x51).copied().unwrap_or(false);
@@ -3361,6 +3384,10 @@ mod game {
                 menu_on: false,
                 menu_dumps: 0,
                 phone_on: false,
+                phone_browsed: false,
+                phone_call: Default::default(),
+                phone_call_on: false,
+                phone_buttons: [false; 2],
                 phone_scan_at: 0,
                 phone_click_down: false,
                 phone_accept_until: 0,
