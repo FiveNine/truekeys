@@ -41,6 +41,8 @@ mod srclookup;
 mod worldmap;
 mod fishing;
 #[cfg_attr(test, allow(dead_code))]
+mod pool;
+#[cfg_attr(test, allow(dead_code))]
 mod radiomenu;
 #[cfg_attr(test, allow(dead_code))]
 mod cable;
@@ -420,6 +422,14 @@ mod game {
         wheel_queue: i32,
         /// The radio menu's section was on last tick.
         radio_was: bool,
+        /// pool.rs: the cue ball is being placed; the shot's view; "adjust cue" in it and the mouse
+        /// as its stick; the last tick; since when the reads are watched.
+        pool_ball: bool,
+        pool_shot: bool,
+        pool_cue: bool,
+        pool_stick: crate::pool::Cue,
+        pool_ms: u64,
+        pool_watch_ms: u64,
         wheel_next: u64,
         last: BTreeMap<usize, f32>,
         state: &'static str,
@@ -539,6 +549,8 @@ mod game {
     static WHEEL: AtomicU64 = AtomicU64::new(0);
     /// How long the game's reads are kept before they tell whether the safe drill is on.
     const DRILL_WATCH_MS: u64 = 120;
+    /// The same for the pool table's modes (pool.rs).
+    const POOL_WATCH_MS: u64 = 120;
     const WM_SYSCOMMAND: u32 = 0x0112;
     const SC_KEYMENU: usize = 0xF100;
     /// The pressure key is an Alt key (the window procedure keeps Alt from opening the system menu).
@@ -1736,6 +1748,35 @@ mod game {
             k.log.line(if cable { "CABLE guided: the mouse sideways = LOOK_LR" } else { "CABLE no longer guided" });
         }
         let cable_dt = now.saturating_sub(core::mem::replace(&mut k.cable_ms, now));
+        // The pool table's modes (pool.rs), looked for while the game reads the cue's aim.
+        // SAFETY: as for play_state; reads only.
+        hooks::POOL_STATE.store(unsafe { hooks::action_state(base, crate::pool::AIM_LR) }.unwrap_or(0), Ordering::Relaxed);
+        let seen = hooks::POOL_FRAME.load(Ordering::Relaxed);
+        let pool_watch = seen != 0 && state == "foot" && hooks::learn::frame().wrapping_sub(seen) <= 20;
+        hooks::learn::set_tracking(hooks::learn::POOL_READS, pool_watch);
+        if !pool_watch {
+            k.pool_watch_ms = 0;
+        } else if k.pool_watch_ms == 0 {
+            k.pool_watch_ms = now;
+        }
+        let pool_told = pool_watch && now.saturating_sub(k.pool_watch_ms) >= POOL_WATCH_MS;
+        let pool_ball = pool_told && k.cfg.has_section("pool_ball") && crate::pool::placing(hooks::learn::read_within);
+        let pool_shot = pool_told && crate::pool::shot(hooks::learn::read_within);
+        let pool_cue = pool_told && crate::pool::adjusting(hooks::learn::read_within);
+        let pool_dt = now.saturating_sub(core::mem::replace(&mut k.pool_ms, now));
+        if pool_ball != k.pool_ball {
+            k.pool_ball = pool_ball;
+            k.log.line(if pool_ball { "POOL placing the cue ball: WASD move it ([pool_ball])" } else { "POOL no longer placing the cue ball" });
+        }
+        if pool_cue != k.pool_cue {
+            k.pool_cue = pool_cue;
+            k.pool_stick = Default::default();
+            k.log.line(if pool_cue { "POOL adjusting the cue: the mouse moves the point it hits ([pool_cue])" } else { "POOL no longer adjusting the cue" });
+        }
+        if pool_shot != k.pool_shot {
+            k.pool_shot = pool_shot;
+            k.log.line(if pool_shot { "POOL shot: the mouse doesn't turn the camera" } else { "POOL shot over: the mouse turns the camera" });
+        }
         // Menus (not the map): the pointer moves the focus (menu.rs). A left click only goes through
         // over something the pointer can focus (as the pointer last found it).
         let menu_here = k.menu_ok && k.cfg.mouse.menu_hover && state == "menu" && !on_map && focus.is_some();
@@ -1924,8 +1965,8 @@ mod game {
                 }
             }
         }
-        // The world map and the lockpick minigames have sections of their own, as layers.
-        for (on, n) in [(on_map, "map"), (minigame, "minigame")] {
+        // The world map, the lockpick minigames and the cue ball have sections of their own, as layers.
+        for (on, n) in [(on_map, "map"), (minigame, "minigame"), (pool_ball, "pool_ball"), (pool_cue, "pool_cue")] {
             if on && k.cfg.has_section(n) && !layers.iter().any(|l| l == n) {
                 layers.push(String::from(n));
             }
@@ -2354,6 +2395,20 @@ mod game {
             let v = k.cable_stick.step(dx, k.cfg.mouse.wheel_sensitivity, cable_dt);
             if let (Some(id), true) = (k.ids.look_lr, v != 0.0) {
                 *values.entry(id).or_insert(0.0) += v;
+            }
+            k.cam_pending = None;
+        } else if pool_shot && live && !wheel_now {
+            // The shot's view (pool.rs): the camera stays, A / D turn the cue. Adjusting the cue, the
+            // mouse moves the point it hits.
+            camera::NATIVE_ON.store(false, Ordering::Release);
+            let counts = camera::take();
+            if pool_cue {
+                let (x, y) = k.pool_stick.step(counts, k.cfg.mouse.wheel_sensitivity, pool_dt);
+                for (id, v) in [(crate::pool::CUE.0, x), (crate::pool::CUE.1, y)] {
+                    if v != 0.0 {
+                        *values.entry(id).or_insert(0.0) += v;
+                    }
+                }
             }
             k.cam_pending = None;
         } else if native && live && !wheel_now && !menu_blocks_look {
@@ -3264,6 +3319,12 @@ mod game {
                 fishing_fast: false,
                 wheel_queue: 0,
                 radio_was: false,
+                pool_ball: false,
+                pool_shot: false,
+                pool_cue: false,
+                pool_stick: Default::default(),
+                pool_ms: 0,
+                pool_watch_ms: 0,
                 wheel_next: 0,
                 last: BTreeMap::new(),
                 state: "",
@@ -3428,6 +3489,13 @@ mod game {
         pub fn layer_on(name: &str) -> bool {
             let h = name_hash(name);
             LAYERS.iter().any(|s| s.load(Ordering::Relaxed) == h)
+        }
+
+        /// Whether the game read the pool cue's aim within about two seconds. Its prompts are built
+        /// just before the shot's view is told (pool.rs), so this is the wider sign for them.
+        pub fn pool_near() -> bool {
+            let seen = crate::hooks::POOL_FRAME.load(Ordering::Relaxed);
+            seen != 0 && crate::hooks::learn::frame().wrapping_sub(seen) <= 120
         }
 
         /// Starts the controls once (from a game thread, after the game's start-up code ran).
