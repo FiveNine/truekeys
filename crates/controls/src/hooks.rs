@@ -837,9 +837,9 @@ pub fn install_auto_center(base: usize, size: usize) -> Result<usize, String> {
 }
 
 // --- Minigame detection -----------------------------------------------------------------
-// The lockpick minigames (slim jim, hotwire) read the LOCKPICK_* stick actions; any read of one
-// of them stamps the frame, so the step knows a minigame is open (mouse = virtual right stick).
-pub static MINIGAME_STATES: [AtomicUsize; 6] = [const { AtomicUsize::new(0) }; 6];
+// The lockpick minigames (slim jim, hotwire, snap gun) read the LOCKPICK_* / SNAPGUN_* stick
+// actions; any read of one of them stamps the frame, so the step knows a minigame is open (mouse = virtual right stick).
+pub static MINIGAME_STATES: [AtomicUsize; 8] = [const { AtomicUsize::new(0) }; 8];
 pub static MINIGAME_FRAME: AtomicU32 = AtomicU32::new(0);
 /// cable.rs: the state of the action it starts from, and the frame that was last read in.
 pub static CABLE_STATE: AtomicUsize = AtomicUsize::new(0);

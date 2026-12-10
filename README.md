@@ -159,8 +159,10 @@ these copies on Uninstall.
   opens and closes the vehicle / radio menu, which the mouse works. Motorbike and bicycle lean still
   use the pad's left stick (`Num8` / `Num5`): the game leans only from the stick, a known gap.
 - **Minigames:** while a lockpick minigame is open (slim jim, hotwire) the mouse is the right
-  stick and W A S D the left one; a `[minigame]` section goes in front for other keys. Guiding the
-  camera cable at the safe: W / S push and pull, the mouse sideways bends it (`wheel_sensitivity`).
+  stick and W A S D the left one; a `[minigame]` section goes in front for other keys. The snap gun
+  has one stick, on the mouse: move it to find the direction the lock wants, left click pulls the
+  trigger. Guiding the camera cable at the safe: W / S push and pull, the mouse sideways bends it
+  (`wheel_sensitivity`).
 - **Menus with the mouse:** the item under the mouse gets the focus, a click picks it (only over
   an item), and the wheel moves up and down. On the map, a click sets a waypoint, a drag moves the
   map, the middle button adds a marker and the side buttons switch tabs.

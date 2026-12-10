@@ -1722,13 +1722,14 @@ mod game {
             k.map_dragging = false;
         }
         k.map_open = on_map;
-        // Lockpick minigames (slim jim, hotwire): open while the game reads the LOCKPICK_* stick
+        // Lockpick minigames (slim jim, hotwire, snap gun): open while the game reads their stick
         // actions (hooks.rs minigame_seen). The mouse is then a stick of its own: moved by the
         // mouse, held where it is left, inside the stick's circle; it drives the right-stick
-        // actions (LOCKPICK_RIGHT_*, LOCKPICK_SINGLE_STICK_*) as their values, natively.
-        const MG: [&str; 6] = [
+        // actions (LOCKPICK_RIGHT_*, LOCKPICK_SINGLE_STICK_*) as their values, natively. The snap gun's
+        // one stick (SNAPGUN_*) is the mouse too: it wants a direction at full tilt, finer than WASD.
+        const MG: [&str; 8] = [
             "LOCKPICK_LEFT_LR", "LOCKPICK_LEFT_UD", "LOCKPICK_RIGHT_LR", "LOCKPICK_RIGHT_UD",
-            "LOCKPICK_SINGLE_STICK_LR", "LOCKPICK_SINGLE_STICK_UD",
+            "LOCKPICK_SINGLE_STICK_LR", "LOCKPICK_SINGLE_STICK_UD", "SNAPGUN_LR", "SNAPGUN_UD",
         ];
         let mg_ids: Vec<Option<usize>> = MG.iter().map(|n| k.action_id(n)).collect();
         for (slot, id) in hooks::MINIGAME_STATES.iter().zip(&mg_ids) {
@@ -2438,7 +2439,7 @@ mod game {
             }
             k.mg_ptr = (x, y);
             // Stick axes: right is +, down is + (as the mouse).
-            for (i, v) in [(2usize, x), (3, y), (4, x), (5, y)] {
+            for (i, v) in [(2usize, x), (3, y), (4, x), (5, y), (6, x), (7, y)] {
                 if let Some(id) = mg_ids[i] {
                     if v != 0.0 {
                         *values.entry(id).or_insert(0.0) += v;

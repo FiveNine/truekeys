@@ -53,6 +53,16 @@ const BUTTON_ICON_CALLS: [u32; 2] = [0x01B4_E61F, 0x01B4_E791];
 const GAUGE_ICON: u32 = 0x0572_7260;
 const GAUGE_ICON_CALL: u32 = 0x0572_7186;
 const GAUGE_ICON_JUMP: u32 = 0x0572_71AA;
+/// The icons of an action's buttons (0x1422D97D0: action id in ecx, list in rdx; returns how many).
+/// The lock tools' gauges only open when it finds exactly one for the trigger: an action on a key
+/// has none, so nothing was shown. The snap gun's two gauges (0x1422720E0), and its neighbour's
+/// one (0x1422721F0). Both use the first icon and the count, nothing else of the list.
+const ACTION_ICONS: u32 = 0x022D_97D0;
+const ACTION_ICONS_CALLS: [u32; 2] = [0x0227_2103, 0x0227_220E];
+/// Opens the snap gun's gauges (the trigger's action id in ecx; dl: the other gauge shows the right
+/// stick, the mouse in our library, instead of the left one).
+const SNAP_GUN_GAUGES: u32 = 0x0227_20E0;
+const SNAP_GUN_GAUGES_CALL: u32 = 0x036E_9084;
 
 /// Prompt tokens that aren't one action (input groups), with the library icon they get when the
 /// game finds none (tools/build_icon_library.py EXTRA):
@@ -323,6 +333,9 @@ pub unsafe fn install(base: usize) {
     let d = swap_slot(base, base + ICON_SOURCE as usize, icon_source as *const () as usize);
     let e = hook::redirect(base, HINT_PRE_UPDATE_CALL, HINT_PRE_UPDATE, hint_pre_update as *const () as usize);
     let f = BUTTON_ICON_CALLS.iter().all(|&at| hook::redirect(base, at, BUTTON_ICON, button_icon as *const () as usize));
+    let tools = ACTION_ICONS_CALLS.iter().all(|&at| hook::redirect(base, at, ACTION_ICONS, action_icons as *const () as usize));
+    let snap_gun = hook::redirect(base, SNAP_GUN_GAUGES_CALL, SNAP_GUN_GAUGES, snap_gun_gauges as *const () as usize);
+    log::line(format_args!("hooks: lock tool gauges {}, snap gun's mouse picture {}", ok(tools), ok(snap_gun)));
     let gauge = gauge_icon as *const core::ffi::c_void;
     let g = truekeys_host::hooks::redirect_with_tail_jumps(
         base,
@@ -755,6 +768,40 @@ unsafe fn gauge_key(base: usize, component: usize, slot: usize, icon: u32) -> Op
     shown
 }
 
+/// The icons of a lock tool's trigger: what the game finds, else the keycap of the key the player
+/// presses for it (the gauges stay closed without exactly one).
+unsafe extern "system" fn action_icons(action: u32, list: *mut u32) -> i32 {
+    let base = game_base();
+    let orig: unsafe extern "system" fn(u32, *mut u32) -> i32 = core::mem::transmute(base + ACTION_ICONS as usize);
+    let n = orig(action, list);
+    if n == 1 || list.is_null() {
+        return n;
+    }
+    let Some(name) = action_hash(action as usize).and_then(action_by_hash) else { return n };
+    let cap = {
+        let mut guard = STATE.lock();
+        let Some(st) = guard.as_mut() else { return n };
+        if st.url.is_none() {
+            return n;
+        }
+        refresh(st);
+        keycap_for(st, &name, &alloc::format!("INPUT_{name}"))
+    };
+    log_once(&alloc::format!("lock tool {name} {cap:?}"), format_args!("keycaps: lock tool gauge for {name}: the game found {n} icons -> {cap:?}"));
+    let Some(id) = cap else { return n };
+    list.write(id);
+    1
+}
+
+/// The snap gun's gauges, with the mouse's picture for the stick: the mouse moves it (the controls'
+/// lockpick minigames).
+unsafe extern "system" fn snap_gun_gauges(action: u32, right_stick: u8) {
+    let base = game_base();
+    let orig: unsafe extern "system" fn(u32, u8) = core::mem::transmute(base + SNAP_GUN_GAUGES as usize);
+    let ours = STATE.lock().as_ref().is_some_and(|st| st.url.is_some());
+    orig(action, if ours { 1 } else { right_stick });
+}
+
 /// Logs a line once per `key` (a handful of rare cases).
 fn log_once(key: &str, line: core::fmt::Arguments) {
     static SEEN: Lock<Vec<String>> = Lock::new(Vec::new());
@@ -955,6 +1002,26 @@ unsafe extern "system" fn hint_pre_update(w: usize, b: usize) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_snap_guns_actions_by_hash() {
+        // The names match the game's hashes (Jenkins one-at-a-time of the lower-case name).
+        let hash = |name: &str| {
+            let h = name.to_ascii_lowercase().bytes().fold(0u32, |h, c| {
+                let h = h.wrapping_add(u32::from(c));
+                let h = h.wrapping_add(h << 10);
+                h ^ (h >> 6)
+            });
+            let h = h.wrapping_add(h << 3);
+            let h = h ^ (h >> 11);
+            h.wrapping_add(h << 15)
+        };
+        for (id, name) in [(0x165, "SNAPGUN_LR"), (0x166, "SNAPGUN_UD"), (0x98, "CONTEXT_RT")] {
+            let h = action_hash(id).unwrap();
+            assert_eq!(h, hash(&alloc::format!("INPUT_{name}")));
+            assert_eq!(action_by_hash(h).as_deref(), Some(name));
+        }
+    }
 
     #[test]
     fn gauge_icons_for_the_drills_triggers() {
