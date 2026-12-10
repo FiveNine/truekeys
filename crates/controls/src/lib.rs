@@ -41,6 +41,8 @@ mod srclookup;
 mod worldmap;
 mod fishing;
 #[cfg_attr(test, allow(dead_code))]
+mod radiomenu;
+#[cfg_attr(test, allow(dead_code))]
 mod cable;
 mod menu_confirm;
 #[cfg(not(test))]
@@ -194,6 +196,12 @@ mod game {
         // SAFETY: the title is mapped and mappings() validates the current list.
         unsafe { mappings(base, id) }.into_iter().any(|mapping| crate::peek::r8(mapping + 0x41) == 1)
     }
+
+    const ATM_CONFIRM: (usize, u16, u16) = (0x1A9, 0x0D, 0x20); // GAME_MENU_ACCEPT, Enter -> Space
+    const ATM_AMOUNT: [(usize, u16, u16); 2] = [
+        (0x1C9, 0x25, 0x41), // GAME_MENU_DECREASE_AMOUNT, Left -> A
+        (0x1C8, 0x27, 0x44), // GAME_MENU_INCREASE_AMOUNT, Right -> D
+    ];
 
     fn picker_is_active(base: usize) -> bool {
         action_active(base, 0x1A9) && !action_active(base, 0x29E) && crate::menu::item_picker_open(base)
@@ -410,6 +418,8 @@ mod game {
         fishing_phase: crate::fishing::FishingPhase,
         fishing_fast: bool,
         wheel_queue: i32,
+        /// The radio menu's section was on last tick.
+        radio_was: bool,
         wheel_next: u64,
         last: BTreeMap<usize, f32>,
         state: &'static str,
@@ -1143,6 +1153,24 @@ mod game {
             // Not while the game has a full rebind pending (it would replace the mappings).
             // SAFETY: a flag byte in the mapped image.
             let rebind_pending = unsafe { ((base_now + MAPPER + 0x2788) as *const u8).read_volatile() } != 0;
+            // Only override the stock keys while the ATM has focus. A custom [native]
+            // binding stays in charge, and the same actions retain their keys elsewhere.
+            let atm_screen = (!rebind_pending
+                && action_active(base_now, ATM_CONFIRM.0)
+                && ATM_AMOUNT.iter().all(|&(id, _, _)| action_active(base_now, id)))
+                .then(|| crate::menu::atm_screen(base_now)).flatten();
+            let mut remap_atm = |(id, original, replacement)| {
+                if want.get(&id) != Some(&original) || want_combo.contains_key(&id) {
+                    return false;
+                }
+                want.insert(id, replacement);
+                true
+            };
+            let atm_confirm = atm_screen.is_some() && remap_atm(ATM_CONFIRM);
+            let mut atm_amount = [false; 2];
+            if atm_screen == Some(crate::menu::AtmScreen::Amount) {
+                atm_amount = ATM_AMOUNT.map(&mut remap_atm);
+            }
             let mut changed = false;
             let (mut fresh, mut again) = (0u32, 0u32);
             // SAFETY: game functions at their checked addresses, called with the game's own
@@ -1341,6 +1369,11 @@ mod game {
                     let l = alloc::format!("BINDDUMP {bound} of {} actions have bindings -> truekeys-bindings-dump.tsv ({})", hooks::ACTIONS, if ok { "written" } else { "FAILED" });
                     k.log.line(&l);
                 }
+                let is_bound = |(id, _, key)| k.keybound.get(&id).is_some_and(|(vk, lists)| *vk == key && !lists.is_empty());
+                runtime::set_atm_hints(
+                    atm_confirm && is_bound(ATM_CONFIRM),
+                    [0, 1].map(|i| atm_amount[i] && is_bound(ATM_AMOUNT[i])),
+                );
                 if changed {
                     let mark: unsafe extern "system" fn(usize) = core::mem::transmute(base_now + MARK_ROUTING_DIRTY);
                     mark(base_now + MAPPER);
@@ -1635,10 +1668,11 @@ mod game {
                     crate::worldmap::pan(dx, dy);
                 }
             }
-            for (code, notch) in [(config::WHEEL_UP, 1), (config::WHEEL_DOWN, -1)] {
-                if held.contains(&code) && !k.down.get(&code).copied().unwrap_or(false) {
-                    crate::worldmap::zoom(if k.cfg.map_wheel_invert { -notch } else { notch });
-                }
+            // The wheel's own scroll (120 a notch), not the queued notch keys: every notch counts
+            // at once, however fast the wheel turns, and the map update eases each in.
+            if wheel_delta != 0 && focus.is_some() {
+                let notches = wheel_delta as f32 / 120.0;
+                crate::worldmap::zoom(if k.cfg.map_wheel_invert { -notches } else { notches });
             }
             let button = held.contains(&0x01);
             if button && !k.map_button {
@@ -1901,25 +1935,26 @@ mod game {
         }
         // Held keys' layers, looked up with the toggled ones in front (a layer's key can name
         // another layer, e.g. [radio] Mouse2 = layer:radio_tabs).
-        let mut held_layers: Vec<String> = Vec::new();
-        for &c in &held {
-            if phone_here && phone_mouse(c) {
-                continue;
-            }
-            if let Some(ts) = k.cfg.lookup(&chain, c) {
-                for t in ts {
-                    if let (What::Layer(n), false) = (&t.what, t.toggle) {
-                        if !layers.contains(n) && !held_layers.contains(n) {
-                            held_layers.push(n.clone());
-                        }
-                    }
-                }
-            }
-        }
-        for n in &held_layers {
-            chain = k.cfg.with_layer(chain, n);
-        }
+        let layer_keys: Vec<u16> = held.iter().copied().filter(|&c| !(phone_here && phone_mouse(c))).collect();
+        let (with_held, held_layers) = k.cfg.with_held_layers(chain, &layers, &layer_keys);
+        chain = with_held;
         layers.extend(held_layers);
+        // The radio menu's episode list has a section of its own (radiomenu.rs).
+        let radio = layers.iter().any(|n| n == "radio");
+        hooks::learn::set_tracking(hooks::learn::RADIO_READS, radio);
+        // Scroll notches still waiting when the menu closes were for the menu: they don't switch
+        // weapons after it.
+        if core::mem::replace(&mut k.radio_was, radio) && !radio {
+            held.retain(|&code| !matches!(code, config::WHEEL_UP | config::WHEEL_DOWN));
+            k.wheel_queue = 0;
+            k.wheel_until = [0; 2];
+            k.wheel_next = 0;
+        }
+        let episodes = radio && k.cfg.has_section("radio_episodes") && crate::radiomenu::episodes_open(hooks::learn::read_recently);
+        if episodes {
+            chain = k.cfg.with_layer(chain, "radio_episodes");
+            layers.push(String::from("radio_episodes"));
+        }
         runtime::set_layers(&layers);
         let frame = hooks::learn::next_frame();
         if k.learn_map_state != state {
@@ -3228,6 +3263,7 @@ mod game {
                 fishing_phase: Default::default(),
                 fishing_fast: false,
                 wheel_queue: 0,
+                radio_was: false,
                 wheel_next: 0,
                 last: BTreeMap::new(),
                 state: "",
@@ -3353,6 +3389,17 @@ mod game {
         // Called from the hint resolver, which can run before the input mappings activate.
         pub fn file_hint_action(base: usize) -> Option<&'static str> {
             crate::menu::file_picker_screen(base).map(|screen| screen.file_hint_action())
+        }
+
+        static ATM_HINTS: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+        pub(crate) fn set_atm_hints(confirm: bool, amount: [bool; 2]) {
+            ATM_HINTS.store(u8::from(confirm) | (u8::from(amount[0]) << 1) | (u8::from(amount[1]) << 2), Ordering::Relaxed);
+        }
+
+        pub fn atm_hints() -> (bool, [bool; 2]) {
+            let hints = ATM_HINTS.load(Ordering::Relaxed);
+            (hints & 1 != 0, [hints & 2 != 0, hints & 4 != 0])
         }
 
         static PICKER_SPACE_HINT: AtomicBool = AtomicBool::new(false);

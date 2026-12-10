@@ -30,7 +30,7 @@
 // Test builds leave the hook out (no game); its pieces are only used there.
 #![cfg_attr(test, allow(dead_code))]
 
-use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 #[cfg(not(test))]
 use host::hooks::CallSite;
@@ -75,8 +75,13 @@ static PAN_X: AtomicU32 = AtomicU32::new(0);
 static PAN_Y: AtomicU32 = AtomicU32::new(0);
 /// World units per screen pixel at zoom 1.
 const SCALE: f32 = 2.5;
-/// Queued wheel notches (+ in, - out).
-static ZOOM_NOTCHES: AtomicI32 = AtomicI32::new(0);
+/// Wheel notches still to zoom (+ in, - out; f32 bits): the map update eases them in over a few
+/// frames ([`zoom_step`]) rather than one jump per notch.
+static ZOOM_PENDING: AtomicU32 = AtomicU32::new(0);
+/// A wheel notch out came since the last map update (in an interior's view it backs out).
+static ZOOM_OUT: AtomicU32 = AtomicU32::new(0);
+/// When the map update last eased the zoom (ms; 0: not yet).
+static ZOOM_AT: AtomicU64 = AtomicU64::new(0);
 /// The mouse's point on the map (0..1 each way), f32 bits; and whether the mouse moved since the
 /// map opened (until then the map keeps its own centred cursor).
 static CURSOR_X: AtomicU32 = AtomicU32::new(0x3F00_0000); // 0.5
@@ -94,8 +99,10 @@ pub static DRAG_INVERT: core::sync::atomic::AtomicBool = core::sync::atomic::Ato
 /// Pans / zooms applied (for the log).
 pub static APPLIED: AtomicU32 = AtomicU32::new(0);
 
-/// Each wheel notch zooms by this much.
-const NOTCH_FACTOR: f32 = 1.25;
+/// Each wheel notch zooms by 1.25: its natural log (the factor of a part of a notch is e^(part * it)).
+const NOTCH_LN: f32 = 0.223_143_55;
+/// The zoom still to come eases in with this time constant (ms): about 95% of a notch within 3x.
+const ZOOM_EASE_MS: f32 = 60.0;
 
 pub fn set_base(base: usize) {
     BASE.store(base, Ordering::Release);
@@ -136,9 +143,48 @@ pub fn pan(x: f32, y: f32) {
     }
 }
 
-/// Zooms by `notches` wheel notches (+ in) at the next map update.
-pub fn zoom(notches: i32) {
-    ZOOM_NOTCHES.fetch_add(notches, Ordering::AcqRel);
+/// Zooms by `notches` wheel notches (+ in; a fraction for a high-resolution wheel), eased in by the
+/// next map updates.
+pub fn zoom(notches: f32) {
+    if !notches.is_finite() || notches == 0.0 {
+        return;
+    }
+    if notches < 0.0 {
+        ZOOM_OUT.store(1, Ordering::Release);
+    }
+    let _ = ZOOM_PENDING.fetch_update(Ordering::AcqRel, Ordering::Acquire, |bits| {
+        Some((f32::from_bits(bits) + notches).clamp(-12.0, 12.0).to_bits())
+    });
+}
+
+/// The part of `pending` notches to zoom now, `dt_ms` after the last step: an ease-out with
+/// [`ZOOM_EASE_MS`]; a remainder under a hundredth of a notch goes at once.
+pub fn zoom_step(pending: f32, dt_ms: u64) -> f32 {
+    if !pending.is_finite() {
+        return 0.0;
+    }
+    if pending.abs() < 0.01 {
+        return pending;
+    }
+    pending * (dt_ms as f32 / ZOOM_EASE_MS).clamp(0.0, 1.0)
+}
+
+/// e^x without libm for the zoom factor (|x| up to a few): halved until small, a short series,
+/// then squared back.
+pub fn exp(x: f32) -> f32 {
+    if !x.is_finite() {
+        return 1.0;
+    }
+    let (mut y, mut halvings) = (x, 0);
+    while y.abs() > 0.125 && halvings < 16 {
+        y *= 0.5;
+        halvings += 1;
+    }
+    let mut e = 1.0 + y * (1.0 + y / 2.0 * (1.0 + y / 3.0 * (1.0 + y / 4.0 * (1.0 + y / 5.0))));
+    for _ in 0..halvings {
+        e *= e;
+    }
+    e
 }
 
 /// Moves the mouse's cursor on the map by a share of the screen (+x right, +y down).
@@ -193,7 +239,9 @@ pub fn clear() {
     DRAG_ON.store(0, Ordering::Release);
     PAN_X.store(0, Ordering::Relaxed);
     PAN_Y.store(0, Ordering::Relaxed);
-    ZOOM_NOTCHES.store(0, Ordering::Relaxed);
+    ZOOM_PENDING.store(0, Ordering::Relaxed);
+    ZOOM_OUT.store(0, Ordering::Relaxed);
+    ZOOM_AT.store(0, Ordering::Relaxed);
 }
 
 /// A view move of (`right`, `down`) screen pixels as a change of the camera's target: screen right
@@ -265,7 +313,16 @@ unsafe extern "system" fn camera_fetched(holder: usize) -> usize {
     }
     let x = f32::from_bits(PAN_X.swap(0, Ordering::AcqRel));
     let y = f32::from_bits(PAN_Y.swap(0, Ordering::AcqRel));
-    let notches = ZOOM_NOTCHES.swap(0, Ordering::AcqRel).clamp(-12, 12);
+    let now = host::sys::now_ms();
+    let last = ZOOM_AT.swap(now, Ordering::AcqRel);
+    let dt = if last == 0 { 16 } else { now.saturating_sub(last).min(100) };
+    let mut step = 0.0f32;
+    let _ = ZOOM_PENDING.fetch_update(Ordering::AcqRel, Ordering::Acquire, |bits| {
+        let pending = f32::from_bits(bits);
+        step = zoom_step(pending, dt);
+        Some((pending - step).to_bits())
+    });
+    let backing_out = ZOOM_OUT.swap(0, Ordering::AcqRel) != 0;
     let mut moved = false;
     if DRAG_ON.swap(0, Ordering::AcqRel) != 0 {
         let at = |x: &AtomicU32, y: &AtomicU32| Vec4([f32::from_bits(x.load(Ordering::Relaxed)), f32::from_bits(y.load(Ordering::Relaxed)), 0.0, 0.0]);
@@ -306,7 +363,7 @@ unsafe extern "system" fn camera_fetched(holder: usize) -> usize {
         set(handler, &at);
     }
     let interior = ((camera + 0x3CC) as *const u8).read() != 0;
-    if notches < 0 && interior {
+    if backing_out && interior {
         // Wheel down in an interior's view: back out to the world map, as the pad does.
         let manager = ((base + MANAGER) as *const usize).read_unaligned();
         let held = manager > 0x10000 && manager & 7 == 0 && ((manager + 0x486) as *const u8).read() != 0;
@@ -320,12 +377,12 @@ unsafe extern "system" fn camera_fetched(holder: usize) -> usize {
             moved = true;
         }
     }
-    if notches != 0 && !interior {
+    if interior {
+        // The interior's view has its own zoom: nothing queued carries over.
+        ZOOM_PENDING.store(0, Ordering::Relaxed);
+    } else if step != 0.0 {
         stop_easing(camera);
-        let mut factor = 1.0f32;
-        for _ in 0..notches.unsigned_abs() {
-            factor *= if notches > 0 { NOTCH_FACTOR } else { 1.0 / NOTCH_FACTOR };
-        }
+        let factor = exp(step * NOTCH_LN);
         let about = cursor().unwrap_or(Vec4([0.5, 0.5, 0.0, 0.0]));
         let zoom_about: unsafe extern "system" fn(usize, f32, *const Vec4) -> u8 = core::mem::transmute(base + ZOOM_ABOUT);
         zoom_about(camera, factor, &about);
@@ -398,6 +455,36 @@ pub fn keyboard_pan_step(x: i32, y: i32, elapsed_ms: u64, dt_ms: u64, speed: f32
 #[cfg(test)]
 mod tests {
     use super::world_delta;
+
+    #[test]
+    fn map_zoom_eases_a_notch_in_over_a_few_frames() {
+        let mut pending = 1.0f32;
+        let mut done = 0.0f32;
+        for _ in 0..3 {
+            let step = super::zoom_step(pending, 16);
+            assert!(step > 0.0 && step < pending, "a frame zooms part of the notch: {step}");
+            pending -= step;
+            done += step;
+        }
+        for _ in 0..30 {
+            let step = super::zoom_step(pending, 16);
+            pending -= step;
+            done += step;
+        }
+        assert!((done - 1.0).abs() < 1e-3 && pending.abs() < 1e-3, "the whole notch zooms: {done}");
+        assert_eq!(super::zoom_step(-0.005, 16), -0.005, "a crumb goes at once");
+        assert_eq!(super::zoom_step(2.0, 500), 2.0, "after a long gap all of it goes");
+        assert_eq!(super::zoom_step(f32::NAN, 16), 0.0);
+    }
+
+    #[test]
+    fn exp_matches_std_for_zoom_factors() {
+        for i in -60..=60 {
+            let x = i as f32 * 0.05;
+            assert!((super::exp(x) - x.exp()).abs() / x.exp() < 1e-5, "{x}");
+        }
+        assert!((super::exp(super::NOTCH_LN) - 1.25).abs() < 1e-5, "a notch still zooms by 1.25");
+    }
 
     #[test]
     fn map_pan_ramps_without_a_diagonal_speed_bonus() {
