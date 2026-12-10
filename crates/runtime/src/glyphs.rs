@@ -457,6 +457,16 @@ fn key_now(st: &State, action: &str) -> Option<u16> {
     icons::key_for_action(&st.cfg, st.state, action).or_else(|| icons::key_for_action_anywhere(&st.cfg, action))
 }
 
+/// The stash's horizontal axis presents the actual left/right keys side by side.
+fn stash_axis_icons(st: &State, action: &str) -> Option<[u32; 2]> {
+    if action != "GAME_MENU_LEFT_AXIS_X" {
+        return None;
+    }
+    let [left, right] = icons::axis_keys(&st.cfg, st.state, action)?;
+    let icon = |key| st.keycaps.iter().position(|&code| code == key).map(|i| icons::KEYCAP_BASE + i as u32);
+    Some([icon(left)?, icon(right)?])
+}
+
 /// A picture for a token naming several actions (`INPUTHC_0x..,INPUTHC_0x..`) pressed together,
 /// when their keys have one: the left + right mouse buttons -> both buttons lit.
 fn combined_icon(st: &mut State, token: &str) -> Option<u32> {
@@ -575,6 +585,13 @@ unsafe extern "system" fn icon_resolve(this: usize, token: *const u8, list: *mut
             return r;
         }
         refresh(st);
+        if let Some([left, right]) = stash_axis_icons(st, &action) {
+            list.write(left);
+            list.add(1).write(right);
+            count_at.write(2);
+            kind_at.write(5);
+            return 1;
+        }
         keycap_for(st, &action, &text)
     };
     match cap {
@@ -772,6 +789,13 @@ unsafe extern "system" fn icon_source(this: usize, name: *const u8, len: usize, 
             return n;
         }
         refresh(st);
+        if let Some([left, right]) = stash_axis_icons(st, &action) {
+            list.write(left);
+            list.add(1).write(right);
+            list.cast::<u8>().add(0x18).cast::<u32>().write(2);
+            list.cast::<u8>().add(0x1C).cast::<u32>().write(5);
+            return 2;
+        }
         keycap_for(st, &action, &text)
     };
     let Some(id) = cap else { return n };
