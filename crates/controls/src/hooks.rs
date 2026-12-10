@@ -414,6 +414,7 @@ pub mod learn {
     pub const PRESSURE_READS: u32 = 4;
     pub const CABLE_READS: u32 = 8;
     pub const RADIO_READS: u32 = 16;
+    pub const POOL_READS: u32 = 32;
 
     pub fn set_tracking(mask: u32, enabled: bool) {
         let current = READ_TRACKING.load(Ordering::Relaxed) & mask != 0;
@@ -427,14 +428,19 @@ pub mod learn {
     }
 
     pub fn read_recently(id: usize) -> bool {
+        read_within(id, 20)
+    }
+
+    /// Whether the game read the action in the last `frames` frames.
+    pub fn read_within(id: usize, frames: u32) -> bool {
         let at = READ[id].load(Ordering::Relaxed);
-        at != 0 && frame().wrapping_sub(at) <= 20
+        at != 0 && frame().wrapping_sub(at) <= frames
     }
 
     #[inline]
     pub fn read(state: usize, tracking: u32) {
         if let Some(id) = id_of(state) {
-            if tracking & LOG_READS != 0 || crate::fishing::watches_action(id) || crate::meter::watches_action(id) || crate::cable::watches_action(id) || crate::radiomenu::watches_action(id) {
+            if tracking & LOG_READS != 0 || crate::fishing::watches_action(id) || crate::meter::watches_action(id) || crate::cable::watches_action(id) || crate::radiomenu::watches_action(id) || crate::pool::watches_action(id) {
                 READ[id].store(frame(), Ordering::Relaxed);
             }
         }
@@ -837,11 +843,17 @@ pub static MINIGAME_FRAME: AtomicU32 = AtomicU32::new(0);
 /// cable.rs: the state of the action it starts from, and the frame that was last read in.
 pub static CABLE_STATE: AtomicUsize = AtomicUsize::new(0);
 pub static CABLE_FRAME: AtomicU32 = AtomicU32::new(0);
+/// pool.rs: the same for the pool table's modes.
+pub static POOL_STATE: AtomicUsize = AtomicUsize::new(0);
+pub static POOL_FRAME: AtomicU32 = AtomicU32::new(0);
 
 #[inline(always)]
 fn minigame_seen(state: usize) {
     if CABLE_STATE.load(Ordering::Relaxed) == state {
         CABLE_FRAME.store(learn::frame(), Ordering::Relaxed);
+    }
+    if POOL_STATE.load(Ordering::Relaxed) == state {
+        POOL_FRAME.store(learn::frame(), Ordering::Relaxed);
     }
     for s in &MINIGAME_STATES {
         if s.load(Ordering::Relaxed) == state {

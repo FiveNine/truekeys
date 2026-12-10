@@ -322,6 +322,19 @@ pub fn is_script_trigger(action: &str) -> bool {
     matches!(action, "SCRIPT_LT" | "SCRIPT_RT")
 }
 
+/// The action whose key a pool prompt shows instead of `action`'s. The cue is pulled back with a
+/// button (MINIGAME_POOL_SET_POWER) or, on a pad, the left stick down too: ID_300 in the ring,
+/// MOVE_DOWN_ONLY in the help line. No key sends that one, so both show the button's key.
+pub fn pool_pull_action(action: &str, near_table: bool) -> Option<&'static str> {
+    (action == "ID_300" || (near_table && action == "MOVE_DOWN_ONLY")).then_some("MINIGAME_POOL_SET_POWER")
+}
+
+/// The two axes of the pool table's "adjust cue" (the mouse: pool.rs in the controls). Placing the
+/// ball is the same two, but its prompt asks for INPUTGROUP_MOVE.
+pub fn is_pool_cue_axis(action: &str) -> bool {
+    matches!(action, "ID_2FE" | "ID_2FF")
+}
+
 /// The fishing reel prompt names one or both of its right-stick axes.
 pub fn fishing_reel_hint(token: &str) -> bool {
     let is_axis = |name: &str| {
@@ -361,6 +374,20 @@ mod tests {
         );
         assert_eq!(axis_keys(&custom, "foot", AXIS), Some([0x4A, 0x4C]));
         assert_eq!(axis_keys(&custom, "menu", AXIS), None);
+    }
+
+    #[test]
+    fn pulling_the_cue_back_shows_the_button() {
+        let (c, _) = Config::parse(include_str!("../../../config/truekeys.ini"));
+        for (asked, near) in [("ID_300", false), ("ID_300", true), ("MOVE_DOWN_ONLY", true)] {
+            let action = pool_pull_action(asked, near).expect("a pool prompt");
+            assert_eq!(key_for_action(&c, "foot", action), key_code("Mouse1"), "{asked}");
+        }
+        assert_eq!(pool_pull_action("MOVE_DOWN_ONLY", false), None);
+        assert_eq!(pool_pull_action("MOVE_UP_ONLY", true), None);
+        // Nothing sends ID_300: if a key ever does, its prompts should show that key.
+        assert_eq!(key_for_action_anywhere(&c, "ID_300"), None);
+        assert!(is_pool_cue_axis("ID_2FE") && is_pool_cue_axis("ID_2FF") && !is_pool_cue_axis("ID_300"));
     }
 
     #[test]

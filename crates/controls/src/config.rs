@@ -1170,6 +1170,36 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
     }
 
     #[test]
+    fn adjusting_the_cue_does_not_turn_the_shot() {
+        // [pool_cue] in front: WASD are named there with nothing to send, aiming (A / D) or not.
+        let (c, notes) = Config::parse(include_str!("../../../config/truekeys.ini"));
+        assert!(notes.is_empty(), "{notes:?}");
+        for aiming in [false, true] {
+            let chain = c.with_layer(c.chain("foot", aiming), "pool_cue");
+            for key in ["W", "A", "S", "D"] {
+                assert!(c.lookup(&chain, key_code(key).unwrap()).is_some_and(|t| t.is_empty()), "{key}");
+            }
+        }
+    }
+
+    #[test]
+    fn placing_the_cue_ball_does_not_walk() {
+        // [pool_ball] in front, aiming or not: WASD send the ball's two axes and nothing else, both
+        // of them never 0 (the game moves the ball only then).
+        let (c, _) = Config::parse(include_str!("../../../config/truekeys.ini"));
+        for aiming in [false, true] {
+            let chain = c.with_layer(c.chain("foot", aiming), "pool_ball");
+            for key in ["W", "A", "S", "D"] {
+                let t = c.lookup(&chain, key_code(key).unwrap()).expect("bound");
+                assert_eq!(t.len(), 2, "{key}");
+                for ball in ["ID_2FE", "ID_2FF"] {
+                    assert!(t.iter().any(|t| matches!(&t.what, What::Action(n, _, v) if n == ball && *v != 0.0)), "{key}: {ball}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn mouse_settings_parse() {
         let text = "# top\n[mouse]\n# how fast\nsensitivity = 1.0\ncamera = look\n\n[foot]\nW = JUMP\n";
         let (c, notes) = Config::parse(text);

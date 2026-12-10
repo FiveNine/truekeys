@@ -63,6 +63,8 @@ const GAUGE_ICON_JUMP: u32 = 0x0572_71AA;
 const GROUP_ICONS: &[(&str, u32)] = &[("INPUTHC_0x11e33690", SCROLL_ICON), (LEFT_RIGHT_GROUP, ARROWS_LR_ICON)];
 /// The scroll wheel picture (tools/build_icon_library.py EXTRA 2000).
 const SCROLL_ICON: u32 = 2000;
+/// The mouse moving any way (the library's picture for the right stick, sticks/26.png).
+const MOUSE_ICON: u32 = 26;
 /// The right button held + the wheel (EXTRA 2001).
 const RIGHT_SCROLL_ICON: u32 = 2001;
 /// W held + the wheel (EXTRA 2002): the throttle level's key.
@@ -492,6 +494,15 @@ fn keycap_for(st: &mut State, action: &str, token: &str) -> Option<u32> {
     if icons::fishing_reel_hint(token) {
         log_once("fishing reel hint", format_args!("keycaps: fishing reel {token} -> scroll icon {SCROLL_ICON}"));
         return Some(SCROLL_ICON);
+    }
+    if icons::is_pool_cue_axis(action) {
+        return Some(MOUSE_ICON);
+    }
+    let near_table = st.state == "foot" && truekeys_controls::runtime::pool_near();
+    if let Some(shown) = icons::pool_pull_action(action, near_table) {
+        let key = key_now(st, shown)?;
+        log_once(&alloc::format!("pool {action}"), format_args!("keycaps: pool prompt {token} ({action}) -> {}", crate::config::key_name(key)));
+        return st.keycaps.iter().position(|&c| c == key).map(|i| icons::KEYCAP_BASE + i as u32);
     }
 
     if (action == "GAME_MENU_ACCEPT" && truekeys_controls::runtime::picker_space_hint())
