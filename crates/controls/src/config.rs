@@ -1068,7 +1068,12 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
         assert_eq!(what(&chain, "X"), [What::Key(key("F16"))]);
         let shoulder: Vec<u16> = c.keybind.iter().filter(|(a, _)| a == "SWITCH_SHOULDER").map(|&(_, k)| k).collect();
         assert_eq!(shoulder, [key("F16")]);
-        assert!(matches!(&what(&chain, "WheelUp")[0], What::Action(n, ..) if n == "SNIPER_ZOOM_IN_SECONDARY"));
+        // The zoom only takes a native key: the wheel presses it, and no other key has it (#22).
+        for (wheel, spare, action) in [("WheelUp", "F17", "SNIPER_ZOOM_IN_SECONDARY"), ("WheelDown", "F18", "SNIPER_ZOOM_OUT_SECONDARY")] {
+            assert_eq!(what(&chain, wheel), [What::Key(key(spare))]);
+            let on: Vec<u16> = c.keybind.iter().filter(|(a, _)| a == action).map(|&(_, k)| k).collect();
+            assert_eq!(on, [key(spare)]);
+        }
     }
 
     #[test]

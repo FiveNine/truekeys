@@ -43,6 +43,8 @@ mod fishing;
 #[cfg_attr(test, allow(dead_code))]
 mod pool;
 #[cfg_attr(test, allow(dead_code))]
+mod scope;
+#[cfg_attr(test, allow(dead_code))]
 mod radiomenu;
 #[cfg_attr(test, allow(dead_code))]
 mod cable;
@@ -421,6 +423,9 @@ mod game {
         fishing_phase: crate::fishing::FishingPhase,
         fishing_fast: bool,
         wheel_queue: i32,
+        /// The wheel zooming a scope (scope.rs), and whether it was last tick.
+        scope_zoom: crate::scope::Zoom,
+        scope_zooming: bool,
         /// The radio menu's section was on last tick.
         radio_was: bool,
         /// pool.rs: the cue ball is being placed; the shot's view; "adjust cue" in it and the mouse
@@ -886,12 +891,15 @@ mod game {
     /// * 0x20234, 0x2013A, 0x200A1: the radar's (the D-pad down) SELECT_RADAR_MODE (timed: held
     ///   shows nearby locations), MAINTAIN_RADAR_MODE and REVEAL_HUD (a tap shows the minimap) in
     ///   other input contexts.
-    const HIDDEN_BY_BINDING: [(u32, &str); 5] = [
+    /// * 0x2001D, 0x2005A: the scopes' zoom (the D-pad up / down): the wheel's, not the arrows'.
+    const HIDDEN_BY_BINDING: [(u32, &str); 7] = [
         (0x20103, "PHONE"),
         (0x2021E, "PHONE"),
         (0x20234, "SELECT_RADAR_MODE"),
         (0x2013A, "MAINTAIN_RADAR_MODE"),
         (0x200A1, "REVEAL_HUD"),
+        (0x2001D, "SNIPER_ZOOM_IN_SECONDARY"),
+        (0x2005A, "SNIPER_ZOOM_OUT_SECONDARY"),
     ];
 
     /// The door / safe keypad's buttons: hidden mappings on one D-pad direction each, made when a
@@ -2084,6 +2092,32 @@ mod game {
                 }
             }
         }
+        // The wheel on a scope's zoom keys: one press for as long as it turns (scope.rs), not the
+        // queued notches; none of those are left to switch weapons when the aim ends.
+        let zoom_keys = [config::WHEEL_UP, config::WHEEL_DOWN].map(|code| {
+            k.cfg.lookup(&chain, code)?.iter().find_map(|t| match t.what {
+                What::Key(c) if k.cfg.keybind.iter().any(|(a, kc)| *kc == c && crate::scope::is_zoom(a)) => Some(c),
+                _ => None,
+            })
+        });
+        let mut zooming = false;
+        if let ([Some(zoom_in), Some(zoom_out)], false) = (zoom_keys, phone_here) {
+            held.retain(|&code| !matches!(code, config::WHEEL_UP | config::WHEEL_DOWN));
+            k.wheel_queue = 0;
+            k.wheel_until = [0; 2];
+            k.wheel_next = 0;
+            let delta = if focus.is_some() { wheel_delta } else { 0 };
+            if let Some(inward) = k.scope_zoom.step(now, delta, k.cfg.wheel_ms) {
+                zooming = true;
+                virt.push(if inward { zoom_in } else { zoom_out });
+                if !k.scope_zooming {
+                    k.log.line(if inward { "ZOOM in (wheel)" } else { "ZOOM out (wheel)" });
+                }
+            }
+        } else {
+            k.scope_zoom = Default::default();
+        }
+        k.scope_zooming = zooming;
         for &code in &held {
             if phone_here && phone_mouse(code) {
                 continue;
@@ -3341,6 +3375,8 @@ mod game {
                 fishing_phase: Default::default(),
                 fishing_fast: false,
                 wheel_queue: 0,
+                scope_zoom: Default::default(),
+                scope_zooming: false,
                 radio_was: false,
                 pool_ball: false,
                 pool_shot: false,

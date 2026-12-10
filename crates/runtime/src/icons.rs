@@ -205,12 +205,12 @@ pub fn key_for_action(cfg: &Config, state: &str, action: &str) -> Option<u16> {
         }
         best.map(|b| b.3)
     };
-    for chain in [plain.clone(), cfg.chain(state, true), cfg.with_wheel(plain.clone())] {
-        let keys = deciding(cfg, &chain);
-        if hit(&keys, &|w| matches!(w, What::Action(n, _, v) if n == action && *v < 0.0)).is_some() {
+    let chains = [plain.clone(), cfg.chain(state, true), cfg.with_wheel(plain)].map(|chain| deciding(cfg, &chain));
+    for keys in &chains {
+        if hit(keys, &|w| matches!(w, What::Action(n, _, v) if n == action && *v < 0.0)).is_some() {
             return None;
         }
-        if let Some(k) = hit(&keys, &|w| matches!(w, What::Action(n, _, v) if n == action && *v > 0.0)) {
+        if let Some(k) = hit(keys, &|w| matches!(w, What::Action(n, _, v) if n == action && *v > 0.0)) {
             return Some(k);
         }
     }
@@ -221,7 +221,7 @@ pub fn key_for_action(cfg: &Config, state: &str, action: &str) -> Option<u16> {
     if !spare(native) {
         return Some(native);
     }
-    hit(&deciding(cfg, &plain), &|w| matches!(w, What::Key(k) if *k == native))
+    chains.iter().find_map(|keys| hit(keys, &|w| matches!(w, What::Key(k) if *k == native)))
 }
 
 /// The two keys that move a signed axis in the active state, in negative/positive order.
@@ -438,6 +438,10 @@ mod tests {
         assert_eq!(a("foot", "HUD_QUICK_SELECT_NEXT_WHEEL"), key_code("Mouse2"));
         assert_eq!(a("foot", "HUD_QUICK_SELECT_QUICK_USE_SECONDARY"), key_code("F"));
         assert_eq!(a("foot", "PHONE"), key_code("N"));
+        // Through a spare key, pressed while aiming: the wheel zooms a scope, X switches shoulder.
+        assert_eq!(a("foot", "SNIPER_ZOOM_IN_SECONDARY"), key_code("WheelUp"));
+        assert_eq!(a("foot", "SNIPER_ZOOM_OUT_SECONDARY"), key_code("WheelDown"));
+        assert_eq!(a("foot", "SWITCH_SHOULDER"), key_code("X"));
         assert_eq!(a("foot", "MOVE_UD"), None);
         assert_eq!(a("foot", "NOT_AN_ACTION"), None);
         let caps = [key_code("Space").unwrap(), key_code("W").unwrap()];
