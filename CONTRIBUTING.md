@@ -72,6 +72,7 @@ These rules cover the defaults and the code. Players can bind anything they like
   `installer/`, `tools/`, `config/`. Don't move the project into a subfolder or add a parallel copy of
   a crate.
 - Keep one change per PR.
+- What you send in is licensed under the project's license, the [GNU GPL v3.0](LICENSE).
 
 ## Finding the right action
 

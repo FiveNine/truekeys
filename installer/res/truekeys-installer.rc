@@ -26,7 +26,7 @@ BEGIN
             VALUE "FileDescription",  "truekeys installer (keyboard and mouse controls plug-in)"
             VALUE "FileVersion",      "@VER@"
             VALUE "InternalName",     "truekeys-installer"
-            VALUE "LegalCopyright",   "MIT License. Source: https://github.com/FiveNine/truekeys"
+            VALUE "LegalCopyright",   "GNU GPL v3.0. Source: https://github.com/FiveNine/truekeys"
             VALUE "OriginalFilename", "truekeys-installer.exe"
             VALUE "ProductName",      "truekeys"
             VALUE "ProductVersion",   "@VER@"

@@ -22,5 +22,5 @@ copyright (c) 2003 Bitstream, Inc.; DejaVu changes are in the public domain.
 
 The numpad keycaps (`Num0`–`Num9`, `NumAdd`, `NumSub`, `NumMul`, `NumDiv`, `NumDecimal`) and the
 stick pictures in `assets/keycaps/sticks/` (built from the keycaps above) are part of this
-project (MIT). The numpad labels are set in Noto Sans (SIL Open Font License 1.1); the font itself
+project (GPL v3.0). The numpad labels are set in Noto Sans (SIL Open Font License 1.1); the font itself
 is not included.

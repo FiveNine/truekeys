@@ -3,7 +3,7 @@ name = "truekeys-installer"
 description = "Installs truekeys into a game folder: a small window, one button."
 version = "0.3.1"
 edition = "2021"
-license = "MIT"
+license = "GPL-3.0-only"
 publish = false
 
 # Its own workspace: the runtime's workspace builds a freestanding DLL, this is a normal program

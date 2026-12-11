@@ -2,8 +2,9 @@
 """Puts a release together in out/release/ from what README.md's Build section made:
 
 - truekeys-<version>-windows.zip: truekeys-installer.exe and truekeys.dll (the stand-in DLL, which
-  the Windows installer reads from beside itself) and LICENSE;
+  the Windows installer reads from beside itself), LICENSE and THIRD-PARTY;
 - truekeys-installer: the Linux installer (one file: it carries the DLL);
+- LICENSE.txt and THIRD-PARTY.txt, to publish beside the Linux installer;
 
 and prints every file's SHA-256 for the release notes (the zip's contents too, so people can check
 the files they extracted).
@@ -44,7 +45,10 @@ def main() -> int:
         z.write(WIN_EXE, f"{folder}/truekeys-installer.exe")
         z.write(DLL, f"{folder}/truekeys.dll")
         z.write(ROOT / "LICENSE", f"{folder}/LICENSE.txt")
+        z.write(ROOT / "THIRD-PARTY.md", f"{folder}/THIRD-PARTY.txt")
     shutil.copy2(LINUX_EXE, out / "truekeys-installer")
+    shutil.copy2(ROOT / "LICENSE", out / "LICENSE.txt")
+    shutil.copy2(ROOT / "THIRD-PARTY.md", out / "THIRD-PARTY.txt")
     print(f"out/release ({version}):\n")
     print("```")
     print(f"{sha256(zip_path)}  {zip_path.name}")

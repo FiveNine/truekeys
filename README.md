@@ -463,4 +463,6 @@ input), and one key per function. AI agents: [AGENTS.md](AGENTS.md).
 
 ## License
 
-MIT (see `LICENSE`) for everything except the third-party pictures listed in `THIRD-PARTY.md`.
+[GNU General Public License v3.0](LICENSE) for everything except the third-party content listed in
+[THIRD-PARTY.md](THIRD-PARTY.md). You can use, change and share truekeys, but if you pass on a copy or
+a changed version, it has to stay under the GPL, with its source available.
