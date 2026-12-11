@@ -17,7 +17,7 @@ extern crate alloc;
 mod config;
 mod glyphs;
 mod icons;
-#[cfg(all(feature = "standin", not(test)))]
+#[cfg(all(any(feature = "standin", feature = "pengvin"), not(test)))]
 mod standin;
 
 use truekeys_host::{fs, hook, hooks, lock, log, win};
@@ -50,9 +50,32 @@ pub extern "system" fn truekeys_start(image_base: usize) {
         log::line(format_args!("windows functions missing; the runtime stays off"));
         return;
     }
+    if truekeys_host::native::on() {
+        // SAFETY: the mapped supported image.
+        let (keyboard, prompts) = unsafe { host_keyboard_mode(image_base) };
+        if keyboard {
+            log::line(format_args!("PengVIn's own keyboard and mouse mode is on and works on the same game code; truekeys stays off."));
+            log::line(format_args!("To use truekeys, put keyboard_mouse = false under [input] in ~/.config/PengVIn/config.toml (the truekeys installer does it)"));
+            return;
+        }
+        if prompts {
+            log::line(format_args!("PengVIn draws its own key prompts too: put key_prompts = false under [dev.rico] in ~/.config/PengVIn/config.toml"));
+        }
+        log::line(format_args!("native host (PengVIn): no Windows underneath; the mouse comes from the display server"));
+    }
     fs::init();
     // SAFETY: the mapped supported image; every site's bytes are checked first.
     unsafe { glyphs::install(image_base) };
+}
+
+/// Whether PengVIn's own keyboard mode and its key prompts are in the game's code: it puts both in
+/// before truekeys starts. Two places it changes, against the stock bytes: the start of the
+/// function that binds an action's keys, and of the one that gives a button's icon.
+unsafe fn host_keyboard_mode(base: usize) -> (bool, bool) {
+    const BIND_ACTION: (usize, [u8; 8]) = (0x001D_67C0, [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54]);
+    const BUTTON_ICON: (usize, [u8; 8]) = (0x01B4_E7C0, [0x41, 0x89, 0xC9, 0xB8, 0xFF, 0xFF, 0xFF, 0xFF]);
+    let changed = |(at, stock): (usize, [u8; 8])| ((base + at) as *const [u8; 8]).read_unaligned() != stock;
+    (changed(BIND_ACTION), changed(BUTTON_ICON))
 }
 
 /// Starts the controls (once; from the glyph hooks, on a game thread).

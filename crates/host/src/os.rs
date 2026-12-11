@@ -51,6 +51,9 @@ pub unsafe fn find_export(module_base: *const u8, name: &str) -> Option<*const c
 
 /// `GetAsyncKeyState(vk) < 0`.
 pub fn async_key_down(vk: i32) -> bool {
+    if crate::native::on() {
+        return crate::native::pointer::button_down(vk).unwrap_or_else(|| crate::keys::down(vk as u8));
+    }
     let f = GET_ASYNC_KEY_STATE.get();
     if f == 0 {
         return false;
@@ -61,6 +64,10 @@ pub fn async_key_down(vk: i32) -> bool {
 
 /// The foreground window, if it belongs to this process.
 pub fn focused_window() -> Option<Hwnd> {
+    if crate::native::on() {
+        // No window handle to give: nothing that takes one works here, and each says so.
+        return crate::native::pointer::focused().then_some(core::ptr::dangling_mut());
+    }
     let (fg, tpid, pid) = (GET_FOREGROUND_WINDOW.get(), GET_WINDOW_THREAD_PROCESS_ID.get(), GET_CURRENT_PROCESS_ID.get());
     if fg == 0 || tpid == 0 || pid == 0 {
         return None;

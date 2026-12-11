@@ -18,6 +18,7 @@ fn main() {
         p.canonicalize().unwrap()
     };
     let standin = need("target/standin/x86_64-pc-windows-msvc/release/truekeys_runtime.dll");
+    let pengvin = (std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os != "windows")).then(|| need("target/pengvin/x86_64-pc-windows-msvc/release/truekeys_runtime.dll"));
     let library = need("out/input_icons_truekeys.gfx");
     let ini = need("config/truekeys.ini");
     let previous_dir = root.join("config/previous");
@@ -31,14 +32,25 @@ fn main() {
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let windows = std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows");
     let standin_bytes = std::fs::read(&standin).unwrap();
-    let standin_sha256: String = {
+    let sha256 = |bytes: &[u8]| -> String {
         use sha2::Digest;
-        sha2::Sha256::digest(&standin_bytes).iter().map(|b| format!("{b:02x}")).collect()
+        sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    };
+    let standin_sha256 = sha256(&standin_bytes);
+    let deflate = |name: &str, bytes: &[u8]| {
+        let deflated = out_dir.join(name);
+        std::fs::write(&deflated, miniz_oxide::deflate::compress_to_vec(bytes, 10)).unwrap();
+        lit(&deflated)
     };
     if !windows {
-        let deflated = out_dir.join("standin.dll.deflate");
-        std::fs::write(&deflated, miniz_oxide::deflate::compress_to_vec(&standin_bytes, 10)).unwrap();
-        code.push_str(&format!("pub static STANDIN_DEFLATED: &[u8] = include_bytes!({});\n", lit(&deflated)));
+        code.push_str(&format!("pub static STANDIN_DEFLATED: &[u8] = include_bytes!({});\n", deflate("standin.dll.deflate", &standin_bytes)));
+    }
+    // The stand-in for PengVIn, a Linux host: in the Linux installer only.
+    if let Some(p) = &pengvin {
+        let bytes = std::fs::read(p).unwrap();
+        code.push_str(&format!("pub static PENGVIN_DEFLATED: &[u8] = include_bytes!({});\n", deflate("pengvin.dll.deflate", &bytes)));
+        code.push_str(&format!("pub const PENGVIN_LEN: usize = {};\n", bytes.len()));
+        code.push_str(&format!("pub const PENGVIN_SHA256: &str = {:?};\n", sha256(&bytes)));
     }
     code.push_str(&format!("pub const STANDIN_LEN: usize = {};\n", standin_bytes.len()));
     code.push_str(&format!("pub const STANDIN_SHA256: &str = {standin_sha256:?};\n"));

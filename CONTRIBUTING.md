@@ -59,7 +59,7 @@ These rules cover the defaults and the code. Players can bind anything they like
 - **Don't edit `[native]` lines while the game runs.** Native binds are set up at start-up, and
   swapping them mid-game can crash it. Change them with the game closed. Other sections reload live.
 - **Run the tests** (the commands are under [Build](README.md#build)):
-  `cargo test --target x86_64-unknown-linux-gnu -p truekeys-controls -p truekeys-runtime`,
+  `cargo test --target x86_64-unknown-linux-gnu -p truekeys-host -p truekeys-controls -p truekeys-runtime`,
   `cargo test --target x86_64-unknown-linux-gnu` in `installer/`, and
   `python3 -m unittest discover -s patcher`.
 - **If you changed the default `config/truekeys.ini`:** after committing it, run

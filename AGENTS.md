@@ -30,7 +30,7 @@ Don't break these, even when asked to "just make it work":
   `crates/runtime` (the DLL), `installer/`, `tools/`, `config/truekeys.ini` (the default bindings;
   its header documents the format). Keep this layout. Don't move or duplicate crates.
 - Tests:
-  `cargo test --target x86_64-unknown-linux-gnu -p truekeys-controls -p truekeys-runtime`,
+  `cargo test --target x86_64-unknown-linux-gnu -p truekeys-host -p truekeys-controls -p truekeys-runtime`,
   `cargo test --target x86_64-unknown-linux-gnu` in `installer/`,
   `python3 -m unittest discover -s patcher`.
 - After a committed change to `config/truekeys.ini`, run `tools/previous_defaults.py` and commit

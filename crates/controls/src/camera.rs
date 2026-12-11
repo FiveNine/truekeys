@@ -66,6 +66,9 @@ const MOUSE_MOVE_ABSOLUTE: u16 = 1;
 
 /// Finds `GetRawInputData`. Returns how (for the log).
 pub fn resolve_raw_input() -> &'static str {
+    if host::native::on() {
+        return "from the display server (native host)";
+    }
     // The real system modules already loaded in the process (the host's own user32), found
     // through the PEB; the game's own LoadLibrary may go through the host.
     let try_module = |dll: &str, name: &str| -> Option<usize> {
@@ -118,13 +121,18 @@ pub fn on_raw_input(lparam: isize) {
             return;
         }
         let (dx, dy) = (b.add(36).cast::<i32>().read_unaligned(), b.add(40).cast::<i32>().read_unaligned());
-        DX.fetch_add(dx, Ordering::Relaxed);
-        DY.fetch_add(dy, Ordering::Relaxed);
-        if dx != 0 || dy != 0 {
-            note_mouse_move();
-        }
+        add_counts(dx, dy);
     }
     RAW_EVENTS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Mouse movement, in counts.
+pub fn add_counts(dx: i32, dy: i32) {
+    DX.fetch_add(dx, Ordering::Relaxed);
+    DY.fetch_add(dy, Ordering::Relaxed);
+    if dx != 0 || dy != 0 {
+        note_mouse_move();
+    }
 }
 
 /// Mouse counts since the last call.

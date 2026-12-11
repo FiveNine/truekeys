@@ -29,6 +29,8 @@ mod hooks;
 #[cfg(not(test))]
 mod menu;
 mod meter;
+#[cfg_attr(test, allow(dead_code))]
+mod meditation;
 mod meter_font;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod toast;
@@ -50,6 +52,7 @@ mod radiomenu;
 mod cable;
 mod confine;
 mod menu_confirm;
+mod native_host;
 mod phone_call;
 #[cfg(not(test))]
 mod phone_hud;
@@ -325,6 +328,7 @@ mod game {
         /// Hidden mappings already looked at: (mapping, its source list then).
         lookup_seen: Vec<(usize, usize)>,
         mg_was: bool,
+        meditation: bool,
         mg_ptr: (f32, f32),
         /// The keyboard device's id (0xFF: not attached).
         kb_dev: u8,
@@ -592,7 +596,16 @@ mod game {
             return 0;
         }
         if msg == host::os::WM_MOUSEWHEEL {
-            let delta = i32::from(((wparam >> 16) as u16) as i16);
+            add_wheel(i32::from(((wparam >> 16) as u16) as i16));
+        }
+        let r = host::os::call_window_proc(OLD_WNDPROC.load(Ordering::Acquire), hwnd, msg, wparam, lparam);
+        crate::confine::after(hwnd, msg);
+        r
+    }
+
+    /// Wheel units (120 a notch, + up), as WM_MOUSEWHEEL has them.
+    fn add_wheel(delta: i32) {
+        if delta != 0 {
             let _ = WHEEL.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |sample| {
                 let steps = (sample as i32).saturating_add(delta.signum());
                 let units = ((sample >> 32) as i32).saturating_add(delta);
@@ -602,6 +615,28 @@ mod game {
         let r = host::os::call_window_proc(OLD_WNDPROC.load(Ordering::Acquire), hwnd, msg, wparam, lparam);
         crate::confine::after(hwnd, msg);
         crate::confine::activation_result(msg, lparam, r)
+    }
+
+    /// When to try listening to the display server (again), ms; 0 = at once, MAX = it listens.
+    static NATIVE_START: AtomicU64 = AtomicU64::new(0);
+
+    /// The mouse on a native host (host::native): there are no window messages to take it from.
+    fn native_mouse(k: &mut Controls, now: u64) {
+        use host::native::pointer;
+        let at = NATIVE_START.load(Ordering::Relaxed);
+        if at != u64::MAX && now >= at {
+            let (next, l) = match pointer::start() {
+                Ok(how) => (u64::MAX, alloc::format!("MOUSE listening: {how}")),
+                Err(e) => (now + 10_000, alloc::format!("MOUSE not listening ({e}): no mouse; trying again in 10 s")),
+            };
+            NATIVE_START.store(next, Ordering::Relaxed);
+            k.log.line(&l);
+        }
+        pointer::poll();
+        let (dx, dy) = pointer::take_motion();
+        camera::add_counts(dx, dy);
+        add_wheel(pointer::take_wheel());
+        camera::SEEN.store(pointer::events() as i32, Ordering::Relaxed);
     }
 
     /// Set once the window subclass is in: (hwnd, previous window procedure), for the log.
@@ -1209,6 +1244,13 @@ mod game {
                         let attach: unsafe extern "system" fn(u8) = core::mem::transmute(base_now + ATTACH_DEVICE);
                         attach(dev);
                         k.kb_dev = dev;
+                        if host::native::on() {
+                            let l = match crate::native_host::filter_keys(base_now + KEYBOARD_DEVICE, base_now + MAPPER, base_now + 0x041C_94D0) {
+                                Ok(()) => String::from("KEYBIND the host's mouse keys (F13-F19) are kept from the game"),
+                                Err(e) => alloc::format!("KEYBIND WARNING: the host's mouse keys (F13-F19) reach the game ({e})"),
+                            };
+                            k.log.line(&l);
+                        }
                     }
                     k.kb_attached = true;
                     let l = alloc::format!("KEYBIND keyboard device id {dev} {}", if dev < 32 { "attached to the player's mapper" } else { "not registered: not attached" });
@@ -1581,8 +1623,11 @@ mod game {
 
         // Keys. The game's keyboard table has the keyboard (only while the game has focus);
         // mouse buttons come from Windows while the game's window is in front.
+        if host::native::on() {
+            native_mouse(k, now);
+        }
         let focus = host::os::focused_window();
-        if let Some(h) = focus {
+        if let Some(h) = focus.filter(|_| !host::native::on()) {
             hook_wheel(h);
         }
         // Scroll notches become key presses one at a time: each press lasts wheel_ms, then the key
@@ -1607,7 +1652,14 @@ mod game {
                 crate::menu::wheel_moved();
             }
         }
-        let table = host::keys::read_game_keyboard();
+        let mut table = host::keys::read_game_keyboard();
+        if host::native::on() {
+            for (code, down) in table.0.iter_mut().enumerate() {
+                if crate::native_host::mouse_key(code as u32) {
+                    *down = 0;
+                }
+            }
+        }
         let mut held: Vec<u16> = Vec::new();
         for &code in &k.keys {
             let down = match code {
@@ -1736,11 +1788,23 @@ mod game {
             slot.store(st, Ordering::Relaxed);
         }
         let seen = hooks::MINIGAME_FRAME.load(Ordering::Relaxed);
-        let minigame = seen != 0 && hooks::learn::frame().wrapping_sub(seen) <= 6;
-        if minigame != k.mg_was {
-            k.mg_was = minigame;
+        let frame = hooks::learn::frame();
+        let watch = state == "foot" && runtime::MEDITATION_GAUGES.lock().watching(frame, k.meditation);
+        hooks::learn::set_tracking(hooks::learn::MEDITATION_READS, watch);
+        let meditation = watch && hooks::learn::read_within(crate::meditation::RIGHT_X, 6)
+            && hooks::learn::read_within(crate::meditation::RIGHT_Y, 6);
+        if meditation != k.meditation {
+            k.meditation = meditation;
             k.mg_ptr = (0.0, 0.0);
-            let l = alloc::format!("MINIGAME {} ({state})", if minigame { "open: mouse = right stick, WASD = left stick ([minigame] keys too)" } else { "closed" });
+            let _ = camera::take();
+            k.log.line(if meditation { "MEDITATION balancing: mouse moves the right target" } else { "MEDITATION balancing ended" });
+        }
+        let lockpick = !meditation && seen != 0 && frame.wrapping_sub(seen) <= 6;
+        let minigame = meditation || lockpick;
+        if lockpick != k.mg_was {
+            k.mg_was = lockpick;
+            k.mg_ptr = (0.0, 0.0);
+            let l = alloc::format!("MINIGAME {} ({state})", if lockpick { "open: mouse = right stick, WASD = left stick ([minigame] keys too)" } else { "closed" });
             k.log.line(&l);
         }
         // The camera cable at the safe (cable.rs): looked for while the game reads its push / pull.
@@ -1996,7 +2060,7 @@ mod game {
             }
         }
         // The world map, the lockpick minigames and the cue ball have sections of their own, as layers.
-        for (on, n) in [(on_map, "map"), (minigame, "minigame"), (pool_ball, "pool_ball"), (pool_cue, "pool_cue")] {
+        for (on, n) in [(on_map, "map"), (lockpick, "minigame"), (pool_ball, "pool_ball"), (pool_cue, "pool_cue")] {
             if on && k.cfg.has_section(n) && !layers.iter().any(|l| l == n) {
                 layers.push(String::from(n));
             }
@@ -2364,7 +2428,7 @@ mod game {
         // opens it while held): the mouse's up / down sets the meter (up = more) and nothing else
         // gets the mouse meanwhile. The meter shows on screen while it is open.
         // Fishing uses Alt for the fast reel rate and owns it while the line is out.
-        let pressure_live = live && !k.fishing_active;
+        let pressure_live = live && !k.fishing_active && !meditation;
         // The safe drill, by what the game reads (meter.rs): watched while the triggers are in use
         // or asked for, and told only once the game has had the time to read everything it does.
         let hint_ms = runtime::trigger_hint_ms();
@@ -2450,8 +2514,12 @@ mod game {
             }
             k.mg_ptr = (x, y);
             // Stick axes: right is +, down is + (as the mouse).
-            for (i, v) in [(2usize, x), (3, y), (4, x), (5, y), (6, x), (7, y)] {
-                if let Some(id) = mg_ids[i] {
+            if meditation {
+                values.insert(crate::meditation::RIGHT_X, x);
+                values.insert(crate::meditation::RIGHT_Y, y);
+            } else {
+                for (id, v) in mg_ids[2..].iter().zip([x, y, x, y, x, y]) {
+                    let Some(id) = *id else { continue };
                     if v != 0.0 {
                         *values.entry(id).or_insert(0.0) += v;
                     }
@@ -2603,14 +2671,14 @@ mod game {
             );
             if d != k.diag_last {
                 let l = alloc::format!(
-                    "MOUSE input so far: {} WM_INPUT seen, {} moves read, {} reads failed (last {}), {} absolute (ignored); focus {}",
-                    d.0, d.1, d.2, camera::LAST_FAIL.load(Ordering::Relaxed), d.3, focus.is_some()
+                    "MOUSE input so far: {} {} seen, {} moves read, {} reads failed (last {}), {} absolute (ignored); focus {}",
+                    d.0, if host::native::on() { "events" } else { "WM_INPUT" }, d.1, d.2, camera::LAST_FAIL.load(Ordering::Relaxed), d.3, focus.is_some()
                 );
                 k.log.line(&l);
                 k.diag_last = d;
             } else if seen == 0 && !k.diag_warned && focus.is_some() && now > k.started_at + 15000 {
                 k.diag_warned = true;
-                k.log.line("MOUSE no WM_INPUT has reached the mod's window hook in 15 s (does the host pass raw mouse input? does the hook sit on the right window?)");
+                k.log.line(if host::native::on() { "MOUSE nothing has come from the display server in 15 s (click into the game's window once)" } else { "MOUSE no WM_INPUT has reached the mod's window hook in 15 s (does the host pass raw mouse input? does the hook sit on the right window?)" });
             }
         }
         k.ticks += 1;
@@ -3337,6 +3405,7 @@ mod game {
                 lbmaps: Vec::new(),
                 lookup_seen: Vec::new(),
                 mg_was: false,
+                meditation: false,
                 mg_ptr: (0.0, 0.0),
                 kb_dev: 0xFF,
                 virt_down: Vec::new(),
@@ -3499,6 +3568,13 @@ mod game {
         }
         /// When the game last asked for the button of SCRIPT_LT / SCRIPT_RT in a prompt or a gauge.
         static TRIGGER_HINT_MS: AtomicU64 = AtomicU64::new(0);
+
+        pub(super) static MEDITATION_GAUGES: host::lock::Lock<crate::meditation::Gauges> =
+            host::lock::Lock::new(crate::meditation::Gauges::new());
+
+        pub fn note_axis_gauges(component: usize, left: Option<&str>, right: Option<&str>) {
+            MEDITATION_GAUGES.lock().observe(component, left, right, hooks::learn::frame());
+        }
 
         pub fn note_trigger_hint() {
             TRIGGER_HINT_MS.store(sys::now_ms(), Ordering::Relaxed);

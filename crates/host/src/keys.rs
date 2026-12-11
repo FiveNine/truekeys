@@ -15,6 +15,17 @@ impl KeyTable {
     }
 }
 
+/// Whether key `vk` is down in the current buffer.
+pub fn down(vk: u8) -> bool {
+    let base = crate::hooks::game_base();
+    // SAFETY: static data of the mapped image (plain bytes).
+    base != 0
+        && unsafe {
+            let cur = core::ptr::read_volatile((base + KEYBOARD_CURRENT) as *const u32) as usize & 1;
+            core::ptr::read_volatile((base + KEYBOARD_STATE + 256 * cur + usize::from(vk)) as *const u8) & 0x80 != 0
+        }
+}
+
 /// Copies the current buffer, again if the game flipped buffers during the copy.
 pub fn read_game_keyboard() -> KeyTable {
     let base = crate::hooks::game_base();

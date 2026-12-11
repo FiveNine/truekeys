@@ -3,7 +3,9 @@
 //!   runs). Under a host these may be the host's versions: `GetModuleFileNameW` there names
 //!   the game, not the host's exe.
 //! - functions the game doesn't import (`VirtualProtect`, ...), from the loaded system modules,
-//!   found through the PEB's module list and their export tables.
+//!   found through the PEB's module list and their export tables;
+//! - on a native host (PengVIn: no module list), through the game's imported `GetProcAddress`
+//!   instead ([`crate::native`]).
 //!
 //! Layouts from Microsoft's PE format and PEB / LDR documentation.
 
@@ -68,7 +70,7 @@ static FROM_SYSTEM: [&Func; 7] = [&VIRTUAL_PROTECT, &VIRTUAL_QUERY, &FLUSH_INSTR
 const SYSTEM_MODULES: [&str; 3] = ["kernelbase.dll", "kernel32.dll", "ntdll.dll"];
 
 /// A system function looked up on first use and kept (user32 may load after start-up, so a miss
-/// is retried on later calls).
+/// is retried on later calls; a native host's answer is kept either way).
 pub struct Lazy {
     module: &'static str,
     name: &'static str,
@@ -80,8 +82,14 @@ impl Lazy {
         Lazy { module, name, addr: AtomicUsize::new(0) }
     }
     pub fn get(&self) -> usize {
+        const NONE: usize = usize::MAX;
         let a = self.addr.load(Ordering::Relaxed);
         if a != 0 {
+            return if a == NONE { 0 } else { a };
+        }
+        if crate::native::on() {
+            let a = crate::native::function(self.module, self.name);
+            self.addr.store(if a == 0 { NONE } else { a }, Ordering::Relaxed);
             return a;
         }
         // SAFETY: walks the loader's module list and a loaded module's export table.
@@ -294,6 +302,9 @@ unsafe fn cstr_bytes_eq(at: usize, b: &[u8]) -> bool {
 pub unsafe fn init(image_base: usize, import_dir: (u32, u32)) {
     IMPORT_DIR[0].store(import_dir.0 as usize, Ordering::Relaxed);
     IMPORT_DIR[1].store(import_dir.1 as usize, Ordering::Relaxed);
+    if crate::native::detect() {
+        crate::native::init(imported(image_base, "GetModuleHandleW"), imported(image_base, "GetProcAddress"));
+    }
     for f in FROM_GAME {
         f.addr.store(imported(image_base, f.name), Ordering::Relaxed);
     }
@@ -309,6 +320,9 @@ pub unsafe fn init(image_base: usize, import_dir: (u32, u32)) {
 }
 
 unsafe fn system(name: &str) -> usize {
+    if crate::native::on() {
+        return crate::native::function("kernel32.dll", name);
+    }
     SYSTEM_MODULES.iter().map(|m| module(m)).filter(|&b| b != 0).map(|b| exported(b, name)).find(|&a| a != 0).unwrap_or(0)
 }
 
