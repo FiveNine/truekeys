@@ -141,6 +141,8 @@ pub struct Mouse {
     pub menu_click_on_item: bool,
     /// Menus: the Windows cursor shown and let move (hosts hide it and pin it for the mouse look).
     pub menu_cursor: bool,
+    /// The Windows cursor stays in the game's window while the game is in front (confine.rs).
+    pub confine_cursor: bool,
     /// The plug-in's own menu pointer (when the host hides the cursor): share of the window per
     /// mouse count, x 1920.
     pub menu_pointer_speed: f32,
@@ -166,6 +168,7 @@ impl Default for Mouse {
             menu_hover: true,
             menu_click_on_item: true,
             menu_cursor: true,
+            confine_cursor: true,
             menu_pointer_speed: 1.0,
             phone_navigation_sensitivity: 0.0,
             vehicle_auto_center: 1,
@@ -745,6 +748,7 @@ impl Config {
             "menu_hover" => m.menu_hover = flag()?,
             "menu_click_on_item" => m.menu_click_on_item = flag()?,
             "menu_cursor" => m.menu_cursor = flag()?,
+            "confine_cursor" => m.confine_cursor = flag()?,
             "menu_pointer_speed" => m.menu_pointer_speed = num(0.05, 10.0)?,
             "phone_navigation_sensitivity" => m.phone_navigation_sensitivity = num(0.0, 4.0)?,
             "zoom_scale" => m.zoom_scale = flag()?,

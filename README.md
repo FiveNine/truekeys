@@ -165,7 +165,8 @@ these copies on Uninstall.
   (`wheel_sensitivity`).
 - **Menus with the mouse:** the item under the mouse gets the focus, a click picks it (only over
   an item), and the wheel moves up and down. On the map, a click sets a waypoint, a drag moves the
-  map, the middle button adds a marker and the side buttons switch tabs.
+  map, the middle button adds a marker and the side buttons switch tabs. The cursor stays in the
+  game's window while the game is in front; Alt+Tab lets it go (`confine_cursor`).
 - **Settings with the mouse:** click `<` or `>` on a row to change its value (hold to repeat),
   drag along a 1-10 bar to set it, and drag the scrollbar right of the list to scroll. These send
   the native Left / Right keys, so they work wherever the arrow keys do.

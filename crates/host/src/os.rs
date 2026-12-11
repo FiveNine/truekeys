@@ -18,7 +18,6 @@ static CALL_WINDOW_PROC_W: Lazy = Lazy::new("user32.dll", "CallWindowProcW");
 static GET_CURRENT_PROCESS_ID: Lazy = Lazy::new("kernel32.dll", "GetCurrentProcessId");
 static GET_CURSOR_POS: Lazy = Lazy::new("user32.dll", "GetCursorPos");
 static GET_CURSOR_INFO: Lazy = Lazy::new("user32.dll", "GetCursorInfo");
-static SCREEN_TO_CLIENT: Lazy = Lazy::new("user32.dll", "ScreenToClient");
 static GET_CLIENT_RECT: Lazy = Lazy::new("user32.dll", "GetClientRect");
 static SHOW_CURSOR: Lazy = Lazy::new("user32.dll", "ShowCursor");
 static SET_CURSOR: Lazy = Lazy::new("user32.dll", "SetCursor");
@@ -27,6 +26,8 @@ static CLIP_CURSOR: Lazy = Lazy::new("user32.dll", "ClipCursor");
 static GET_CLIP_CURSOR: Lazy = Lazy::new("user32.dll", "GetClipCursor");
 static SET_CURSOR_POS: Lazy = Lazy::new("user32.dll", "SetCursorPos");
 static CLIENT_TO_SCREEN: Lazy = Lazy::new("user32.dll", "ClientToScreen");
+static IS_ICONIC: Lazy = Lazy::new("user32.dll", "IsIconic");
+static SET_THREAD_DPI_AWARENESS_CONTEXT: Lazy = Lazy::new("user32.dll", "SetThreadDpiAwarenessContext");
 static READ_PROCESS_MEMORY: Lazy = Lazy::new("kernel32.dll", "ReadProcessMemory");
 static GET_CURRENT_PROCESS: Lazy = Lazy::new("kernel32.dll", "GetCurrentProcess");
 
@@ -76,48 +77,104 @@ pub fn focused_window() -> Option<Hwnd> {
     }
 }
 
+/// Runs `f` with this thread seeing every monitor in its real pixels. A host that declares no DPI
+/// awareness gets scaled coordinates, and with monitors of different scaling those don't line up
+/// between the cursor, the clip and the window. (Not on Windows before 10: `f` runs as is.)
+fn in_pixels<R>(f: impl FnOnce() -> R) -> R {
+    const PER_MONITOR_AWARE_V2: isize = -4;
+    let set = SET_THREAD_DPI_AWARENESS_CONTEXT.get();
+    if set == 0 {
+        return f();
+    }
+    // SAFETY: SetThreadDpiAwarenessContext's documented signature; the thread's own is put back.
+    let set = unsafe { core::mem::transmute::<usize, extern "system" fn(isize) -> isize>(set) };
+    let was = set(PER_MONITOR_AWARE_V2);
+    let r = f();
+    if was != 0 {
+        set(was);
+    }
+    r
+}
+
+/// The mouse cursor's place on the screen.
+pub fn cursor_pos() -> Option<[i32; 2]> {
+    let f = GET_CURSOR_POS.get();
+    if f == 0 {
+        return None;
+    }
+    let mut p = [0i32; 2];
+    // SAFETY: GetCursorPos's documented signature, into our own structure.
+    let ok = in_pixels(|| unsafe { core::mem::transmute::<usize, extern "system" fn(*mut i32) -> i32>(f)(p.as_mut_ptr()) });
+    (ok != 0).then_some(p)
+}
+
+/// `hwnd`'s client area on the screen: left, top, right, bottom. None when it has none (minimised).
+pub fn client_on_screen(hwnd: Hwnd) -> Option<[i32; 4]> {
+    let (rect, c2s) = (GET_CLIENT_RECT.get(), CLIENT_TO_SCREEN.get());
+    if rect == 0 || c2s == 0 || hwnd.is_null() {
+        return None;
+    }
+    let (mut r, mut p) = ([0i32; 4], [0i32; 2]);
+    // SAFETY: the documented signatures, into our own structures.
+    let ok = in_pixels(|| unsafe {
+        core::mem::transmute::<usize, extern "system" fn(Hwnd, *mut i32) -> i32>(rect)(hwnd, r.as_mut_ptr()) != 0
+            && core::mem::transmute::<usize, extern "system" fn(Hwnd, *mut i32) -> i32>(c2s)(hwnd, p.as_mut_ptr()) != 0
+    });
+    (ok && r[2] > 0 && r[3] > 0).then_some([p[0], p[1], p[0] + r[2], p[1] + r[3]])
+}
+
+/// Whether `hwnd` is the foreground window, and not minimised.
+pub fn in_front(hwnd: Hwnd) -> bool {
+    let (fg, iconic) = (GET_FOREGROUND_WINDOW.get(), IS_ICONIC.get());
+    if fg == 0 || hwnd.is_null() {
+        return false;
+    }
+    // SAFETY: the documented signatures.
+    unsafe {
+        core::mem::transmute::<usize, extern "system" fn() -> Hwnd>(fg)() == hwnd
+            && (iconic == 0 || core::mem::transmute::<usize, extern "system" fn(Hwnd) -> i32>(iconic)(hwnd) == 0)
+    }
+}
+
 /// The mouse cursor in `hwnd`'s client area as a share of its size (0..1 each way, clamped), and
 /// whether the cursor is showing; None when user32 can't tell.
 pub fn cursor_in_client(hwnd: Hwnd) -> Option<(f32, f32, bool)> {
-    let (pos, info, s2c, rect) = (GET_CURSOR_POS.get(), GET_CURSOR_INFO.get(), SCREEN_TO_CLIENT.get(), GET_CLIENT_RECT.get());
-    if pos == 0 || s2c == 0 || rect == 0 || hwnd.is_null() {
-        return None;
-    }
-    // SAFETY: the documented signatures, into our own structures.
-    unsafe {
-        let mut p = [0i32; 2];
-        let mut r = [0i32; 4];
-        if core::mem::transmute::<usize, extern "system" fn(*mut i32) -> i32>(pos)(p.as_mut_ptr()) == 0
-            || core::mem::transmute::<usize, extern "system" fn(Hwnd, *mut i32) -> i32>(s2c)(hwnd, p.as_mut_ptr()) == 0
-            || core::mem::transmute::<usize, extern "system" fn(Hwnd, *mut i32) -> i32>(rect)(hwnd, r.as_mut_ptr()) == 0
-            || r[2] <= 0
-            || r[3] <= 0
-        {
-            return None;
-        }
-        // CURSORINFO: cbSize, flags (1 = showing), hCursor, ptScreenPos.
-        let mut ci = [0u32; 6];
-        ci[0] = 24;
-        let showing = info != 0 && core::mem::transmute::<usize, extern "system" fn(*mut u32) -> i32>(info)(ci.as_mut_ptr()) != 0 && ci[1] & 1 != 0;
-        Some(((p[0] as f32 / r[2] as f32).clamp(0.0, 1.0), (p[1] as f32 / r[3] as f32).clamp(0.0, 1.0), showing))
-    }
+    let (p, r) = (cursor_pos()?, client_on_screen(hwnd)?);
+    let info = GET_CURSOR_INFO.get();
+    // CURSORINFO: cbSize, flags (1 = showing), hCursor, ptScreenPos.
+    let mut ci = [0u32; 6];
+    ci[0] = 24;
+    // SAFETY: GetCursorInfo's documented signature, into our own structure.
+    let showing = info != 0 && unsafe { core::mem::transmute::<usize, extern "system" fn(*mut u32) -> i32>(info)(ci.as_mut_ptr()) } != 0 && ci[1] & 1 != 0;
+    let share = |i: usize| ((p[i] - r[i]) as f32 / (r[i + 2] - r[i]) as f32).clamp(0.0, 1.0);
+    Some((share(0), share(1), showing))
 }
 
 pub const WM_SETCURSOR: u32 = 0x0020;
 
-/// The Windows cursor let out for a menu (hosts hide it and pin it to the window's centre for the
-/// mouse look): how many `ShowCursor(TRUE)` it took, and the clip rectangle it had.
+/// How many `ShowCursor(TRUE)` it took to show the cursor for a menu (hosts hide it).
 static CURSOR_SHOWS: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(0);
-static CURSOR_CLIP: crate::lock::Lock<Option<[i32; 4]>> = crate::lock::Lock::new(None);
 
-fn clip_now() -> Option<[i32; 4]> {
+/// The rectangle the cursor can move in (the whole desktop when nothing clips it).
+pub fn clip_now() -> Option<[i32; 4]> {
     let f = GET_CLIP_CURSOR.get();
     if f == 0 {
         return None;
     }
     let mut r = [0i32; 4];
     // SAFETY: GetClipCursor's documented signature.
-    (unsafe { core::mem::transmute::<usize, extern "system" fn(*mut i32) -> i32>(f)(r.as_mut_ptr()) } != 0).then_some(r)
+    let ok = in_pixels(|| unsafe { core::mem::transmute::<usize, extern "system" fn(*mut i32) -> i32>(f)(r.as_mut_ptr()) });
+    (ok != 0).then_some(r)
+}
+
+/// `ClipCursor`: to a rectangle of the screen, or nothing.
+pub fn set_clip(rect: Option<[i32; 4]>) {
+    let f = CLIP_CURSOR.get();
+    if f != 0 {
+        let p = rect.as_ref().map_or(core::ptr::null(), |r| r.as_ptr());
+        // SAFETY: ClipCursor's documented signature; `rect` outlives the call.
+        in_pixels(|| unsafe { core::mem::transmute::<usize, extern "system" fn(*const i32) -> i32>(f)(p) });
+    }
 }
 
 /// Whether the cursor is pinned (a clip a few pixels wide, as hosts set for the mouse look).
@@ -125,51 +182,38 @@ pub fn cursor_pinned() -> bool {
     clip_now().is_some_and(|r| r[2] - r[0] <= 4 || r[3] - r[1] <= 4)
 }
 
-/// Shows the cursor and lets it move over the whole screen (a menu). Call on the window's thread
-/// (the show count is the thread's). Again while it is out only frees it again.
-pub fn cursor_out() {
-    let (show, clip) = (SHOW_CURSOR.get(), CLIP_CURSOR.get());
-    if show == 0 || clip == 0 {
+/// Shows the cursor (a menu). Call on the window's thread (the show count is the thread's).
+pub fn cursor_show() {
+    let show = SHOW_CURSOR.get();
+    if show == 0 {
         return;
     }
-    // SAFETY: the documented signatures.
-    unsafe {
-        let mut g = CURSOR_CLIP.lock();
-        if g.is_none() {
-            *g = clip_now();
-        }
-        core::mem::transmute::<usize, extern "system" fn(*const i32) -> i32>(clip)(core::ptr::null());
-        let show = core::mem::transmute::<usize, extern "system" fn(i32) -> i32>(show);
-        let mut n = 0;
-        while show(1) < 0 && n < 64 {
-            n += 1;
-        }
-        // The loop's last call left the count at >= 0 after one more than `n` steps when it was
-        // below; the call that reached 0 counts too.
-        CURSOR_SHOWS.fetch_add(n + 1, core::sync::atomic::Ordering::Relaxed);
+    // SAFETY: ShowCursor's documented signature.
+    let show = unsafe { core::mem::transmute::<usize, extern "system" fn(i32) -> i32>(show) };
+    let mut n = 1;
+    while show(1) < 0 && n < 64 {
+        n += 1;
     }
+    CURSOR_SHOWS.fetch_add(n, core::sync::atomic::Ordering::Relaxed);
 }
 
-/// Puts the cursor back as the host had it: hidden again, pinned to the window's centre again.
-pub fn cursor_back(hwnd: Hwnd) {
-    let (show, clip, pos, c2s, rect) = (SHOW_CURSOR.get(), CLIP_CURSOR.get(), SET_CURSOR_POS.get(), CLIENT_TO_SCREEN.get(), GET_CLIENT_RECT.get());
-    if show == 0 || clip == 0 {
-        return;
+/// Puts the cursor back as the host had it: hidden again, at the window's centre, and with `pin`
+/// held there.
+pub fn cursor_back(hwnd: Hwnd, pin: bool) {
+    let (show, pos) = (SHOW_CURSOR.get(), SET_CURSOR_POS.get());
+    if let (Some(r), true) = (client_on_screen(hwnd), pos != 0) {
+        let (x, y) = ((r[0] + r[2]) / 2, (r[1] + r[3]) / 2);
+        // SAFETY: SetCursorPos's documented signature.
+        in_pixels(|| unsafe { core::mem::transmute::<usize, extern "system" fn(i32, i32) -> i32>(pos)(x, y) });
+        if pin {
+            set_clip(Some([x, y, x + 1, y + 1]));
+        }
     }
-    // SAFETY: the documented signatures.
-    unsafe {
-        let mut r = [0i32; 4];
-        if pos != 0 && c2s != 0 && rect != 0 && !hwnd.is_null() && core::mem::transmute::<usize, extern "system" fn(Hwnd, *mut i32) -> i32>(rect)(hwnd, r.as_mut_ptr()) != 0 {
-            let mut p = [r[2] / 2, r[3] / 2];
-            core::mem::transmute::<usize, extern "system" fn(Hwnd, *mut i32) -> i32>(c2s)(hwnd, p.as_mut_ptr());
-            core::mem::transmute::<usize, extern "system" fn(i32, i32) -> i32>(pos)(p[0], p[1]);
-        }
-        if let Some(r) = CURSOR_CLIP.lock().take() {
-            core::mem::transmute::<usize, extern "system" fn(*const i32) -> i32>(clip)(r.as_ptr());
-        }
-        let show = core::mem::transmute::<usize, extern "system" fn(i32) -> i32>(show);
-        for _ in 0..CURSOR_SHOWS.swap(0, core::sync::atomic::Ordering::Relaxed) {
-            show(0);
+    let shows = CURSOR_SHOWS.swap(0, core::sync::atomic::Ordering::Relaxed);
+    if show != 0 {
+        for _ in 0..shows {
+            // SAFETY: ShowCursor's documented signature.
+            unsafe { core::mem::transmute::<usize, extern "system" fn(i32) -> i32>(show)(0) };
         }
     }
 }

@@ -48,6 +48,7 @@ mod scope;
 mod radiomenu;
 #[cfg_attr(test, allow(dead_code))]
 mod cable;
+mod confine;
 mod menu_confirm;
 mod phone_call;
 #[cfg(not(test))]
@@ -567,24 +568,15 @@ mod game {
     const SC_KEYMENU: usize = 0xF100;
     /// The pressure key is an Alt key (the window procedure keeps Alt from opening the system menu).
     static PRESSURE_ALT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-    /// The step wants the Windows cursor out (a menu, `[mouse] menu_cursor`); the window procedure
-    /// (on the window's thread, which owns the cursor's show count) does it and notes it in CURSOR_OUT.
-    static CURSOR_WANT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-    static CURSOR_OUT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
     static HOOKED_HWND: AtomicIsize = AtomicIsize::new(0);
     static OLD_WNDPROC: AtomicIsize = AtomicIsize::new(0);
 
     unsafe extern "system" fn wheel_wndproc(hwnd: host::os::Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize {
-        // The menu's cursor: out while a menu is up (again if the host pinned it meanwhile), back
-        // (hidden, pinned to the centre) when the menu closes; the arrow over the game's picture.
-        let want = CURSOR_WANT.load(Ordering::Relaxed);
-        if want && (!CURSOR_OUT.load(Ordering::Relaxed) || host::os::cursor_pinned()) {
-            host::os::cursor_out();
-            CURSOR_OUT.store(true, Ordering::Relaxed);
-        } else if !want && CURSOR_OUT.swap(false, Ordering::Relaxed) {
-            host::os::cursor_back(hwnd);
-        }
-        if want && msg == host::os::WM_SETCURSOR && lparam & 0xFFFF == 1 {
+        // The cursor: kept in the window, out while a menu is up, back when it closes (confine.rs);
+        // the arrow over the game's picture.
+        crate::confine::before(hwnd, msg, wparam, lparam);
+        if msg == host::os::WM_SETCURSOR && lparam & 0xFFFF == 1 && crate::confine::WANT_OUT.load(Ordering::Relaxed) {
+            crate::confine::after(hwnd, msg);
             host::os::cursor_arrow();
             return 1;
         }
@@ -604,7 +596,9 @@ mod game {
                 Some((u64::from(units as u32) << 32) | u64::from(steps as u32))
             });
         }
-        host::os::call_window_proc(OLD_WNDPROC.load(Ordering::Acquire), hwnd, msg, wparam, lparam)
+        let r = host::os::call_window_proc(OLD_WNDPROC.load(Ordering::Acquire), hwnd, msg, wparam, lparam);
+        crate::confine::after(hwnd, msg);
+        r
     }
 
     /// Set once the window subclass is in: (hwnd, previous window procedure), for the log.
@@ -744,6 +738,7 @@ mod game {
             self.log.line(&l);
             self.keys = cfg.keys();
             PRESSURE_ALT.store(matches!(cfg.pressure_key, Some(0x12 | 0xA4 | 0xA5)), Ordering::Relaxed);
+            crate::confine::CONFINE.store(cfg.mouse.confine_cursor, Ordering::Relaxed);
             self.cfg = cfg;
         }
 
@@ -2502,7 +2497,7 @@ mod game {
                     }
                 }
                 crate::menu::set_pointer(true, k.menu_ptr.0, k.menu_ptr.1);
-                CURSOR_WANT.store(k.cfg.mouse.menu_cursor, Ordering::Relaxed);
+                crate::confine::WANT_OUT.store(k.cfg.mouse.menu_cursor, Ordering::Relaxed);
                 if !k.menu_on {
                     k.menu_on = true;
                     k.log.line("MENU hover on: the item under the mouse gets the focus");
@@ -2554,7 +2549,7 @@ mod game {
             }
         }
         if !menu_here {
-            CURSOR_WANT.store(false, Ordering::Relaxed);
+            crate::confine::WANT_OUT.store(false, Ordering::Relaxed);
         }
         match rstick.get() {
             Some(rs) => {
