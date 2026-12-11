@@ -2,7 +2,7 @@
 //! function (research and first version by Night6767).
 //!
 //! The game has the PC weapon-slot actions (`SELECT_WEAPON_*`) but no control for them, so instead
-//! the plug-in reads the player's inventory and equips the item itself, as the weapon wheel does:
+//! the plug-in looks up the player's carried weapons in the inventory and equips the selected item:
 //!
 //! - `0x1405332F0 (equipped, &guid, slot, &options) -> u32` equips an item. `equipped` is the
 //!   player's equipped-weapons component (ECS component 0x19) + 0x10; slot 0 is the right hand
@@ -61,6 +61,42 @@ pub struct Item {
     pub slots: [u32; 6],
     pub nslots: usize,
     pub def40: usize,
+}
+
+type Guid = (u64, u64);
+
+/// Current GUIDs for the hands, holsters and back slots. The inventory also contains weapons
+/// which no longer occupy any of these places. Their definitions alone aren't proof of ownership.
+#[derive(Default)]
+struct Loadout([Option<Guid>; 6]);
+
+impl Loadout {
+    fn read(base: usize) -> Option<Self> {
+        let equipment = component(base, 0x19)?;
+        let owner = r64(equipment + 0x10);
+        if !ptr(owner) {
+            return None;
+        }
+        // The game's equip path looks up a GUID in six 0x28-byte records (0x140A1BB10).
+        // Use the current item (+8), not the pending item (+0), of each record.
+        let records = copy(owner + 0x58 + 0x30, 6 * 0x28)?;
+        let mut loadout = Self::default();
+        for (slot, record) in loadout.0.iter_mut().zip(records.chunks_exact(0x28)) {
+            let current = u64::from_le_bytes(record[8..16].try_into().ok()?) as usize;
+            if current == 0 { continue; }
+            if !ptr(current) { return None; }
+            let bytes = copy(current, 16)?;
+            let lo = u64::from_le_bytes(bytes[..8].try_into().ok()?);
+            let hi = u64::from_le_bytes(bytes[8..].try_into().ok()?);
+            if lo != 0 && hi != 0 { *slot = Some((lo, hi)); }
+        }
+        Some(loadout)
+    }
+
+    fn selectable(&self, item: &Item) -> bool {
+        // These three named tools can live in the inventory without occupying a weapon slot.
+        matches!(item.weapon, BINOCULARS | FLASHLIGHT | FISHING_ROD) || self.0.contains(&Some(item.guid))
+    }
 }
 
 /// The slots: items per key 2..=9 (index 0 = key 2), the key in hand (1 unarmed) and each key's
@@ -205,9 +241,11 @@ pub fn classify(i: &Item) -> u8 {
     }
 }
 
-/// Every right-hand item in the player's inventory (one per definition).
+/// Only currently selectable right-hand items, one per definition. Filter before deduplication:
+/// two instances of the same model can be in the inventory with only the second one carried.
 pub fn scan(base: usize) -> Vec<Item> {
     let mut out = Vec::new();
+    let Some(loadout) = Loadout::read(base) else { return out };
     let Some(inv) = component(base, 0x26) else { return out };
     let tab = r64(r64(inv + 0x18) + 0x10);
     if !ptr(tab) {
@@ -233,29 +271,13 @@ pub fn scan(base: usize) -> Vec<Item> {
                 continue;
             }
             if let Some((def, mut item)) = item_info(at) {
+                item.guid = (lo, hi);
+                if !loadout.selectable(&item) { continue; }
                 if defs.contains(&def) || out.iter().any(|o: &Item| o.guid == (lo, hi)) {
                     continue;
                 }
                 defs.push(def);
-                item.guid = (lo, hi);
                 out.push(item);
-            }
-        }
-    }
-    // Everything on key 4 (gadgets) but more than one item: the types weren't told apart; items
-    // with an archetype of their own go to sidearms, else spread over the keys so none is lost.
-    if out.len() > 1 && out.iter().all(|i| i.key == 4) {
-        let mut moved = false;
-        for i in 0..out.len() {
-            let d = out[i].def40;
-            if d != 0 && out.iter().filter(|o| o.def40 == d).count() == 1 {
-                out[i].key = 3;
-                moved = true;
-            }
-        }
-        if !moved {
-            for (n, i) in out.iter_mut().enumerate() {
-                i.key = (n % 8) as u8 + 2;
             }
         }
     }
@@ -266,19 +288,27 @@ impl Slots {
     /// Reads the inventory again; a line for the log when the slots changed.
     pub fn sync(&mut self, base: usize, now: u64) -> Option<String> {
         self.synced_ms = now;
-        let found = scan(base);
-        if found.is_empty() {
-            return None;
-        }
+        self.replace(scan(base))
+    }
+
+    fn replace(&mut self, found: Vec<Item>) -> Option<String> {
         let mut fresh: [Vec<Item>; 8] = [const { Vec::new() }; 8];
-        for i in &found {
-            fresh[usize::from(i.key.clamp(2, 9) - 2)].push(*i);
+        for i in found {
+            fresh[usize::from(i.key.clamp(2, 9) - 2)].push(i);
         }
         for b in &mut fresh {
             b.sort_by_key(|i| (i.weapon, i.guid.1));
         }
         if fresh == self.buckets {
             return None;
+        }
+        for (b, items) in fresh.iter().enumerate() {
+            let old = self.buckets[b].get(self.cursor[b]);
+            let pos = old.and_then(|i| items.iter().position(|j| j.guid == i.guid));
+            if pos.is_none() && self.active == b as u8 + 2 {
+                self.active = 1;
+            }
+            self.cursor[b] = pos.unwrap_or(0);
         }
         self.buckets = fresh;
         let mut l = String::from("WEAPONS slots:");
@@ -334,8 +364,8 @@ impl Slots {
         Some(Some(self.buckets[b][next]))
     }
 
-    /// The wheel: unarmed and every weapon (gadgets left out unless there is nothing else) as one
-    /// ring; `dir` +1 next, -1 previous.
+    /// The wheel cycles unarmed and carried weapons. With no weapons, let the game handle the
+    /// wheel; the presence of a flashlight in the inventory doesn't fill an empty weapon slot.
     pub fn step(&mut self, dir: i32) -> Option<Option<Item>> {
         let mut ring: Vec<(u8, usize)> = alloc::vec![(1, 0)];
         for (b, items) in self.buckets.iter().enumerate() {
@@ -343,9 +373,6 @@ impl Slots {
                 continue;
             }
             ring.extend((0..items.len()).map(|c| (b as u8 + 2, c)));
-        }
-        if ring.len() <= 1 {
-            ring.extend((0..self.buckets[2].len()).map(|c| (4u8, c)));
         }
         if ring.len() <= 1 {
             return None;
@@ -370,6 +397,10 @@ pub fn equip(base: usize, item: Option<Item>) -> Option<u32> {
         return None;
     }
     let mgr = component(base, 0x19)? + 0x10;
+    if let Some(i) = item {
+        let loadout = Loadout::read(base)?;
+        if !loadout.selectable(&i) || loadout.0[0] == Some(i.guid) { return None; }
+    }
     #[repr(C, align(32))]
     struct Opts([u8; 64]);
     #[repr(C, align(16))]
@@ -458,6 +489,39 @@ mod tests {
         assert_eq!(s.step(1), Some(Some(item(5, 30))));
         assert_eq!(s.step(1), Some(None));
         assert_eq!(s.step(-1), Some(Some(item(5, 30))));
+    }
+
+    #[test]
+    fn discarded_weapons_in_the_inventory_are_not_hotkey_or_scroll_candidates() {
+        let bat = item(2, 0x5a1f4c6e);
+        let rifle = item(5, 0x83fea5e1);
+        let carried = Item { guid: (91, 23), ..rifle };
+        let tools = item(4, FLASHLIGHT);
+        let mut loadout = Loadout::default();
+        loadout.0[4] = Some(carried.guid);
+        let selectable = |slots: &Loadout| [bat, rifle, carried, tools].into_iter()
+            .filter(|i| slots.selectable(i)).collect();
+        let mut s = Slots::new();
+        s.replace(selectable(&loadout));
+        assert_eq!(s.pick(2), None);
+        assert_eq!(s.pick(5), Some(Some(carried)));
+        assert_eq!(s.step(1), Some(None));
+        assert_eq!(s.step(-1), Some(Some(carried)));
+
+        loadout.0[4] = None;
+        s.replace(selectable(&loadout));
+        assert_eq!(s.pick(5), None);
+        assert_eq!(s.step(1), None);
+        assert_eq!(s.step(-1), None);
+        assert_eq!(s.pick(4), Some(Some(tools)));
+        s.replace(Vec::new());
+        assert_eq!(s.pick(4), None);
+        assert_eq!(s.active, 1);
+        assert_eq!(s.cursor, [0; 8]);
+
+        loadout.0[5] = Some(rifle.guid);
+        s.replace(selectable(&loadout));
+        assert_eq!(s.pick(5), Some(Some(rifle)));
     }
 
     #[test]
