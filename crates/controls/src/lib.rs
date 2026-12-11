@@ -50,6 +50,7 @@ mod radiomenu;
 mod cable;
 mod confine;
 mod menu_confirm;
+mod native_host;
 mod phone_call;
 #[cfg(not(test))]
 mod phone_hud;
@@ -592,16 +593,44 @@ mod game {
             return 0;
         }
         if msg == host::os::WM_MOUSEWHEEL {
-            let delta = i32::from(((wparam >> 16) as u16) as i16);
+            add_wheel(i32::from(((wparam >> 16) as u16) as i16));
+        }
+        let r = host::os::call_window_proc(OLD_WNDPROC.load(Ordering::Acquire), hwnd, msg, wparam, lparam);
+        crate::confine::after(hwnd, msg);
+        r
+    }
+
+    /// Wheel units (120 a notch, + up), as WM_MOUSEWHEEL has them.
+    fn add_wheel(delta: i32) {
+        if delta != 0 {
             let _ = WHEEL.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |sample| {
                 let steps = (sample as i32).saturating_add(delta.signum());
                 let units = ((sample >> 32) as i32).saturating_add(delta);
                 Some((u64::from(units as u32) << 32) | u64::from(steps as u32))
             });
         }
-        let r = host::os::call_window_proc(OLD_WNDPROC.load(Ordering::Acquire), hwnd, msg, wparam, lparam);
-        crate::confine::after(hwnd, msg);
-        r
+    }
+
+    /// When to try listening to the display server (again), ms; 0 = at once, MAX = it listens.
+    static NATIVE_START: AtomicU64 = AtomicU64::new(0);
+
+    /// The mouse on a native host (host::native): there are no window messages to take it from.
+    fn native_mouse(k: &mut Controls, now: u64) {
+        use host::native::pointer;
+        let at = NATIVE_START.load(Ordering::Relaxed);
+        if at != u64::MAX && now >= at {
+            let (next, l) = match pointer::start() {
+                Ok(how) => (u64::MAX, alloc::format!("MOUSE listening: {how}")),
+                Err(e) => (now + 10_000, alloc::format!("MOUSE not listening ({e}): no mouse; trying again in 10 s")),
+            };
+            NATIVE_START.store(next, Ordering::Relaxed);
+            k.log.line(&l);
+        }
+        pointer::poll();
+        let (dx, dy) = pointer::take_motion();
+        camera::add_counts(dx, dy);
+        add_wheel(pointer::take_wheel());
+        camera::SEEN.store(pointer::events() as i32, Ordering::Relaxed);
     }
 
     /// Set once the window subclass is in: (hwnd, previous window procedure), for the log.
@@ -1209,6 +1238,13 @@ mod game {
                         let attach: unsafe extern "system" fn(u8) = core::mem::transmute(base_now + ATTACH_DEVICE);
                         attach(dev);
                         k.kb_dev = dev;
+                        if host::native::on() {
+                            let l = match crate::native_host::filter_keys(base_now + KEYBOARD_DEVICE, base_now + MAPPER, base_now + 0x041C_94D0) {
+                                Ok(()) => String::from("KEYBIND the host's mouse keys (F13-F19) are kept from the game"),
+                                Err(e) => alloc::format!("KEYBIND WARNING: the host's mouse keys (F13-F19) reach the game ({e})"),
+                            };
+                            k.log.line(&l);
+                        }
                     }
                     k.kb_attached = true;
                     let l = alloc::format!("KEYBIND keyboard device id {dev} {}", if dev < 32 { "attached to the player's mapper" } else { "not registered: not attached" });
@@ -1581,8 +1617,11 @@ mod game {
 
         // Keys. The game's keyboard table has the keyboard (only while the game has focus);
         // mouse buttons come from Windows while the game's window is in front.
+        if host::native::on() {
+            native_mouse(k, now);
+        }
         let focus = host::os::focused_window();
-        if let Some(h) = focus {
+        if let Some(h) = focus.filter(|_| !host::native::on()) {
             hook_wheel(h);
         }
         // Scroll notches become key presses one at a time: each press lasts wheel_ms, then the key
@@ -1607,7 +1646,14 @@ mod game {
                 crate::menu::wheel_moved();
             }
         }
-        let table = host::keys::read_game_keyboard();
+        let mut table = host::keys::read_game_keyboard();
+        if host::native::on() {
+            for (code, down) in table.0.iter_mut().enumerate() {
+                if crate::native_host::mouse_key(code as u32) {
+                    *down = 0;
+                }
+            }
+        }
         let mut held: Vec<u16> = Vec::new();
         for &code in &k.keys {
             let down = match code {
@@ -2603,14 +2649,14 @@ mod game {
             );
             if d != k.diag_last {
                 let l = alloc::format!(
-                    "MOUSE input so far: {} WM_INPUT seen, {} moves read, {} reads failed (last {}), {} absolute (ignored); focus {}",
-                    d.0, d.1, d.2, camera::LAST_FAIL.load(Ordering::Relaxed), d.3, focus.is_some()
+                    "MOUSE input so far: {} {} seen, {} moves read, {} reads failed (last {}), {} absolute (ignored); focus {}",
+                    d.0, if host::native::on() { "events" } else { "WM_INPUT" }, d.1, d.2, camera::LAST_FAIL.load(Ordering::Relaxed), d.3, focus.is_some()
                 );
                 k.log.line(&l);
                 k.diag_last = d;
             } else if seen == 0 && !k.diag_warned && focus.is_some() && now > k.started_at + 15000 {
                 k.diag_warned = true;
-                k.log.line("MOUSE no WM_INPUT has reached the mod's window hook in 15 s (does the host pass raw mouse input? does the hook sit on the right window?)");
+                k.log.line(if host::native::on() { "MOUSE nothing has come from the display server in 15 s (click into the game's window once)" } else { "MOUSE no WM_INPUT has reached the mod's window hook in 15 s (does the host pass raw mouse input? does the hook sit on the right window?)" });
             }
         }
         k.ticks += 1;

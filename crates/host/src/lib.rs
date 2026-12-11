@@ -20,6 +20,7 @@ pub mod hook;
 pub mod lock;
 pub mod log;
 pub mod mem;
+pub mod native;
 pub mod win;
 
 pub mod game;

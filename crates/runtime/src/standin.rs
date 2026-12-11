@@ -6,6 +6,11 @@
 //! it), and nothing has to be patched. The original DLL, renamed
 //! `amd_fidelityfx_loader_xbox_original.dll`, is imported here, so the host maps and binds it too;
 //! each of its exports is a jump to the original's.
+//!
+//! PengVIn (a native Linux host) serves the FidelityFX loader itself when its FSR 4 is on and then
+//! never maps the file. It always maps `vcruntime140_1.dll`, so a second build (`--features
+//! pengvin`) stands in for that one the same way. That one starts truekeys on PengVIn only, and
+//! where it is mapped there the FidelityFX stand-in leaves the start to it.
 
 use core::ffi::c_void;
 
@@ -17,6 +22,7 @@ const BUILD_TIME_STAMP: u32 = 0x6AF7_83D4;
 const BUILD_IMAGE_SIZE: u32 = 0x0B06_D000;
 const BUILD_IMPORT_DIR: [u32; 2] = [0x0679_1AB4, 0x564];
 
+#[cfg(feature = "standin")]
 #[link(name = "amd_fidelityfx_loader_xbox_original", kind = "raw-dylib")]
 extern "C" {
     #[link_name = "ffxConfigure"]
@@ -29,6 +35,17 @@ extern "C" {
     fn original_dispatch();
     #[link_name = "ffxQuery"]
     fn original_query();
+}
+
+#[cfg(feature = "pengvin")]
+#[link(name = "vcruntime140_1_original", kind = "raw-dylib")]
+extern "C" {
+    #[link_name = "__CxxFrameHandler4"]
+    fn original_frame_handler4();
+    #[link_name = "__NLG_Dispatch2"]
+    fn original_nlg_dispatch2();
+    #[link_name = "__NLG_Return2"]
+    fn original_nlg_return2();
 }
 
 #[link(name = "api-ms-win-core-libraryloader-l1-2-0", kind = "raw-dylib")]
@@ -47,11 +64,48 @@ macro_rules! forward {
         }
     };
 }
-forward!(truekeys_ffx_configure, original_configure);
-forward!(truekeys_ffx_create_context, original_create_context);
-forward!(truekeys_ffx_destroy_context, original_destroy_context);
-forward!(truekeys_ffx_dispatch, original_dispatch);
-forward!(truekeys_ffx_query, original_query);
+#[cfg(feature = "standin")]
+mod exports {
+    use super::*;
+    forward!(truekeys_ffx_configure, original_configure);
+    forward!(truekeys_ffx_create_context, original_create_context);
+    forward!(truekeys_ffx_destroy_context, original_destroy_context);
+    forward!(truekeys_ffx_dispatch, original_dispatch);
+    forward!(truekeys_ffx_query, original_query);
+}
+#[cfg(feature = "pengvin")]
+mod exports {
+    use super::*;
+    forward!(truekeys_frame_handler4, original_frame_handler4);
+    forward!(truekeys_nlg_dispatch2, original_nlg_dispatch2);
+    forward!(truekeys_nlg_return2, original_nlg_return2);
+}
+
+/// Whether this copy is the one to start truekeys: the PengVIn build on PengVIn, the other one
+/// elsewhere (and on PengVIn when it is the only one there).
+unsafe fn ours_to_start() -> bool {
+    let native = truekeys_host::native::detect();
+    if cfg!(feature = "pengvin") {
+        return native;
+    }
+    !native || !is_truekeys(GetModuleHandleW(PENGVIN_SLOT.as_ptr()) as usize)
+}
+
+const PENGVIN_SLOT: [u16; 19] = {
+    let name = b"vcruntime140_1.dll\0";
+    let mut wide = [0u16; 19];
+    let mut i = 0;
+    while i < name.len() {
+        wide[i] = name[i] as u16;
+        i += 1;
+    }
+    wide
+};
+
+/// Whether the mapped DLL at `base` is truekeys' (its entry point's export).
+unsafe fn is_truekeys(base: usize) -> bool {
+    base != 0 && truekeys_host::win::exported(base, "truekeys_dll_main") != 0
+}
 
 /// Whether the image at `base` is the supported build (its mapped PE header).
 unsafe fn supported(base: usize) -> bool {
@@ -83,7 +137,7 @@ pub extern "system" fn truekeys_dll_main(_module: *mut c_void, reason: u32, _res
     if reason == DLL_PROCESS_ATTACH {
         // SAFETY: the host's GetModuleHandleW(NULL) gives the game's image; its header is mapped.
         let base = unsafe { GetModuleHandleW(core::ptr::null()) } as usize;
-        if base != 0 && unsafe { supported(base) && !patched(base) } {
+        if base != 0 && unsafe { ours_to_start() && supported(base) && !patched(base) } {
             // SAFETY: written once, before truekeys_start reads it, on the loading thread.
             unsafe { core::ptr::write_volatile(&raw mut TRUEKEYS_IMPORT_DIR, BUILD_IMPORT_DIR) };
             truekeys_start(base);

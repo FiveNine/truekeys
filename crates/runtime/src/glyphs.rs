@@ -959,7 +959,7 @@ unsafe extern "system" fn hint_pre_update(w: usize, b: usize) -> u64 {
         return r;
     }
     let tok_p = (w as *const u8).add(0x160).cast::<usize>().read_unaligned();
-    if tok_p < 0x10000 || truekeys_host::sys::query(tok_p).is_none_or(|q| !q.readable()) {
+    if tok_p < 0x10000 || !truekeys_host::sys::readable(tok_p) {
         return r;
     }
     let tok = c_text(tok_p as *const u8, 96);

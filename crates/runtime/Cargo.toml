@@ -15,6 +15,9 @@ crate-type = ["cdylib"]
 # the host maps it like the game's other DLLs, its DllMain starts truekeys on the unmodified game
 # exe, and its exports go on to the original (renamed `amd_fidelityfx_loader_xbox_original.dll`).
 standin = []
+# The same for PengVIn, a native Linux host that serves the FidelityFX loader itself: a stand-in for
+# `vcruntime140_1.dll` (original renamed `vcruntime140_1_original.dll`). Elsewhere it only forwards.
+pengvin = []
 # Test builds only: every hook through a jump stub (truekeys-host force-stubs).
 force-stubs = ["truekeys-host/force-stubs"]
 

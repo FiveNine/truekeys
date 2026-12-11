@@ -38,10 +38,19 @@ fn load() -> Result<Vec<u8>, String> {
 
 #[cfg(not(windows))]
 fn load() -> Result<Vec<u8>, String> {
-    let dll = miniz_oxide::inflate::decompress_to_vec_with_limit(STANDIN_DEFLATED, STANDIN_LEN)
-        .map_err(|_| "the truekeys DLL inside the installer is damaged".to_string())?;
-    if dll.len() != STANDIN_LEN {
-        return Err("the truekeys DLL inside the installer is damaged".into());
-    }
-    Ok(dll)
+    inflate(STANDIN_DEFLATED, STANDIN_LEN)
+}
+
+/// The stand-in DLL for PengVIn (a Linux host).
+#[cfg(not(windows))]
+pub fn pengvin() -> Result<Vec<u8>, String> {
+    inflate(PENGVIN_DEFLATED, PENGVIN_LEN)
+}
+
+#[cfg(not(windows))]
+fn inflate(deflated: &[u8], len: usize) -> Result<Vec<u8>, String> {
+    miniz_oxide::inflate::decompress_to_vec_with_limit(deflated, len)
+        .ok()
+        .filter(|dll| dll.len() == len)
+        .ok_or_else(|| "the truekeys DLL inside the installer is damaged".into())
 }

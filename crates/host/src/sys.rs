@@ -426,6 +426,15 @@ pub fn query(addr: usize) -> Option<Region> {
     Some(Region { base: u64_at(0), size: u64_at(24), committed: u32_at(32) == 0x1000, protect: u32_at(36), kind: u32_at(40) })
 }
 
+/// Whether the memory at `addr` can be read.
+pub fn readable(addr: usize) -> bool {
+    if crate::native::on() {
+        // There a query goes through the process's whole memory map.
+        return crate::os::read_memory(addr, &mut [0]);
+    }
+    query(addr).is_some_and(|q| q.readable())
+}
+
 /// Commits a read-write block exactly at `addr`.
 pub fn alloc_at(addr: usize, size: usize) -> bool {
     let f = win::VIRTUAL_ALLOC.get();
