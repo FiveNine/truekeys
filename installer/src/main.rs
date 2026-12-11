@@ -231,7 +231,7 @@ impl eframe::App for App {
 
             let st = status.and_then(|s| s.as_ref().ok());
             let can_install = st.is_some_and(|s| s.game.is_some() && describe(s).1);
-            let installed = st.is_some_and(|s| s.installed() || !s.patched_copies.is_empty());
+            let installed = st.is_some_and(Status::anything);
             let label = match st {
                 Some(s) if s.up_to_date() => "Reinstall",
                 Some(s) if s.installed() => "Update",

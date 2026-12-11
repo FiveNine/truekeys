@@ -29,8 +29,9 @@ Native keyboard & mouse controls for one console build of a game that PC hosts c
 
 To update, run a newer installer and press **Update**: your `truekeys.ini` gets the new default
 bindings and keeps every line you changed, added or removed (the old file stays as
-`truekeys.ini.before-<n>`). **Uninstall** puts the game's files back as they were and leaves your
-`truekeys.ini`.
+`truekeys.ini.before-<n>`). **Uninstall** puts the game's files back as they were and removes
+every file truekeys made: the icon library, `truekeys.ini` and its backups, and the logs. Copy
+`truekeys.ini` somewhere else first if you want to keep your bindings.
 
 What it does in the game folder:
 
