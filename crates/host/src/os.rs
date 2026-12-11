@@ -204,14 +204,22 @@ pub fn cursor_show() {
     CURSOR_SHOWS.fetch_add(n, core::sync::atomic::Ordering::Relaxed);
 }
 
+/// Moves the cursor to screen coordinates in physical pixels.
+pub fn set_cursor_pos(x: i32, y: i32) {
+    let pos = SET_CURSOR_POS.get();
+    if pos != 0 {
+        // SAFETY: SetCursorPos's documented signature.
+        in_pixels(|| unsafe { core::mem::transmute::<usize, extern "system" fn(i32, i32) -> i32>(pos)(x, y) });
+    }
+}
+
 /// Puts the cursor back as the host had it: hidden again, at the window's centre, and with `pin`
 /// held there.
 pub fn cursor_back(hwnd: Hwnd, pin: bool) {
     let (show, pos) = (SHOW_CURSOR.get(), SET_CURSOR_POS.get());
     if let (Some(r), true) = (client_on_screen(hwnd), pos != 0) {
         let (x, y) = ((r[0] + r[2]) / 2, (r[1] + r[3]) / 2);
-        // SAFETY: SetCursorPos's documented signature.
-        in_pixels(|| unsafe { core::mem::transmute::<usize, extern "system" fn(i32, i32) -> i32>(pos)(x, y) });
+        set_cursor_pos(x, y);
         if pin {
             set_clip(Some([x, y, x + 1, y + 1]));
         }
