@@ -600,7 +600,7 @@ mod game {
         }
         let r = host::os::call_window_proc(OLD_WNDPROC.load(Ordering::Acquire), hwnd, msg, wparam, lparam);
         crate::confine::after(hwnd, msg);
-        r
+        crate::confine::activation_result(msg, lparam, r)
     }
 
     /// Wheel units (120 a notch, + up), as WM_MOUSEWHEEL has them.
@@ -612,9 +612,6 @@ mod game {
                 Some((u64::from(units as u32) << 32) | u64::from(steps as u32))
             });
         }
-        let r = host::os::call_window_proc(OLD_WNDPROC.load(Ordering::Acquire), hwnd, msg, wparam, lparam);
-        crate::confine::after(hwnd, msg);
-        crate::confine::activation_result(msg, lparam, r)
     }
 
     /// When to try listening to the display server (again), ms; 0 = at once, MAX = it listens.
