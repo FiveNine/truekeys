@@ -29,6 +29,8 @@ mod hooks;
 #[cfg(not(test))]
 mod menu;
 mod meter;
+#[cfg_attr(test, allow(dead_code))]
+mod meditation;
 mod meter_font;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod toast;
@@ -325,6 +327,7 @@ mod game {
         /// Hidden mappings already looked at: (mapping, its source list then).
         lookup_seen: Vec<(usize, usize)>,
         mg_was: bool,
+        meditation: bool,
         mg_ptr: (f32, f32),
         /// The keyboard device's id (0xFF: not attached).
         kb_dev: u8,
@@ -1736,11 +1739,23 @@ mod game {
             slot.store(st, Ordering::Relaxed);
         }
         let seen = hooks::MINIGAME_FRAME.load(Ordering::Relaxed);
-        let minigame = seen != 0 && hooks::learn::frame().wrapping_sub(seen) <= 6;
-        if minigame != k.mg_was {
-            k.mg_was = minigame;
+        let frame = hooks::learn::frame();
+        let watch = state == "foot" && runtime::MEDITATION_GAUGES.lock().watching(frame, k.meditation);
+        hooks::learn::set_tracking(hooks::learn::MEDITATION_READS, watch);
+        let meditation = watch && hooks::learn::read_within(crate::meditation::RIGHT_X, 6)
+            && hooks::learn::read_within(crate::meditation::RIGHT_Y, 6);
+        if meditation != k.meditation {
+            k.meditation = meditation;
             k.mg_ptr = (0.0, 0.0);
-            let l = alloc::format!("MINIGAME {} ({state})", if minigame { "open: mouse = right stick, WASD = left stick ([minigame] keys too)" } else { "closed" });
+            let _ = camera::take();
+            k.log.line(if meditation { "MEDITATION balancing: mouse moves the right target" } else { "MEDITATION balancing ended" });
+        }
+        let lockpick = !meditation && seen != 0 && frame.wrapping_sub(seen) <= 6;
+        let minigame = meditation || lockpick;
+        if lockpick != k.mg_was {
+            k.mg_was = lockpick;
+            k.mg_ptr = (0.0, 0.0);
+            let l = alloc::format!("MINIGAME {} ({state})", if lockpick { "open: mouse = right stick, WASD = left stick ([minigame] keys too)" } else { "closed" });
             k.log.line(&l);
         }
         // The camera cable at the safe (cable.rs): looked for while the game reads its push / pull.
@@ -1996,7 +2011,7 @@ mod game {
             }
         }
         // The world map, the lockpick minigames and the cue ball have sections of their own, as layers.
-        for (on, n) in [(on_map, "map"), (minigame, "minigame"), (pool_ball, "pool_ball"), (pool_cue, "pool_cue")] {
+        for (on, n) in [(on_map, "map"), (lockpick, "minigame"), (pool_ball, "pool_ball"), (pool_cue, "pool_cue")] {
             if on && k.cfg.has_section(n) && !layers.iter().any(|l| l == n) {
                 layers.push(String::from(n));
             }
@@ -2364,7 +2379,7 @@ mod game {
         // opens it while held): the mouse's up / down sets the meter (up = more) and nothing else
         // gets the mouse meanwhile. The meter shows on screen while it is open.
         // Fishing uses Alt for the fast reel rate and owns it while the line is out.
-        let pressure_live = live && !k.fishing_active;
+        let pressure_live = live && !k.fishing_active && !meditation;
         // The safe drill, by what the game reads (meter.rs): watched while the triggers are in use
         // or asked for, and told only once the game has had the time to read everything it does.
         let hint_ms = runtime::trigger_hint_ms();
@@ -2450,8 +2465,12 @@ mod game {
             }
             k.mg_ptr = (x, y);
             // Stick axes: right is +, down is + (as the mouse).
-            for (i, v) in [(2usize, x), (3, y), (4, x), (5, y), (6, x), (7, y)] {
-                if let Some(id) = mg_ids[i] {
+            if meditation {
+                values.insert(crate::meditation::RIGHT_X, x);
+                values.insert(crate::meditation::RIGHT_Y, y);
+            } else {
+                for (id, v) in mg_ids[2..].iter().zip([x, y, x, y, x, y]) {
+                    let Some(id) = *id else { continue };
                     if v != 0.0 {
                         *values.entry(id).or_insert(0.0) += v;
                     }
@@ -3337,6 +3356,7 @@ mod game {
                 lbmaps: Vec::new(),
                 lookup_seen: Vec::new(),
                 mg_was: false,
+                meditation: false,
                 mg_ptr: (0.0, 0.0),
                 kb_dev: 0xFF,
                 virt_down: Vec::new(),
@@ -3499,6 +3519,13 @@ mod game {
         }
         /// When the game last asked for the button of SCRIPT_LT / SCRIPT_RT in a prompt or a gauge.
         static TRIGGER_HINT_MS: AtomicU64 = AtomicU64::new(0);
+
+        pub(super) static MEDITATION_GAUGES: host::lock::Lock<crate::meditation::Gauges> =
+            host::lock::Lock::new(crate::meditation::Gauges::new());
+
+        pub fn note_axis_gauges(component: usize, left: Option<&str>, right: Option<&str>) {
+            MEDITATION_GAUGES.lock().observe(component, left, right, hooks::learn::frame());
+        }
 
         pub fn note_trigger_hint() {
             TRIGGER_HINT_MS.store(sys::now_ms(), Ordering::Relaxed);
