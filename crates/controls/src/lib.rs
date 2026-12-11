@@ -330,6 +330,9 @@ mod game {
         kb_dev: u8,
         /// Keys the mod holds down in the game's input queue (key: targets, native mouse buttons).
         virt_down: Vec<u16>,
+        /// Held keys that don't open [talk] until they are let go: a mouse button it binds was already
+        /// held for the game when they went down.
+        talk_shut: Vec<u16>,
         picker_confirm: crate::picker::Confirm,
         picker_open: bool,
         picker_scan_at: u64,
@@ -2001,9 +2004,22 @@ mod game {
         for n in &layers {
             chain = k.cfg.with_layer(chain, n);
         }
+        // E doesn't open [talk] while the game already has a mouse button that it binds: that would
+        // let go of the button. In a taxi, the right mouse button held shows the driver's options and
+        // E held with it skips the ride (#43).
+        k.talk_shut.retain(|c| held.contains(c));
+        for &c in &held {
+            if k.down.get(&c).copied().unwrap_or(false) || k.talk_shut.contains(&c) {
+                continue;
+            }
+            if let Some(b) = k.cfg.talk_takes(&chain, c, &k.virt_down) {
+                k.talk_shut.push(c);
+                k.log.line(&alloc::format!("TALK not opened by {}: {} is already held", config::key_name(c), config::key_name(b)));
+            }
+        }
         // Held keys' layers, looked up with the toggled ones in front (a layer's key can name
         // another layer, e.g. [radio] Mouse2 = layer:radio_tabs).
-        let layer_keys: Vec<u16> = held.iter().copied().filter(|&c| !(phone_here && phone_mouse(c))).collect();
+        let layer_keys: Vec<u16> = held.iter().copied().filter(|&c| !(phone_here && phone_mouse(c)) && !k.talk_shut.contains(&c)).collect();
         let (with_held, held_layers) = k.cfg.with_held_layers(chain, &layers, &layer_keys);
         chain = with_held;
         layers.extend(held_layers);
@@ -3324,6 +3340,7 @@ mod game {
                 mg_ptr: (0.0, 0.0),
                 kb_dev: 0xFF,
                 virt_down: Vec::new(),
+                talk_shut: Vec::new(),
                 picker_confirm: Default::default(),
                 picker_open: false,
                 picker_scan_at: 0,

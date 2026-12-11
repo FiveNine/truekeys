@@ -824,6 +824,14 @@ impl Config {
         }
     }
 
+    /// The mouse button of `down` (held for the game now) that `key` would let go of by opening
+    /// [talk], whose clicks are the replies. Only that layer: the radio menu's Mouse2 is meant to
+    /// take over a button that is already held.
+    pub fn talk_takes(&self, chain: &[usize], key: u16, down: &[u16]) -> Option<u16> {
+        let opens = self.lookup(chain, key)?.iter().any(|t| !t.toggle && matches!(&t.what, What::Layer(n) if n == "talk"));
+        down.iter().copied().find(|&c| opens && c != key && is_mouse_button(c) && self.binds_in("talk", c))
+    }
+
     /// `chain` with the [wheel] section in front (used while a key holds the pad's LB, the weapon
     /// wheel button), if the file has one.
     pub fn with_wheel(&self, mut chain: Vec<usize>) -> Vec<usize> {
@@ -1047,6 +1055,31 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
         assert_eq!(down[0].what, What::Level(-0.05));
         let (_, notes) = Config::parse("[car]\nW = level:0 level:x level:+2\n");
         assert_eq!(notes.len(), 3, "{notes:?}");
+    }
+
+    #[test]
+    fn talk_leaves_a_mouse_button_held_before_it() {
+        let (c, _) = Config::parse(include_str!("../../../config/truekeys.ini"));
+        let key = |n: &str| key_code(n).unwrap();
+        let (e, rmb) = (key("E"), key("Mouse2"));
+        // In a taxi: right mouse button (the driver's options), then E (skip the ride) (#43).
+        for state in ["passenger", "car"] {
+            let chain = c.chain(state, false);
+            assert_eq!(c.talk_takes(&chain, e, &[rmb]), Some(rmb));
+            // E first: the clicks after it are the replies.
+            assert_eq!(c.talk_takes(&chain, e, &[]), None);
+            assert_eq!(c.talk_takes(&chain, key("W"), &[rmb]), None);
+            assert_eq!(c.with_held_layers(chain, &[], &[e]).1, ["talk"]);
+        }
+        // G talks to the driver there, as on foot; H is the negative reply.
+        for (k, action) in [("G", "INTERACT_LOCKON_POS"), ("H", "INTERACT_LOCKON_NEG")] {
+            let targets = c.lookup(&c.chain("passenger", false), key(k)).unwrap();
+            assert!(targets.iter().any(|t| matches!(&t.what, What::Action(n, ..) if n == action)), "{k}");
+        }
+        // On foot: the radio menu still takes the aim button over, and E has no layer.
+        let foot = c.chain("foot", true);
+        assert_eq!(c.talk_takes(&foot, key("Left"), &[rmb]), None);
+        assert_eq!(c.talk_takes(&foot, e, &[rmb]), None);
     }
 
     #[test]
