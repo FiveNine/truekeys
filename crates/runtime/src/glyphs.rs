@@ -744,9 +744,11 @@ unsafe extern "system" fn gauge_icon(gauges: usize, slot: u8, icon: u32) {
 }
 
 unsafe fn gauge_key(base: usize, component: usize, slot: usize, icon: u32) -> Option<u32> {
-    let token = gauge_token(base, component, slot)?;
-    let other = gauge_token(base, component, 1 - slot).and_then(|t| token_action(&t)).unwrap_or_default();
-    let action = token_action(&token);
+    let tokens = [gauge_token(base, component, 0), gauge_token(base, component, 1)];
+    truekeys_controls::runtime::note_axis_gauges(component, tokens[0].as_deref(), tokens[1].as_deref());
+    let token = tokens[slot].as_deref()?;
+    let other = tokens[1 - slot].as_deref().and_then(token_action).unwrap_or_default();
+    let action = token_action(token);
     if action.as_deref().is_some_and(icons::is_script_trigger) {
         truekeys_controls::runtime::note_trigger_hint();
     }
@@ -759,9 +761,9 @@ unsafe fn gauge_key(base: usize, component: usize, slot: usize, icon: u32) -> Op
             Some(a) => {
                 let meter = st.cfg.pressure_key.is_some() && st.cfg.pressure_actions.iter().any(|p| p == a);
                 let pair = if meter { trigger_pair_icon(a, &other, key_now(st, a)) } else { None };
-                pair.or_else(|| keycap_for(st, a, &token))
+                pair.or_else(|| keycap_for(st, a, token))
             }
-            None => group_icon(&token),
+            None => group_icon(token),
         }
     };
     log_once(&alloc::format!("gauge {slot} {token} {shown:?}"), format_args!("keycaps: gauge {slot} asks for {token:?} ({}): the game's icon {icon} -> {shown:?}", action.as_deref().unwrap_or("-")));
