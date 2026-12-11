@@ -3156,10 +3156,9 @@ mod game {
             fallback(k);
             return;
         }
-        if k.slots.buckets.iter().all(Vec::is_empty) {
-            if let Some(l) = k.slots.sync(base, now) {
-                k.log.line(&l);
-            }
+        // A drop, swap or character change can happen between the periodic inventory scans.
+        if let Some(l) = k.slots.sync(base, now) {
+            k.log.line(&l);
         }
         k.slots.follow();
         let pick = match op {
@@ -3171,6 +3170,7 @@ mod game {
             Some(item) => {
                 let r = crate::weapons::equip(base, item);
                 let l = match item {
+                    Some(i) if r.is_none() => alloc::format!("WEAPON key {} skipped {:08x} (already in hand or unavailable)", k.slots.active, i.weapon),
                     Some(i) => alloc::format!("WEAPON key {} -> {:08x} (equip returned {r:?})", k.slots.active, i.weapon),
                     None => alloc::format!("WEAPON unarmed (equip returned {r:?})"),
                 };
