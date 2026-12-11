@@ -601,7 +601,7 @@ mod game {
         }
         let r = host::os::call_window_proc(OLD_WNDPROC.load(Ordering::Acquire), hwnd, msg, wparam, lparam);
         crate::confine::after(hwnd, msg);
-        r
+        crate::confine::activation_result(msg, lparam, r)
     }
 
     /// Set once the window subclass is in: (hwnd, previous window procedure), for the log.
@@ -1613,7 +1613,7 @@ mod game {
             let down = match code {
                 config::WHEEL_UP => now < k.wheel_until[0],
                 config::WHEEL_DOWN => now < k.wheel_until[1],
-                c if config::is_mouse_button(c) => focus.is_some() && host::os::async_key_down(i32::from(c)),
+                c if config::is_mouse_button(c) => focus.is_some() && crate::confine::key_down(c),
                 // Extended keys: also as the OS has them (some hosts give the game their scan codes
                 // without the 0xE0, so the game's table has them as numpad keys).
                 c @ (0x21..=0x28 | 0x2D | 0x2E) => {
@@ -2390,7 +2390,7 @@ mod game {
             k.log.line(if k.rings.up { "DRILL gauges up: meter opened, split, from 0%" } else { "DRILL gauges gone" });
         }
         let pressure_key = pressure_live
-            && k.cfg.pressure_key.is_some_and(|p| held.contains(&p) || (focus.is_some() && host::os::async_key_down(i32::from(p))));
+            && k.cfg.pressure_key.is_some_and(|p| held.contains(&p) || (focus.is_some() && crate::confine::key_down(p)));
         let (pressure_dx, pressure_dy) = if pressure_live && (pressure_key || k.pressure_toggle.latched) {
             camera::NATIVE_ON.store(false, Ordering::Release);
             camera::take()

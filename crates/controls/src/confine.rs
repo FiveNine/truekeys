@@ -13,6 +13,43 @@
 /// Left, top, right, bottom (the last two just outside), in screen pixels.
 pub type Rect = [i32; 4];
 
+/// Activation may deliver WM_ACTIVATE and WM_SETFOCUS for the same return. Snapshot held
+/// buttons only once: a new click after that return must still work.
+#[derive(Default)]
+struct Refocus {
+    away: bool,
+    blocked: u8,
+    pull_inside: bool,
+}
+
+impl Refocus {
+    const fn new() -> Self {
+        Self { away: false, blocked: 0, pull_inside: false }
+    }
+
+    fn leave(&mut self) {
+        self.away = true;
+        self.pull_inside = false;
+        self.blocked = 0;
+    }
+
+    fn enter(&mut self, held: u8, confine: bool) {
+        if self.away {
+            self.away = false;
+            self.pull_inside = confine;
+            self.blocked = if confine { held } else { 0 };
+        }
+    }
+
+    fn button(&mut self, vk: u16, down: bool) -> bool {
+        let bit = 1u8 << vk;
+        if !down {
+            self.blocked &= !bit;
+        }
+        down && !self.away && self.blocked & bit == 0
+    }
+}
+
 /// A pin: a clip a few pixels wide, as hosts set for the mouse look.
 pub fn pinned(r: Rect) -> bool {
     r[2] - r[0] <= 4 || r[3] - r[1] <= 4
@@ -121,8 +158,11 @@ mod window {
     /// The mouse pressed the window's frame: free until it is back over the game's picture.
     static FRAME: AtomicBool = AtomicBool::new(false);
     static LAST_INPUT: AtomicU64 = AtomicU64::new(0);
+    static FOCUS: host::lock::Lock<Refocus> = host::lock::Lock::new(Refocus::new());
 
     const WM_ACTIVATE: u32 = 0x0006;
+    const WM_SETFOCUS: u32 = 0x0007;
+    const WM_ACTIVATEAPP: u32 = 0x001C;
     const WM_KILLFOCUS: u32 = 0x0008;
     const WM_MOUSEACTIVATE: u32 = 0x0021;
     const WM_NCLBUTTONDOWN: u32 = 0x00A1;
@@ -133,14 +173,54 @@ mod window {
     const WM_EXITSIZEMOVE: u32 = 0x0232;
     const HTCLIENT: isize = 1;
 
+    pub fn key_down(vk: u16) -> bool {
+        let down = os::async_key_down(i32::from(vk));
+        if crate::config::is_mouse_button(vk) { FOCUS.lock().button(vk, down) } else { down }
+    }
+
+    /// Keep a host's decision not to activate, and leave the title bar and borders to Windows.
+    pub fn activation_result(msg: u32, lparam: isize, result: isize) -> isize {
+        if CONFINE.load(Relaxed) && msg == WM_MOUSEACTIVATE && lparam & 0xFFFF == HTCLIENT && result == 1 {
+            2 // MA_ACTIVATEANDEAT
+        } else {
+            result
+        }
+    }
+
     /// Before the host's and the game's own handling of a message.
     pub fn before(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) {
         match msg {
-            WM_KILLFOCUS => let_go(),
-            WM_ACTIVATE if wparam & 0xFFFF == 0 => let_go(),
+            WM_KILLFOCUS | WM_ACTIVATEAPP | WM_ACTIVATE
+                if msg == WM_KILLFOCUS || wparam & 0xFFFF == 0 => {
+                    FOCUS.lock().leave();
+                    let_go();
+                }
+            WM_SETFOCUS | WM_ACTIVATE => {
+                if msg == WM_ACTIVATE && wparam & 0xFFFF == 1 {
+                    // Keyboard activation (Alt+Tab), even if the last click was on a border.
+                    FRAME.store(false, Relaxed);
+                }
+                let mut held = 0;
+                for vk in [1, 2, 4, 5, 6] {
+                    if os::async_key_down(vk) { held |= 1 << vk; }
+                }
+                FOCUS.lock().enter(held, CONFINE.load(Relaxed));
+                check(hwnd);
+            }
             // The window was clicked to the front by its title bar or an edge: pulling the cursor
             // off it would make it impossible to move or close the window.
-            WM_MOUSEACTIVATE if lparam & 0xFFFF != HTCLIENT => FRAME.store(true, Relaxed),
+            WM_MOUSEACTIVATE => FRAME.store(lparam & 0xFFFF != HTCLIENT, Relaxed),
+            // Catch a release and a fresh press between two game frames.
+            0x0202 | 0x0205 | 0x0208 | 0x020C => {
+                let vk = match msg {
+                    0x0202 => 1, // WM_LBUTTONUP
+                    0x0205 => 2, // WM_RBUTTONUP
+                    0x0208 => 4, // WM_MBUTTONUP
+                    _ if wparam >> 16 == 1 => 5, // WM_XBUTTONUP
+                    _ => 6,
+                };
+                FOCUS.lock().button(vk, false);
+            }
             WM_NCLBUTTONDOWN => FRAME.store(true, Relaxed),
             WM_ENTERSIZEMOVE | WM_ENTERMENULOOP => {
                 MODAL.store(true, Relaxed);
@@ -174,14 +254,14 @@ mod window {
     }
 
     fn check(hwnd: Hwnd) {
+        if FOCUS.lock().away || !os::in_front(hwnd) || MODAL.load(Relaxed) {
+            return;
+        }
         let want = WANT_OUT.load(Relaxed);
         if !want && OUT.swap(false, Relaxed) {
             // The menu closed: hidden again, and pinned to the centre if the host had it there.
             let pin = STATE.lock().take_pin();
             os::cursor_back(hwnd, pin);
-        }
-        if !os::in_front(hwnd) || MODAL.load(Relaxed) {
-            return;
         }
         let Some(client) = os::client_on_screen(hwnd) else { return };
         if FRAME.load(Relaxed) {
@@ -204,6 +284,16 @@ mod window {
                 STATE.lock().set(now, client, got);
             }
         }
+        // Windows sometimes delays a new clip on activation. Put an outside cursor back
+        // inside once, without waiting for a mouse move or a click on the other monitor.
+        let pull_inside = core::mem::take(&mut FOCUS.lock().pull_inside);
+        if pull_inside && CONFINE.load(Relaxed) && os::in_front(hwnd) {
+            if let Some([x, y]) = os::cursor_pos() {
+                if x < client[0] || x >= client[2] || y < client[1] || y >= client[3] {
+                    os::set_cursor_pos((client[0] + client[2]) / 2, (client[1] + client[3]) / 2);
+                }
+            }
+        }
         // Shown once per menu, and again when the host pinned (and hid) it meanwhile.
         if want && (!OUT.swap(true, Relaxed) || unpins) {
             os::cursor_show();
@@ -214,6 +304,24 @@ mod window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn return_with_buttons_down_requires_a_release_per_button() {
+        let mut focus = Refocus::new();
+        focus.leave();
+        assert!(!focus.button(1, true));
+        focus.enter((1 << 1) | (1 << 2), true);
+        assert!(focus.pull_inside);
+        assert!(!focus.button(2, true));
+        assert!(!focus.button(1, false));
+        focus.enter(1 << 1, true); // duplicate activation
+        assert!(focus.button(1, true));
+        assert!(!focus.button(2, true));
+        focus.leave();
+        focus.enter(1 << 1, false);
+        assert!(!focus.pull_inside);
+        assert!(focus.button(1, true));
+    }
 
     /// Two monitors, the second to the left of the main one.
     const DESKTOP: Rect = [-1920, 0, 2560, 1440];
