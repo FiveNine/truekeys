@@ -670,22 +670,36 @@ pub static FALLBACK_STEPS: AtomicU32 = AtomicU32::new(0);
 static READS_SKIPPED: AtomicU32 = AtomicU32::new(0);
 /// Without a pad update this long, a fallback runs the step.
 const PAD_QUIET_US: u64 = 250_000;
-/// The fallbacks ask many times a frame: at most one step per 5 ms.
-const FALLBACK_STEP_GAP_US: u64 = 5_000;
+/// The game frame the fallback last stepped in (camera::frame).
+static FALLBACK_GAME_FRAME: AtomicU32 = AtomicU32::new(0);
+/// Should the game's frame number stop moving, the fallback still steps this often.
+const FALLBACK_STALL_US: u64 = 100_000;
 
 /// The pad update the step hangs on isn't always called: on PengVIn, loaded into the world, the
 /// game can skip it for a whole session (no keys, no mouse; a menu sometimes brings it back).
 /// While it is quiet, code the game runs every frame runs the step instead: the gameplay camera's
 /// look input (camera.rs) and the game's action reads (menus too: with the step stopped in the
 /// pause menu, the Esc that opened it stayed pressed as the menu's back and closed it at once).
+///
+/// One step per game frame at most: each step moves the actions' "now" into "previous", so a
+/// second step inside one frame made a new press read as already held and the game missed it
+/// (clicks and taps that worked only now and then).
 pub fn fallback_frame() {
     let hook = FRAME_HOOK.load(Ordering::Acquire);
     if hook == 0 {
         return;
     }
     let now = host::sys::now_us();
-    if now.saturating_sub(PAD_STEP_US.load(Ordering::Relaxed)) < PAD_QUIET_US
-        || now.saturating_sub(FALLBACK_STEP_US.load(Ordering::Relaxed)) < FALLBACK_STEP_GAP_US
+    if now.saturating_sub(PAD_STEP_US.load(Ordering::Relaxed)) < PAD_QUIET_US {
+        return;
+    }
+    // SAFETY: BASE is the mapped supported image (set before the hooks go in).
+    let frame = unsafe { crate::camera::frame(BASE.load(Ordering::Relaxed)) };
+    let since = now.saturating_sub(FALLBACK_STEP_US.load(Ordering::Relaxed));
+    // Only one caller takes this frame (the camera and the reads can be on different threads).
+    let last = FALLBACK_GAME_FRAME.load(Ordering::Relaxed);
+    if last == frame && since < FALLBACK_STALL_US
+        || FALLBACK_GAME_FRAME.compare_exchange(last, frame, Ordering::AcqRel, Ordering::Relaxed).is_err()
     {
         return;
     }
