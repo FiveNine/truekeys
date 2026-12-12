@@ -10,6 +10,9 @@
 //! PengVIn (a native Linux host) doesn't load that DLL while its FSR 4 is on, so for it a second
 //! stand-in takes the place of `vcruntime140_1.dll`, and two of PengVIn's settings change
 //! (pengvin.rs).
+//!
+//! VODKA (a larp-based host) has its own keyboard and mouse mode, switched off with one line of its
+//! bindings file; `vodka = on` in truekeys.ini has the plug-in check the file VODKA uses (vodka.rs).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,6 +21,7 @@ use crate::hash;
 use crate::ini;
 use crate::payload;
 use crate::pengvin;
+use crate::vodka;
 
 /// The supported build's exe (SHA-256).
 pub const GAME_SHA256: &str = "e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993";
@@ -64,6 +68,8 @@ pub struct Status {
     pub runtime_kept: bool,
     /// Exes an older truekeys (the patcher) made: no longer needed.
     pub patched_copies: Vec<PathBuf>,
+    /// truekeys.ini says the game runs under VODKA (`vodka = on`).
+    pub vodka: bool,
     /// Every other file truekeys puts in the folder (`truekeys*`, the icon library, temporary
     /// files): the bindings and their backups, the logs, the dev tools' dumps.
     pub files: Vec<PathBuf>,
@@ -162,6 +168,7 @@ pub fn inspect(dir: &Path) -> std::io::Result<Status> {
         runtime_kept: dir.join(RUNTIME_ORIGINAL).is_file()
             && sha256_file(&dir.join(RUNTIME_ORIGINAL)).is_ok_and(|h| h == RUNTIME_SHA256),
         patched_copies,
+        vodka: fs::read_to_string(dir.join(INI)).is_ok_and(|t| vodka::ini_on(&t)),
         files,
     })
 }
@@ -236,8 +243,8 @@ fn uninstall_pengvin(dir: &Path, st: &Status, config: Option<&Path>, log: &mut V
 
 /// Installs (or updates) truekeys into `dir`; `on_pengvin`: for PengVIn too (`config`: its
 /// settings file), or not, and then that part is taken out if it was there; `None` leaves it as the
-/// folder has it. `log` gets a line per step.
-pub fn install(dir: &Path, on_pengvin: Option<bool>, config: Option<&Path>, log: &mut Vec<String>) -> Result<(), String> {
+/// folder has it. `on_vodka`: the same for VODKA. `log` gets a line per step.
+pub fn install(dir: &Path, on_pengvin: Option<bool>, on_vodka: Option<bool>, config: Option<&Path>, log: &mut Vec<String>) -> Result<(), String> {
     let err = |what: &str, e: std::io::Error| format!("{what}: {e}");
     let st = inspect(dir).map_err(|e| err("reading the folder", e))?;
     let Some(game) = &st.game else {
@@ -308,6 +315,22 @@ pub fn install(dir: &Path, on_pengvin: Option<bool>, config: Option<&Path>, log:
             file_name(game)
         ));
     }
+    // VODKA: after the bindings file is there and upgraded (the option is one of its lines).
+    let vodka_on = on_vodka.unwrap_or(st.vodka);
+    if vodka_on || st.vodka {
+        let user = fs::read_to_string(&ini_path).map_err(|e| err("reading truekeys.ini", e))?;
+        let set = vodka::set_ini(&user, vodka_on);
+        if set != user {
+            write_file(&ini_path, set.as_bytes()).map_err(|e| err("writing truekeys.ini", e))?;
+        }
+    }
+    if vodka_on {
+        vodka::switch_off_in(dir, log)?;
+        log.push(format!("VODKA: set up ({INI}: vodka = on)"));
+    } else if st.vodka {
+        vodka::switch_back_in(dir, log)?;
+        log.push(format!("VODKA: no longer set up ({INI}: vodka = off)"));
+    }
     #[cfg(not(windows))]
     if on_pengvin.unwrap_or(st.pengvin()) {
         install_pengvin(dir, &st, config, log)?;
@@ -348,6 +371,10 @@ pub fn uninstall(dir: &Path, config: Option<&Path>, log: &mut Vec<String>) -> Re
         _ => log.push("truekeys isn't installed here (the game's FidelityFX loader is as it was)".into()),
     }
     if let Err(e) = uninstall_pengvin(dir, &st, config, log) {
+        fail(e, log);
+    }
+    // VODKA's bindings file: put back whether or not truekeys.ini still says so (it may be gone).
+    if let Err(e) = vodka::switch_back_in(dir, log) {
         fail(e, log);
     }
     for p in st.patched_copies.iter().chain(&st.files) {
@@ -394,7 +421,7 @@ mod tests {
         let d = folder("nogame");
         fs::write(d.join("other.exe"), b"not the game").unwrap();
         let mut log = Vec::new();
-        assert!(install(&d, None, None, &mut log).unwrap_err().contains("no supported game"));
+        assert!(install(&d, None, None, None, &mut log).unwrap_err().contains("no supported game"));
         assert!(!d.join(LOADER).exists());
         fs::remove_dir_all(&d).unwrap();
     }
@@ -477,7 +504,7 @@ mod tests {
         let d = folder("pengvin-slot");
         let config = d.join("config/config.toml");
         let (slot, kept) = (d.join(RUNTIME), d.join(RUNTIME_ORIGINAL));
-        let state = |runtime, runtime_kept| Status { game: None, loader: Loader::Missing, original_kept: false, runtime, runtime_kept, patched_copies: vec![], files: vec![] };
+        let state = |runtime, runtime_kept| Status { game: None, loader: Loader::Missing, original_kept: false, runtime, runtime_kept, patched_copies: vec![], vodka: false, files: vec![] };
         let mut log = Vec::new();
         // Another file in the slot: left alone, and PengVIn's settings too.
         fs::write(&slot, b"the game's own").unwrap();

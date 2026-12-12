@@ -66,6 +66,28 @@ X11). PengVIn keeps the pointer hidden and locked to the window, so menus and th
 arrow: the item under truekeys' own pointer lights up as you move. PengVIn's keys for letting go of
 the mouse, F2 and the key left of 1, still work.
 
+### VODKA
+
+[VODKA](https://github.com/skuza-oss/vodka) has a keyboard and mouse mode of its own (a pretend
+controller from your keys, mouse look, its own key prompts). It changes the same places in the game
+as truekeys, so the two fight. Tick **I use VODKA** in the installer (without a window:
+`--install <game folder> --vodka`) to switch VODKA's mode off. It is off unless you pick it, and
+an update keeps your choice; untick it (`--no-vodka`) to take it out again. That does two things,
+and **Uninstall** takes both back:
+
+- `Enabled = 0` in `bindings.ini` in the game folder, which is where VODKA keeps its bindings. Only
+  that one line changes, with a comment holding the line that was there.
+- `vodka = on` in `truekeys.ini`. With it, truekeys checks the bindings file VODKA really uses each
+  time the game starts (VODKA's launcher passes it to the game). If you picked another bindings file
+  in VODKA's launcher, or switched VODKA's mode back on in its menu, truekeys switches it off there
+  and shows a note in the game asking you to restart once.
+
+Your keys stay in `truekeys.ini`. Don't point VODKA's bindings file setting at `truekeys.ini`: the
+two files look alike but mean different things, and VODKA stops with an error such as
+`bindings.ini line 95: invalid key: Unsupported key binding: PING`.
+
+Without the option, `truekeys-run<N>.log` says when VODKA's mode is on.
+
 ### Antivirus warnings
 
 The installer isn't code-signed yet, and a plug-in that stands in for a game DLL, patches the game's

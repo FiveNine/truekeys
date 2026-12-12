@@ -9,6 +9,7 @@ mod fonts;
 mod hash;
 mod payload;
 mod pengvin;
+mod vodka;
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -19,8 +20,9 @@ use crate::core::{Loader, Status};
 
 fn main() -> eframe::Result<()> {
     // `truekeys-installer --install <dir>` / `--uninstall <dir>` / `--status <dir>`: the same
-    // without a window (scripts, a terminal). --install takes --pengvin / --no-pengvin after the
-    // folder; without either, that part stays as the folder has it (a new install: not set up).
+    // without a window (scripts, a terminal). --install takes --pengvin / --no-pengvin and --vodka /
+    // --no-vodka after the folder; without them, those parts stay as the folder has them (a new
+    // install: not set up).
     let args: Vec<String> = std::env::args().skip(1).collect();
     // `--fonts` (Windows): which system fonts the window would use (it carries none of its own).
     #[cfg(windows)]
@@ -37,14 +39,17 @@ fn main() -> eframe::Result<()> {
         let dir = Path::new(dir);
         let mut log = Vec::new();
         let config = pengvin::config();
-        let result = match (flag.as_str(), rest.iter().map(String::as_str).collect::<Vec<_>>().as_slice()) {
-            ("--install", []) => core::install(dir, None, config.as_deref(), &mut log),
-            ("--install", ["--pengvin"]) if cfg!(windows) => Err("PengVIn is a Linux host: use the Linux installer".into()),
-            ("--install", ["--pengvin"]) => core::install(dir, Some(true), config.as_deref(), &mut log),
-            ("--install", ["--no-pengvin"]) => core::install(dir, Some(false), config.as_deref(), &mut log),
+        let usage = "--install, --uninstall or --status, then the game folder; after --install's: --pengvin or --no-pengvin, --vodka or --no-vodka";
+        let result = match (flag.as_str(), rest) {
+            ("--install", options) => install_options(options).and_then(|(pengvin, vodka)| {
+                if cfg!(windows) && pengvin == Some(true) {
+                    return Err("PengVIn is a Linux host: use the Linux installer".into());
+                }
+                core::install(dir, pengvin, vodka, config.as_deref(), &mut log)
+            }),
             ("--uninstall", []) => core::uninstall(dir, config.as_deref(), &mut log),
             ("--status", []) => core::inspect(dir).map(|s| log.push(describe(&s).0)).map_err(|e| e.to_string()),
-            (_, rest) => Err(format!("unknown option {} (--install, --uninstall or --status, then the game folder; after --install's: --pengvin or --no-pengvin)", rest.first().unwrap_or(&flag.as_str()))),
+            (_, rest) => Err(format!("unknown option {} ({usage})", rest.first().map_or(flag.as_str(), String::as_str))),
         };
         for line in &log {
             println!("{line}");
@@ -97,13 +102,33 @@ fn attach_console() {
 #[cfg(not(windows))]
 fn attach_console() {}
 
+/// --install's options: (PengVIn, VODKA), each `None` when not given.
+fn install_options(options: &[String]) -> Result<(Option<bool>, Option<bool>), String> {
+    let (mut pengvin, mut vodka) = (None, None);
+    for o in options {
+        match o.as_str() {
+            "--pengvin" => pengvin = Some(true),
+            "--no-pengvin" => pengvin = Some(false),
+            "--vodka" => vodka = Some(true),
+            "--no-vodka" => vodka = Some(false),
+            _ => return Err(format!("unknown option {o} (after --install's folder: --pengvin or --no-pengvin, --vodka or --no-vodka)")),
+        }
+    }
+    Ok((pengvin, vodka))
+}
+
 /// A status in words, and whether it is good news.
 fn describe(s: &Status) -> (String, bool) {
     let Some(game) = &s.game else {
         return ("No supported game exe in this folder. Pick the folder that has the game's .exe.".into(), false);
     };
     let game = core::file_name(game);
-    let pengvin = if s.pengvin() { " It is set up for PengVIn too." } else { "" };
+    let pengvin = match (s.pengvin(), s.vodka) {
+        (true, true) => " It is set up for PengVIn and VODKA too.",
+        (true, false) => " It is set up for PengVIn too.",
+        (false, true) => " It is set up for VODKA too.",
+        (false, false) => "",
+    };
     match s.loader {
         Loader::Truekeys { current: true } => (format!("truekeys is installed and up to date ({game}).{pengvin}"), true),
         Loader::Truekeys { current: false } => (format!("An older truekeys is installed ({game}). Update to this version.{pengvin}"), true),
@@ -132,6 +157,8 @@ struct App {
     /// Set up for PengVIn too, once the user has picked (shown on Linux). Until then: as the folder
     /// has it.
     pengvin: Option<bool>,
+    /// The same for VODKA (shown everywhere).
+    vodka: Option<bool>,
     status: Option<Result<Status, String>>,
     log: Vec<String>,
     busy: Option<mpsc::Receiver<Done>>,
@@ -139,7 +166,7 @@ struct App {
 
 impl App {
     fn new() -> Self {
-        App { folder: String::new(), pengvin: None, status: None, log: Vec::new(), busy: None }
+        App { folder: String::new(), pengvin: None, vodka: None, status: None, log: Vec::new(), busy: None }
     }
 
     fn run(&mut self, job: Job, ctx: &egui::Context) {
@@ -147,13 +174,14 @@ impl App {
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
         let on_pengvin = self.pengvin;
+        let on_vodka = self.vodka;
         std::thread::spawn(move || {
             let mut log = Vec::new();
             let config = pengvin::config();
             let config = config.as_deref();
             let error = match job {
                 Job::Inspect => None,
-                Job::Install => core::install(&dir, on_pengvin, config, &mut log).err(),
+                Job::Install => core::install(&dir, on_pengvin, on_vodka, config, &mut log).err(),
                 Job::Uninstall => core::uninstall(&dir, config, &mut log).err(),
             };
             let status = core::inspect(&dir).map_err(|e| format!("can't read {}: {e}", dir.display()));
@@ -244,6 +272,15 @@ impl eframe::App for App {
                     .on_hover_text("Puts a second file in the game folder and switches PengVIn's own keyboard and mouse mode off in its config.toml. Uninstall, or Install without this, puts both back. Other hosts don't need it and aren't affected.");
                 if picked.changed() {
                     self.pengvin = Some(on);
+                }
+                ui.add_space(6.0);
+            }
+            {
+                let mut on = self.vodka.unwrap_or(st.is_some_and(|s| s.vodka));
+                let picked = ui.add_enabled(!busy, egui::Checkbox::new(&mut on, "I use VODKA"))
+                    .on_hover_text("Switches VODKA's own keyboard and mouse mode off (Enabled = 0 in its bindings.ini), so truekeys' keys and mouse are the only ones. If VODKA's launcher uses another bindings file, truekeys switches it off there at the first start and asks for one restart. Uninstall, or Install without this, puts it back. Other hosts don't need it.");
+                if picked.changed() {
+                    self.vodka = Some(on);
                 }
                 ui.add_space(6.0);
             }

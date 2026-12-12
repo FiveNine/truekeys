@@ -7,6 +7,7 @@ use crate::win::{self, Lazy};
 static MOVE_FILE_EX_W: Lazy = Lazy::new("kernel32.dll", "MoveFileExW");
 static DELETE_FILE_W: Lazy = Lazy::new("kernel32.dll", "DeleteFileW");
 static FLUSH_FILE_BUFFERS: Lazy = Lazy::new("kernel32.dll", "FlushFileBuffers");
+static GET_ENVIRONMENT_VARIABLE_W: Lazy = Lazy::new("kernel32.dll", "GetEnvironmentVariableW");
 
 const GENERIC_WRITE: u32 = 0x4000_0000;
 const FILE_SHARE_READ: u32 = 1;
@@ -54,6 +55,12 @@ impl WidePath {
         let mut v = self.0.clone();
         v.pop();
         v.extend(suffix.encode_utf16());
+        v.push(0);
+        WidePath(v)
+    }
+    /// A path from UTF-16 units (no terminating null).
+    pub fn from_units(units: &[u16]) -> Self {
+        let mut v = units.to_vec();
         v.push(0);
         WidePath(v)
     }
@@ -329,6 +336,34 @@ impl Drop for File {
             // SAFETY: our handle.
             unsafe { core::mem::transmute::<usize, extern "system" fn(usize) -> i32>(f)(self.0) };
         }
+    }
+}
+
+/// The process's environment variable `name` (UTF-16, no terminating null); `None` when unset or
+/// empty.
+pub fn env_var(name: &str) -> Option<Vec<u16>> {
+    let f = GET_ENVIRONMENT_VARIABLE_W.get();
+    if f == 0 {
+        return None;
+    }
+    let name: Vec<u16> = name.encode_utf16().chain(core::iter::once(0)).collect();
+    // SAFETY: GetEnvironmentVariableW(name, buffer, size): with a buffer too small it returns the
+    // size needed (with the null), else the length written (without it).
+    let get = unsafe { core::mem::transmute::<usize, extern "system" fn(*const u16, *mut u16, u32) -> u32>(f) };
+    let mut buf: Vec<u16> = alloc::vec![0; 512];
+    loop {
+        let n = get(name.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) as usize;
+        if n == 0 {
+            return None;
+        }
+        if n < buf.len() {
+            buf.truncate(n);
+            return Some(buf);
+        }
+        if n > 32_768 {
+            return None;
+        }
+        buf.resize(n, 0);
     }
 }
 
