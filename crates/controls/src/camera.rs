@@ -321,6 +321,8 @@ unsafe extern "system" fn look_pull(block: usize, flag: usize) -> u64 {
     if block < 0x10000 || block & 3 != 0 {
         return r;
     }
+    // The mod's step, when the pad update doesn't run it: it gathers the mouse counts taken below.
+    crate::hooks::fallback_frame();
     LOOK_CALLS_SEEN.fetch_add(1, Ordering::Relaxed);
     LAST_BLOCK.store(block, Ordering::Relaxed);
     if NO_COAST.load(Ordering::Relaxed) {

@@ -1597,10 +1597,12 @@ mod game {
             tick(k);
         }
         if now >= k.frame_report_at + 5000 {
+            let fallback = hooks::FALLBACK_STEPS.swap(0, Ordering::Relaxed);
             let l = alloc::format!(
-                "FRAME {} per-frame steps in the last {} ms{}",
+                "FRAME {} per-frame steps in the last {} ms{}{}",
                 k.frame_steps,
                 now.saturating_sub(k.frame_report_at),
+                if fallback > 0 { alloc::format!(" ({fallback} from the camera / action reads: no pad update)") } else { String::new() },
                 if stalled { " (stalled: running from the slow work)" } else { "" }
             );
             k.log.line(&l);

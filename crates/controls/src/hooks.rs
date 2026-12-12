@@ -289,6 +289,10 @@ unsafe fn row(count: u32, rows: *const Row, index: u32, state: *const u8, counte
     }
     minigame_seen(state as usize);
     if core::ptr::eq(counter, &READ_NOW) {
+        // The step, when the pad update doesn't run it (a cheap count first: reads are many).
+        if READS_SKIPPED.fetch_add(1, Ordering::Relaxed) % 64 == 0 {
+            fallback_frame();
+        }
         let tracking = learn::READ_TRACKING.load(Ordering::Relaxed);
         if tracking != 0 {
             learn::read(state as usize, tracking);
@@ -657,6 +661,41 @@ pub fn set_frame_hook(f: Option<fn()>) {
     FRAME_HOOK.store(f.map_or(0, |f| f as usize), Ordering::Release);
 }
 
+/// When the pad update last ran the step (µs), and when a fallback last did instead.
+static PAD_STEP_US: AtomicU64 = AtomicU64::new(0);
+static FALLBACK_STEP_US: AtomicU64 = AtomicU64::new(0);
+/// Steps the fallbacks ran since the last report.
+pub static FALLBACK_STEPS: AtomicU32 = AtomicU32::new(0);
+/// Action reads since the last time check (they come by the thousand a frame).
+static READS_SKIPPED: AtomicU32 = AtomicU32::new(0);
+/// Without a pad update this long, a fallback runs the step.
+const PAD_QUIET_US: u64 = 250_000;
+/// The fallbacks ask many times a frame: at most one step per 5 ms.
+const FALLBACK_STEP_GAP_US: u64 = 5_000;
+
+/// The pad update the step hangs on isn't always called: on PengVIn, loaded into the world, the
+/// game can skip it for a whole session (no keys, no mouse; a menu sometimes brings it back).
+/// While it is quiet, code the game runs every frame runs the step instead: the gameplay camera's
+/// look input (camera.rs) and the game's action reads (menus too: with the step stopped in the
+/// pause menu, the Esc that opened it stayed pressed as the menu's back and closed it at once).
+pub fn fallback_frame() {
+    let hook = FRAME_HOOK.load(Ordering::Acquire);
+    if hook == 0 {
+        return;
+    }
+    let now = host::sys::now_us();
+    if now.saturating_sub(PAD_STEP_US.load(Ordering::Relaxed)) < PAD_QUIET_US
+        || now.saturating_sub(FALLBACK_STEP_US.load(Ordering::Relaxed)) < FALLBACK_STEP_GAP_US
+    {
+        return;
+    }
+    FALLBACK_STEP_US.store(now, Ordering::Relaxed);
+    FALLBACK_STEPS.fetch_add(1, Ordering::Relaxed);
+    // SAFETY: FRAME_HOOK only ever holds a `fn()` (set_frame_hook).
+    let f: fn() = unsafe { core::mem::transmute(hook) };
+    f();
+}
+
 /// Right stick set by the mod (the weapon wheel's mouse pointer); used instead of the pad's.
 static RSTICK: AtomicU32 = AtomicU32::new(0);
 static RX: AtomicU32 = AtomicU32::new(0);
@@ -676,6 +715,7 @@ pub fn set_right_stick(stick: Option<(f32, f32)>) {
 unsafe extern "system" fn write_right_stick(device: *mut u8, x: f32, y: f32) {
     let hook = FRAME_HOOK.load(Ordering::Acquire);
     if hook != 0 {
+        PAD_STEP_US.store(host::sys::now_us(), Ordering::Relaxed);
         let f: fn() = core::mem::transmute(hook);
         f();
     }
