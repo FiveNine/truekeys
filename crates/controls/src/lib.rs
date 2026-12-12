@@ -102,6 +102,21 @@ fn changing_page_preserves_only_the_new_wheel_sample() {
     }
 }
 
+/// The third field of a key's entry in a native binding, from the entry it replaces
+/// (`source`, `third`). A stick half's entry (sources 0x3010-0x3013) carries its half in the
+/// low byte: 1 = the stick's negative half (GAME_MENU_STICK_LEFT / _UP, SHOP_MENU_STICK_LEFT,
+/// FRONTEND_NAV_LEFT / _UP's stick mapping), 0 = the positive one. A key only reads 0 or +1,
+/// so with the negative half kept it never counts as pressed: A did nothing where only the
+/// stick's left is read (the car shop's wheel kits 1/5, 2/5), W nothing where only its up
+/// is, while D and S (positive halves) worked. A key takes the positive half.
+fn key_entry_flags(source: u32, third: u32) -> u32 {
+    if (0x3010..=0x3013).contains(&source) && third & 0xFF == 1 {
+        third & 0xFFFF_FF00
+    } else {
+        third
+    }
+}
+
 /// The navigation key a numpad key doubles as with NumLock off (Num6 = Right, Num0 = Insert, ...).
 /// Some hosts put an arrow / navigation press in the game's keyboard table as this numpad key too.
 pub(crate) fn numpad_twin(numpad: u16) -> Option<u16> {
@@ -1562,9 +1577,9 @@ mod game {
                             ((list + 4) as *mut u32).write_unaligned(count as u32);
                             ((list + 8) as *mut usize).write_unaligned(list + 0x10);
                             for i in 0..count {
-                                let third = ((entries + 12 * i + 8) as *const u32).read_unaligned();
+                                let e = ((entries + 12 * i) as *const [u32; 3]).read_unaligned();
                                 let kc = if i > 0 { second.unwrap_or(key) } else { key };
-                                ((list + 0x10 + 12 * i) as *mut [u32; 3]).write_unaligned([u32::from(kc), 0xF000, third]);
+                                ((list + 0x10 + 12 * i) as *mut [u32; 3]).write_unaligned([u32::from(kc), 0xF000, super::key_entry_flags(e[0], e[2])]);
                             }
                             adopt(&mut k.own_lists, k.lists_pad, list, cur, entries, count);
                             ((m + 0x10) as *mut usize).write_unaligned(list);
