@@ -2046,6 +2046,7 @@ mod game {
             chain = k.cfg.with_wheel(k.cfg.chain(state, false));
             k.wheel_key_ms = now;
         }
+        runtime::set_wheel_open(wheel_key);
         let aim = aim && !wheel_key;
         // `layer:` sections: from toggles that are on, then from held keys.
         let mut layers: Vec<String> = Vec::new();
@@ -3620,6 +3621,17 @@ mod game {
 
         pub fn picker_space_hint() -> bool {
             PICKER_SPACE_HINT.load(Ordering::Relaxed)
+        }
+
+        static WHEEL_OPEN: AtomicBool = AtomicBool::new(false);
+
+        pub(crate) fn set_wheel_open(open: bool) {
+            WHEEL_OPEN.store(open, Ordering::Relaxed);
+        }
+
+        /// Whether a key holds the weapon wheel ([wheel] in front), for the keycaps (glyphs.rs).
+        pub fn wheel_open() -> bool {
+            WHEEL_OPEN.load(Ordering::Relaxed)
         }
         /// The `layer:` sections on now, as name hashes (for the keycaps: glyphs.rs).
         static LAYERS: [core::sync::atomic::AtomicU32; 8] = [const { core::sync::atomic::AtomicU32::new(0) }; 8];

@@ -66,11 +66,12 @@ const SNAP_GUN_GAUGES_CALL: u32 = 0x036E_9084;
 
 /// Prompt tokens that aren't one action (input groups), with the library icon they get when the
 /// game finds none (tools/build_icon_library.py EXTRA):
-/// - `INPUTHC_0x11e33690`: the weapon wheel's item style switch (D-pad up / down; the scroll
-///   wheel in [wheel]) -> the scroll wheel.
+/// - `INPUTHC_0x11e33690`: a worn item's style switch (D-pad up / down: the arrow keys, natively),
+///   in the weapon wheel and in the clothes shops ("ways to wear") -> [`style_switch_icon`].
 /// - `INPUTHC_0x7f725989`: the phone photos' "next image" (D-pad left / right: the arrow keys,
 ///   natively) -> Left / Right.
-const GROUP_ICONS: &[(&str, u32)] = &[("INPUTHC_0x11e33690", SCROLL_ICON), (LEFT_RIGHT_GROUP, ARROWS_LR_ICON)];
+const GROUP_ICONS: &[(&str, u32)] = &[(STYLE_SWITCH_GROUP, ARROWS_UD_ICON), (LEFT_RIGHT_GROUP, ARROWS_LR_ICON)];
+const STYLE_SWITCH_GROUP: &str = "INPUTHC_0x11e33690";
 /// The scroll wheel picture (tools/build_icon_library.py EXTRA 2000).
 const SCROLL_ICON: u32 = 2000;
 /// The mouse moving any way (the library's picture for the right stick, sticks/26.png).
@@ -81,6 +82,8 @@ const RIGHT_SCROLL_ICON: u32 = 2001;
 const W_SCROLL_ICON: u32 = 2002;
 /// The Left and Right arrow keycaps side by side (EXTRA 2003).
 const ARROWS_LR_ICON: u32 = 2003;
+/// The Up and Down arrow keycaps side by side (EXTRA 2009).
+const ARROWS_UD_ICON: u32 = 2009;
 const LEFT_RIGHT_GROUP: &str = "INPUTHC_0x7f725989";
 /// Both mouse buttons on one mouse (EXTRA 2004): a prompt asking for two actions that are the
 /// left and the right button (the gym's lift: LT + RT).
@@ -98,7 +101,14 @@ const SAME_INPUT: &[(&str, &str)] = &[("GAME_MENU_RIGHT_AXIS_Y", "HUD_QUICK_SELE
 fn group_icon(text: &str) -> Option<u32> {
     let name = text.trim_start_matches('~');
     let name = &name[..name.find(['~', '|', ',']).unwrap_or(name.len())];
-    GROUP_ICONS.iter().find(|(t, _)| t.eq_ignore_ascii_case(name)).map(|&(_, i)| i)
+    let icon = GROUP_ICONS.iter().find(|(t, _)| t.eq_ignore_ascii_case(name)).map(|&(_, i)| i)?;
+    Some(if icon == ARROWS_UD_ICON { style_switch_icon(truekeys_controls::runtime::wheel_open()) } else { icon })
+}
+
+/// The style switch's icon: the arrow keys send it everywhere; while a key holds the weapon wheel,
+/// [wheel] puts it on the scroll wheel too (`WheelUp = tap:key:Up`), which the wheel shows instead.
+fn style_switch_icon(wheel_open: bool) -> u32 {
+    if wheel_open { SCROLL_ICON } else { ARROWS_UD_ICON }
 }
 
 /// Action names (index, name hash, INPUT_name), as the controls have them.
@@ -1023,6 +1033,15 @@ mod tests {
             assert_eq!(h, hash(&alloc::format!("INPUT_{name}")));
             assert_eq!(action_by_hash(h).as_deref(), Some(name));
         }
+    }
+
+    #[test]
+    fn style_switch_shows_the_arrows_outside_the_weapon_wheel() {
+        // The clothes shops' "ways to wear" asks for the same group as the weapon wheel's worn
+        // items: the arrow keys there, the scroll wheel only while the weapon wheel is held.
+        assert_eq!(GROUP_ICONS.iter().find(|(t, _)| *t == STYLE_SWITCH_GROUP).map(|&(_, i)| i), Some(ARROWS_UD_ICON));
+        assert_eq!(style_switch_icon(false), ARROWS_UD_ICON);
+        assert_eq!(style_switch_icon(true), SCROLL_ICON);
     }
 
     #[test]
