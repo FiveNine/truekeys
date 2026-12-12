@@ -49,7 +49,7 @@ STICKS = [12, 13, 14, 15, 17, 18, 19, 20, 58, 21, 22, 23, 24, 26, 27, 28, 29, 59
 # Our own icons for prompts that stand for more than one key (2000 + ...): Kenney
 # "Keyboard & Mouse/Default" pictures. The runtime gives these to the tokens it knows them for.
 EXTRA = {
-    2000: 'mouse_scroll_vertical',   # the scroll wheel (the weapon wheel's item style switch)
+    2000: 'mouse_scroll_vertical',   # the scroll wheel (the item style switch, while the weapon wheel is held)
     2001: ('mouse_right', 'mouse_scroll'),   # right button held + wheel (the radio menu's rail)
     2002: {'pair': ('keycap:W', 'mouse_scroll_vertical')},   # W held + wheel (the throttle level)
     2003: {'pair': ('keycap:Left', 'keycap:Right')},   # Left / Right arrows (the phone photos' previous / next image)
@@ -59,6 +59,7 @@ EXTRA = {
     2006: {'stick': 28, 'lit': 'left'},    # left button + sideways
     2007: {'stick': 27, 'lit': 'left'},
     2008: {'stick': 28, 'lit': 'right'},
+    2009: {'pair': ('keycap:Up', 'keycap:Down')},   # Up / Down arrows (a worn item's style switch: "ways to wear")
 }
 # Every icon number the game's library has (Main's statics), in order.
 GAME_ICONS = sorted(list(PAD) + STICKS)
