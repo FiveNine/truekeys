@@ -1,9 +1,11 @@
 //! The mouse turns the camera through the game's own camera requests, not a pretend stick.
 //!
-//! **Movement in.** The host registers raw mouse input for the game's window. The plug-in's
-//! window subclass (also used for the wheel) sees the same `WM_INPUT` messages first and reads
-//! them with `GetRawInputData` (resolved from user32, or win32u). Only relative movement counts.
-//! The host must not also turn the mouse into a controller stick.
+//! **Movement in.** On Windows, a dedicated `HWND_MESSAGE` thread registers raw mouse input
+//! (`RIDEV_INPUTSINK`) and drains `WM_INPUT` with `GetRawInputData` (resolved from user32, or
+//! win32u) into an atomic `(dx, dy)` accumulator, decoupled from the game window's message pump
+//! and compatible with hosts that start their own raw-input thread. The game window subclass
+//! remains as an automatic fallback if raw mouse input arrives there instead. Only relative
+//! movement counts. The host must not also turn the mouse into a controller stick.
 //!
 //! **Camera out.** The gameplay camera director's "relative heading / pitch" (camera vs. the
 //! player or vehicle it follows), radians, as the script commands for the gameplay camera's
@@ -20,8 +22,77 @@
 //! While the weapon wheel is held, the mouse instead points into the wheel (the wheel's stick
 //! actions, as the pad's right stick would).
 
+use core::sync::atomic::{AtomicU64, Ordering};
+
+/// Two `i32` mouse counters packed into one `AtomicU64` so `(dx, dy)` are always accumulated and
+/// drained as an indivisible pair without diagonal tearing.
+pub(crate) struct AtomicPair(AtomicU64);
+
+impl AtomicPair {
+    pub const fn new() -> Self {
+        Self(AtomicU64::new(0))
+    }
+
+    #[inline]
+    fn pack(dx: i32, dy: i32) -> u64 {
+        u64::from(dx as u32) | (u64::from(dy as u32) << 32)
+    }
+
+    #[inline]
+    fn unpack(bits: u64) -> (i32, i32) {
+        (bits as u32 as i32, (bits >> 32) as u32 as i32)
+    }
+
+    pub fn add(&self, dx: i32, dy: i32) {
+        if dx == 0 && dy == 0 {
+            return;
+        }
+        let mut cur = self.0.load(Ordering::Relaxed);
+        loop {
+            let (cx, cy) = Self::unpack(cur);
+            let next = Self::pack(cx.wrapping_add(dx), cy.wrapping_add(dy));
+            match self.0.compare_exchange_weak(cur, next, Ordering::Release, Ordering::Relaxed) {
+                Ok(_) => return,
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
+    pub fn set(&self, dx: i32, dy: i32) {
+        self.0.store(Self::pack(dx, dy), Ordering::Release);
+    }
+
+    pub fn peek(&self) -> (i32, i32) {
+        Self::unpack(self.0.load(Ordering::Acquire))
+    }
+
+    pub fn take(&self) -> (i32, i32) {
+        Self::unpack(self.0.swap(0, Ordering::AcqRel))
+    }
+
+    pub fn clear(&self) {
+        self.0.store(0, Ordering::Relaxed);
+    }
+}
+
+/// Whether a secondary camera look block should reuse the latched mouse delta from the primary
+/// camera in the same engine tick (or within 1.5 ms when `engine_ms` is unavailable).
+#[inline]
+pub(crate) fn share_latched(last_block: usize, block: usize, dt_us: u64, last_ms: u32, engine_ms: u32) -> bool {
+    if last_block == 0 || block == last_block {
+        return false;
+    }
+    dt_us < 1_500 || (engine_ms != 0 && engine_ms == last_ms && dt_us < 50_000)
+}
+
+#[cfg(not(test))]
+pub use imp::*;
+
+#[cfg(not(test))]
+mod imp {
+use super::{AtomicPair, share_latched};
 use core::ffi::c_void;
-use core::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
 const HEADING_GET: usize = 0x0422_C810;
 const PITCH_GET: usize = 0x0422_C950;
@@ -49,8 +120,7 @@ pub unsafe fn frame(base: usize) -> u32 {
     core::ptr::read_volatile((base + FRAME_COUNTER) as *const u32)
 }
 
-static DX: AtomicI32 = AtomicI32::new(0);
-static DY: AtomicI32 = AtomicI32::new(0);
+static RAW_DELTA: AtomicPair = AtomicPair::new();
 static RAW_EVENTS: AtomicI32 = AtomicI32::new(0);
 /// Diagnostics: WM_INPUT messages seen, reads that failed (and the last return), absolute events.
 pub static SEEN: AtomicI32 = AtomicI32::new(0);
@@ -59,10 +129,142 @@ pub static LAST_FAIL: AtomicI32 = AtomicI32::new(0);
 pub static ABSOLUTE: AtomicI32 = AtomicI32::new(0);
 static GET_RAW: AtomicUsize = AtomicUsize::new(0);
 
+/// Dedicated `HWND_MESSAGE` raw-input thread state:
+/// 0 = not started, 1 = starting, 2 = active, 3 = failed (main-window fallback).
+static RAW_THREAD_STATE: AtomicU8 = AtomicU8::new(0);
+static RAW_THREAD_HWND: AtomicIsize = AtomicIsize::new(0);
+static RAW_FOCUSED: AtomicBool = AtomicBool::new(false);
+static RAW_THREAD_EVENTS: AtomicI32 = AtomicI32::new(0);
+static REREGISTER_ATTEMPTS: AtomicU32 = AtomicU32::new(0);
+static LAST_REREGISTER_MS: AtomicU64 = AtomicU64::new(0);
+const WM_APP_REREGISTER: u32 = host::os::WM_APP + 1;
+
 pub const WM_INPUT: u32 = 0x00FF;
 const RID_INPUT: u32 = 0x1000_0003;
 const RIM_TYPEMOUSE: u32 = 0;
 const MOUSE_MOVE_ABSOLUTE: u16 = 1;
+
+/// Updates whether the game window currently has input focus. Clears buffered mouse counts on
+/// focus loss so movement while Alt-Tabbed never leaks back into the game.
+pub fn set_focused(focused: bool) {
+    let was = RAW_FOCUSED.swap(focused, Ordering::Relaxed);
+    if was && !focused {
+        RAW_DELTA.clear();
+    }
+}
+
+/// Returns `(state, thread_events)` where state is 0=idle, 1=starting, 2=active, 3=fallback.
+pub fn raw_thread_status() -> (u8, i32) {
+    (RAW_THREAD_STATE.load(Ordering::Acquire), RAW_THREAD_EVENTS.load(Ordering::Relaxed))
+}
+
+unsafe extern "system" fn raw_wndproc(hwnd: host::os::Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize {
+    if msg == WM_INPUT {
+        if RAW_FOCUSED.load(Ordering::Relaxed) {
+            on_raw_input(lparam);
+            RAW_THREAD_EVENTS.fetch_add(1, Ordering::Relaxed);
+        }
+        // Win32 requires DefWindowProcW on WM_INPUT so the system releases the input buffer.
+        return host::os::def_window_proc(hwnd, msg, wparam, lparam);
+    }
+    if msg == WM_APP_REREGISTER {
+        let _ = host::os::register_raw_mouse_input(hwnd, host::os::RIDEV_INPUTSINK);
+        return 0;
+    }
+    host::os::def_window_proc(hwnd, msg, wparam, lparam)
+}
+
+/// Static NUL-terminated UTF-16 class name: "TruekeysRawMouseInput".
+const RAW_CLASS_NAME: [u16; 22] = [
+    b'T' as u16, b'r' as u16, b'u' as u16, b'e' as u16, b'k' as u16, b'e' as u16, b'y' as u16, b's' as u16,
+    b'R' as u16, b'a' as u16, b'w' as u16, b'M' as u16, b'o' as u16, b'u' as u16, b's' as u16, b'e' as u16,
+    b'I' as u16, b'n' as u16, b'p' as u16, b'u' as u16, b't' as u16, 0,
+];
+
+unsafe extern "system" fn raw_input_thread_main(_param: usize) -> u32 {
+    let _ = host::os::set_current_thread_priority(host::os::THREAD_PRIORITY_ABOVE_NORMAL);
+    let h_instance = host::os::current_module_handle();
+    let wc = host::os::WndClassExW {
+        cb_size: core::mem::size_of::<host::os::WndClassExW>() as u32,
+        style: 0,
+        lpfn_wnd_proc: raw_wndproc,
+        cb_cls_extra: 0,
+        cb_wnd_extra: 0,
+        h_instance,
+        h_icon: 0,
+        h_cursor: 0,
+        hbr_background: 0,
+        lpsz_menu_name: core::ptr::null(),
+        lpsz_class_name: RAW_CLASS_NAME.as_ptr(),
+        h_icon_sm: 0,
+    };
+    if host::os::register_class_ex_w(&wc) == 0 && host::os::last_error() != host::os::ERROR_CLASS_ALREADY_EXISTS {
+        RAW_THREAD_STATE.store(3, Ordering::Release);
+        return 1;
+    }
+    let hwnd = host::os::create_message_window(RAW_CLASS_NAME.as_ptr(), h_instance);
+    if hwnd.is_null() {
+        RAW_THREAD_STATE.store(3, Ordering::Release);
+        return 2;
+    }
+    if !host::os::register_raw_mouse_input(hwnd, host::os::RIDEV_INPUTSINK) {
+        RAW_THREAD_STATE.store(3, Ordering::Release);
+        return 3;
+    }
+    RAW_THREAD_HWND.store(hwnd as isize, Ordering::Release);
+    RAW_THREAD_STATE.store(2, Ordering::Release);
+    let mut msg = host::os::Msg {
+        hwnd: core::ptr::null_mut(),
+        message: 0,
+        wparam: 0,
+        lparam: 0,
+        time: 0,
+        pt_x: 0,
+        pt_y: 0,
+    };
+    while host::os::get_message_w(&mut msg, hwnd) > 0 {
+        host::os::dispatch_message_w(&msg);
+    }
+    RAW_THREAD_HWND.store(0, Ordering::Release);
+    RAW_THREAD_STATE.store(3, Ordering::Release);
+    0
+}
+
+/// Spawns the dedicated `HWND_MESSAGE` raw-input thread once so mouse `WM_INPUT` is drained
+/// without waiting for the game window's message pump and works on hosts that start their own
+/// raw-input thread (VODKA, bandaid, LarpCeption).
+pub fn start_raw_input_thread() {
+    if host::native::on() || GET_RAW.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    if RAW_THREAD_STATE.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        return;
+    }
+    if !host::os::spawn_thread(raw_input_thread_main, 0) {
+        RAW_THREAD_STATE.store(3, Ordering::Release);
+    }
+}
+
+/// Called from the game window subclass if `WM_INPUT` arrives on the main window instead of the
+/// dedicated thread (fallback, or if a host re-registered raw mouse input on the game window).
+/// Processes the event immediately and asks the dedicated thread to reclaim raw input (rate-limited).
+pub fn on_main_window_raw_input(lparam: isize) {
+    on_raw_input(lparam);
+    if RAW_THREAD_STATE.load(Ordering::Acquire) == 2 && RAW_FOCUSED.load(Ordering::Relaxed) {
+        let now = host::sys::now_ms();
+        let prev = LAST_REREGISTER_MS.load(Ordering::Relaxed);
+        let attempts = REREGISTER_ATTEMPTS.load(Ordering::Relaxed);
+        if attempts < 4 && now.saturating_sub(prev) >= 1000 {
+            if LAST_REREGISTER_MS.compare_exchange(prev, now, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
+                REREGISTER_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+                let raw_hwnd = RAW_THREAD_HWND.load(Ordering::Acquire) as host::os::Hwnd;
+                if !raw_hwnd.is_null() {
+                    let _ = host::os::post_message_w(raw_hwnd, WM_APP_REREGISTER, 0, 0);
+                }
+            }
+        }
+    }
+}
 
 /// Finds `GetRawInputData`. Returns how (for the log).
 pub fn resolve_raw_input() -> &'static str {
@@ -128,8 +330,7 @@ pub fn on_raw_input(lparam: isize) {
 
 /// Mouse movement, in counts.
 pub fn add_counts(dx: i32, dy: i32) {
-    DX.fetch_add(dx, Ordering::Relaxed);
-    DY.fetch_add(dy, Ordering::Relaxed);
+    RAW_DELTA.add(dx, dy);
     if dx != 0 || dy != 0 {
         note_mouse_move();
     }
@@ -137,7 +338,7 @@ pub fn add_counts(dx: i32, dy: i32) {
 
 /// Mouse counts since the last call.
 pub fn take() -> (i32, i32) {
-    (DX.swap(0, Ordering::Relaxed), DY.swap(0, Ordering::Relaxed))
+    RAW_DELTA.take()
 }
 
 pub fn raw_events() -> i32 {
@@ -231,11 +432,11 @@ pub static NO_COAST: core::sync::atomic::AtomicBool = core::sync::atomic::Atomic
 /// The look block filled last (for the F11 dump).
 pub static LAST_BLOCK: AtomicUsize = AtomicUsize::new(0);
 static LOOK_BASE: AtomicUsize = AtomicUsize::new(0);
-/// The last block given movement: (block, when us, dx, dy).
+/// The last block given movement: (block, when us, engine ms, dx, dy).
 static LATCH_BLOCK: AtomicUsize = AtomicUsize::new(0);
-static LATCH_US: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-static LATCH_DX: AtomicI32 = AtomicI32::new(0);
-static LATCH_DY: AtomicI32 = AtomicI32::new(0);
+static LATCH_US: AtomicU64 = AtomicU64::new(0);
+static LATCH_ENGINE_MS: AtomicU32 = AtomicU32::new(0);
+static LATCH_DELTA: AtomicPair = AtomicPair::new();
 /// Report: blocks seen, counts used, radians added (f32 bits, x1000 as i32 to keep it atomic).
 pub static LOOK_CALLS_SEEN: AtomicI32 = AtomicI32::new(0);
 pub static LOOK_DX: AtomicI32 = AtomicI32::new(0);
@@ -340,19 +541,22 @@ unsafe extern "system" fn look_pull(block: usize, flag: usize) -> u64 {
         return r;
     }
     let now = host::sys::now_us();
+    let engine_ms = core::ptr::read_volatile((base + ENGINE_TIME_MS) as *const u32);
     let last_us = LATCH_US.load(Ordering::Relaxed);
     let last_block = LATCH_BLOCK.load(Ordering::Relaxed);
-    let (dx, dy) = if last_block != 0 && block != last_block && now.saturating_sub(last_us) < 1500 {
-        (LATCH_DX.load(Ordering::Relaxed), LATCH_DY.load(Ordering::Relaxed))
+    let last_ms = LATCH_ENGINE_MS.load(Ordering::Relaxed);
+    let dt = now.saturating_sub(last_us);
+    let (dx, dy) = if share_latched(last_block, block, dt, last_ms, engine_ms) {
+        LATCH_DELTA.peek()
     } else {
         // Counts gathered while no camera asked (a pause, a cutscene) are dropped, not turned
         // into a jump.
         let (dx, dy) = take();
-        let (dx, dy) = if now.saturating_sub(last_us) > 250_000 { (0, 0) } else { (dx, dy) };
+        let (dx, dy) = if dt > 250_000 { (0, 0) } else { (dx, dy) };
         LATCH_BLOCK.store(block, Ordering::Relaxed);
         LATCH_US.store(now, Ordering::Relaxed);
-        LATCH_DX.store(dx, Ordering::Relaxed);
-        LATCH_DY.store(dy, Ordering::Relaxed);
+        LATCH_ENGINE_MS.store(engine_ms, Ordering::Relaxed);
+        LATCH_DELTA.set(dx, dy);
         LOOK_DX.fetch_add(dx, Ordering::Relaxed);
         LOOK_DY.fetch_add(dy, Ordering::Relaxed);
         (dx, dy)
@@ -375,7 +579,7 @@ unsafe extern "system" fn look_pull(block: usize, flag: usize) -> u64 {
         p.write_unaligned(if cur.is_finite() { cur + d } else { d });
     }
     b.add(0x8C).cast::<f32>().write_unaligned(1.0);
-    b.add(0x90).cast::<u32>().write_unaligned(core::ptr::read_volatile((base + ENGINE_TIME_MS) as *const u32));
+    b.add(0x90).cast::<u32>().write_unaligned(engine_ms);
     b.add(0x94).write(1);
     LOOK_MRAD_H.fetch_add((dh * 1000.0) as i32, Ordering::Relaxed);
     LOOK_MRAD_P.fetch_add((dp * 1000.0) as i32, Ordering::Relaxed);
@@ -497,4 +701,40 @@ pub fn auto_center_matches(base: usize) -> bool {
 pub fn auto_center_sites(base: usize) -> [host::hooks::CallSite; 1] {
     AC_BASE.store(base, Ordering::Release);
     [host::hooks::CallSite { call_rva: AUTO_CENTER_CALL, original_rva: AUTO_CENTER, replacement: auto_center as *const c_void }]
+}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atomic_pair_accumulates_and_drains_signed_deltas_without_carry_leak() {
+        let pair = AtomicPair::new();
+        pair.add(-1, 5);
+        pair.add(-2, -10);
+        pair.add(100, 3);
+        assert_eq!(pair.peek(), (97, -2));
+        assert_eq!(pair.take(), (97, -2));
+        assert_eq!(pair.take(), (0, 0));
+
+        pair.set(-42, 17);
+        assert_eq!(pair.peek(), (-42, 17));
+        pair.clear();
+        assert_eq!(pair.peek(), (0, 0));
+    }
+
+    #[test]
+    fn share_latched_reuses_delta_across_blending_cameras_in_same_engine_tick() {
+        // Primary camera or no prior block: never shares.
+        assert!(!share_latched(0, 0x1000, 100, 500, 500));
+        assert!(!share_latched(0x1000, 0x1000, 100, 500, 500));
+        // Secondary block within 1.5 ms always shares even without engine_ms.
+        assert!(share_latched(0x1000, 0x2000, 1_499, 0, 0));
+        assert!(!share_latched(0x1000, 0x2000, 1_500, 0, 0));
+        // Secondary block beyond 1.5 ms shares when still in the same engine tick (< 50 ms).
+        assert!(share_latched(0x1000, 0x2000, 12_000, 1000, 1000));
+        assert!(!share_latched(0x1000, 0x2000, 50_000, 1000, 1000));
+        assert!(!share_latched(0x1000, 0x2000, 12_000, 1000, 1016));
+    }
 }

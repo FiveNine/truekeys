@@ -18,7 +18,6 @@ extern crate alloc;
 #[cfg(not(test))]
 extern crate truekeys_host as host;
 
-#[cfg(not(test))]
 mod camera;
 #[cfg_attr(test, allow(dead_code))]
 mod config;
@@ -587,8 +586,15 @@ mod game {
             host::os::cursor_arrow();
             return 1;
         }
+        if msg == host::os::WM_ACTIVATE {
+            camera::set_focused((wparam & 0xFFFF) != 0);
+        } else if msg == host::os::WM_SETFOCUS {
+            camera::set_focused(true);
+        } else if msg == host::os::WM_KILLFOCUS {
+            camera::set_focused(false);
+        }
         if msg == camera::WM_INPUT {
-            camera::on_raw_input(lparam);
+            camera::on_main_window_raw_input(lparam);
         }
         // Alt let go on its own opens the window's system menu, which stops the game until Esc:
         // not while Alt is the pressure key.
@@ -1626,8 +1632,12 @@ mod game {
             native_mouse(k, now);
         }
         let focus = host::os::focused_window();
+        camera::set_focused(focus.is_some());
         if let Some(h) = focus.filter(|_| !host::native::on()) {
             hook_wheel(h);
+            if k.cfg.mouse.camera != CameraMode::Off {
+                camera::start_raw_input_thread();
+            }
         }
         // Scroll notches become key presses one at a time: each press lasts wheel_ms, then the key
         // stays up for a gap before the next, and at most 2 notches wait (a fast spin is 1-2
@@ -2670,10 +2680,24 @@ mod game {
                 camera::ABSOLUTE.load(Ordering::Relaxed),
             );
             if d != k.diag_last {
-                let l = alloc::format!(
-                    "MOUSE input so far: {} {} seen, {} moves read, {} reads failed (last {}), {} absolute (ignored); focus {}",
-                    d.0, if host::native::on() { "events" } else { "WM_INPUT" }, d.1, d.2, camera::LAST_FAIL.load(Ordering::Relaxed), d.3, focus.is_some()
-                );
+                let l = if host::native::on() {
+                    alloc::format!(
+                        "MOUSE input so far: {} events seen, {} moves read, {} reads failed (last {}), {} absolute (ignored); focus {}",
+                        d.0, d.1, d.2, camera::LAST_FAIL.load(Ordering::Relaxed), d.3, focus.is_some()
+                    )
+                } else {
+                    let (rt_state, rt_events) = camera::raw_thread_status();
+                    let rt_label = match rt_state {
+                        2 => "active",
+                        3 => "fallback",
+                        1 => "starting",
+                        _ => "off",
+                    };
+                    alloc::format!(
+                        "MOUSE input so far: {} WM_INPUT seen ({} raw-thread, status={}), {} moves read, {} reads failed (last {}), {} absolute (ignored); focus {}",
+                        d.0, rt_events, rt_label, d.1, d.2, camera::LAST_FAIL.load(Ordering::Relaxed), d.3, focus.is_some()
+                    )
+                };
                 k.log.line(&l);
                 k.diag_last = d;
             } else if seen == 0 && !k.diag_warned && focus.is_some() && now > k.started_at + 15000 {
