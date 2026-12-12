@@ -19,6 +19,8 @@ const HELP_CHANNEL: u32 = 4;
 const HELP_KIND: u32 = 0xEDE1_1BCF;
 /// How long the note stays.
 const SHOW_SECONDS: f32 = 7.0;
+/// The same in ms: a second note waits this long so it doesn't replace the first.
+pub const SHOW_MS: u64 = 7_000;
 
 /// The functions' first bytes in the supported build: nothing is called unless both match.
 const PROLOGUES: [(usize, [u8; 10]); 2] = [

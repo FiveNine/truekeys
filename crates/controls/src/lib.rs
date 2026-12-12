@@ -370,6 +370,8 @@ mod game {
         pressure_note: crate::toast::Notice,
         /// VODKA's keyboard mode was switched off this start: the note asking for a restart.
         vodka_note: Option<crate::toast::Notice>,
+        /// Until when the help box shows a note of ours (another waits: one box).
+        note_until: u64,
         /// The pressure key's tap / hold state (meter.rs).
         pressure_toggle: crate::meter::Toggle,
         /// Held trigger buttons are being let go for the game (meter at zero, or a rep's turn).
@@ -1714,6 +1716,7 @@ mod game {
             match unsafe { crate::toast::post(base, crate::vodka::RESTART_NOTE) } {
                 Ok(true) => {
                     note.done();
+                    k.note_until = now + crate::toast::SHOW_MS;
                     k.log.line(&alloc::format!("TOAST shown: {}", crate::vodka::RESTART_NOTE));
                 }
                 Ok(false) => {}
@@ -1723,7 +1726,7 @@ mod game {
                 }
             }
         }
-        if k.pressure_note.due(world, state != "menu", now) && k.cfg.pressure_note {
+        if now >= k.note_until && k.pressure_note.due(world, state != "menu", now) && k.cfg.pressure_note {
             if let Some(key) = k.cfg.pressure_key {
                 let text = crate::toast::text(&config::key_name(key));
                 // SAFETY: the supported image is mapped at `base`; this is the per-frame step.
@@ -3474,6 +3477,7 @@ mod game {
                 world: false,
                 pressure_note: crate::toast::Notice::default(),
                 vodka_note: None,
+                note_until: 0,
                 pressure_toggle: crate::meter::Toggle::default(),
                 pressure_let_go: false,
                 repress: crate::meter::Repress::default(),
