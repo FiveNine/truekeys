@@ -55,6 +55,12 @@ pub fn pinned(r: Rect) -> bool {
     r[2] - r[0] <= 4 || r[3] - r[1] <= 4
 }
 
+/// 1x1 center pin rectangle for `client`.
+pub fn center_pin(client: Rect) -> Rect {
+    let (x, y) = ((client[0] + client[2]) / 2, (client[1] + client[3]) / 2);
+    [x, y, x + 1, y + 1]
+}
+
 fn inside(r: Rect, of: Rect) -> bool {
     r[0] >= of[0] && r[1] >= of[1] && r[2] <= of[2] && r[3] <= of[3]
 }
@@ -88,11 +94,42 @@ impl Confine {
 
     /// What to do about the clip as it is now. `free`: a menu wants the cursor to move. After
     /// anything but `Keep`, call [`Confine::set`].
+    #[cfg(test)]
     pub fn step(&mut self, now: u64, clip: Option<Rect>, client: Rect, free: bool, confine: bool) -> Act {
+        self.step_with_pin(now, clip, client, free, confine, false)
+    }
+
+    /// Like [`Confine::step`], with `own_pin` for hosts (e.g. VODKA with `Enabled = 0`) that no
+    /// longer pin or hide the cursor themselves during gameplay.
+    pub fn step_with_pin(
+        &mut self,
+        now: u64,
+        clip: Option<Rect>,
+        client: Rect,
+        free: bool,
+        confine: bool,
+        own_pin: bool,
+    ) -> Act {
         let is_pin = clip.is_some_and(pinned);
         let ours = self.ours.filter(|&(_, got)| got == clip);
         if ours.is_none() {
             self.host_pin = is_pin;
+        }
+        if own_pin && !free {
+            let pin = center_pin(client);
+            let fits_pin = clip.is_some_and(|c| pinned(c) && inside(c, client));
+            return match ours {
+                Some((at, _)) if at == pin => {
+                    if fits_pin || now < self.retry_at {
+                        Act::Keep
+                    } else {
+                        Act::Clip(pin)
+                    }
+                }
+                Some(_) => Act::Clip(pin),
+                None if fits_pin => Act::Keep,
+                None => Act::Clip(pin),
+            };
         }
         if !confine {
             return if free && is_pin { Act::Open } else { Act::Keep };
@@ -150,6 +187,18 @@ mod window {
     pub static WANT_OUT: AtomicBool = AtomicBool::new(false);
     /// `[mouse] confine_cursor`.
     pub static CONFINE: AtomicBool = AtomicBool::new(true);
+    /// `vodka = on`: truekeys owns the gameplay center-pin and cursor hiding because VODKA's own
+    /// KB+M module (`Enabled = 0`) is switched off.
+    pub static OWN_PIN: AtomicBool = AtomicBool::new(false);
+
+    /// Whether the Windows cursor should be hidden over the client area right now.
+    pub fn should_hide_cursor() -> bool {
+        OWN_PIN.load(Relaxed)
+            && !WANT_OUT.load(Relaxed)
+            && !FOCUS.lock().away
+            && !MODAL.load(Relaxed)
+            && !FRAME.load(Relaxed)
+    }
 
     static STATE: host::lock::Lock<Confine> = host::lock::Lock::new(Confine::new());
     static OUT: AtomicBool = AtomicBool::new(false);
@@ -273,13 +322,27 @@ mod window {
         }
         let now = host::sys::now_ms();
         let clip = os::clip_now();
+        let own_pin = OWN_PIN.load(Relaxed);
         let unpins = want && clip.is_some_and(pinned);
         // Not held across the Windows calls: they may send this window a message.
-        let act = STATE.lock().step(now, clip, client, want, CONFINE.load(Relaxed));
+        let act = STATE
+            .lock()
+            .step_with_pin(now, clip, client, want, CONFINE.load(Relaxed), own_pin);
         match act {
             Act::Keep => {}
-            Act::Clip(_) | Act::Open => {
-                os::set_clip(if let Act::Clip(r) = act { Some(r) } else { None });
+            Act::Clip(r) => {
+                if own_pin && !want {
+                    os::set_cursor_pos(r[0], r[1]);
+                }
+                os::set_clip(Some(r));
+                let got = os::clip_now();
+                STATE.lock().set(now, r, got);
+                if own_pin && !want {
+                    os::cursor_hide();
+                }
+            }
+            Act::Open => {
+                os::set_clip(None);
                 let got = os::clip_now();
                 STATE.lock().set(now, client, got);
             }
@@ -287,7 +350,7 @@ mod window {
         // Windows sometimes delays a new clip on activation. Put an outside cursor back
         // inside once, without waiting for a mouse move or a click on the other monitor.
         let pull_inside = core::mem::take(&mut FOCUS.lock().pull_inside);
-        if pull_inside && CONFINE.load(Relaxed) && os::in_front(hwnd) {
+        if pull_inside && (CONFINE.load(Relaxed) || own_pin) && os::in_front(hwnd) {
             if let Some([x, y]) = os::cursor_pos() {
                 if x < client[0] || x >= client[2] || y < client[1] || y >= client[3] {
                     os::set_cursor_pos((client[0] + client[2]) / 2, (client[1] + client[3]) / 2);
@@ -297,6 +360,9 @@ mod window {
         // Shown once per menu, and again when the host pinned (and hid) it meanwhile.
         if want && (!OUT.swap(true, Relaxed) || unpins) {
             os::cursor_show();
+            if own_pin {
+                os::cursor_arrow();
+            }
         }
     }
 }
@@ -414,5 +480,34 @@ mod tests {
         c.set(0, LEFT, Some(DESKTOP));
         assert_eq!(c.step(1, Some(DESKTOP), LEFT, true, false), Act::Keep);
         assert!(c.take_pin());
+    }
+
+    #[test]
+    fn own_pin_pins_to_center_in_play_unpins_in_menus_and_releases_on_focus_loss() {
+        let mut c = Confine::new();
+        let expected_pin = center_pin(MAIN);
+
+        // Gameplay: host (e.g. VODKA with Enabled = 0) does not pin, so truekeys pins to center.
+        assert_eq!(c.step_with_pin(0, Some(DESKTOP), MAIN, false, true, true), Act::Clip(expected_pin));
+        c.set(0, expected_pin, Some(expected_pin));
+        assert_eq!(c.step_with_pin(1, Some(expected_pin), MAIN, false, true, true), Act::Keep);
+
+        // Menu opens: unpins to full client area when confine_cursor is on.
+        assert_eq!(c.step_with_pin(2, Some(expected_pin), MAIN, true, true, true), Act::Clip(MAIN));
+        c.set(2, MAIN, Some(MAIN));
+        assert_eq!(c.step_with_pin(3, Some(MAIN), MAIN, true, true, true), Act::Keep);
+
+        // Menu closes: re-pins to center.
+        assert_eq!(c.step_with_pin(4, Some(MAIN), MAIN, false, true, true), Act::Clip(expected_pin));
+        c.set(4, expected_pin, Some(expected_pin));
+
+        // Focus loss (Alt+Tab): let_go recognizes and releases truekeys' own pin.
+        assert!(c.let_go(Some(expected_pin)));
+        assert!(!c.let_go(Some(expected_pin)));
+
+        // Even with confine_cursor = false, own_pin still pins in gameplay and opens in menus.
+        assert_eq!(c.step_with_pin(5, Some(DESKTOP), MAIN, false, false, true), Act::Clip(expected_pin));
+        c.set(5, expected_pin, Some(expected_pin));
+        assert_eq!(c.step_with_pin(6, Some(expected_pin), MAIN, true, false, true), Act::Open);
     }
 }

@@ -305,6 +305,18 @@ pub fn cursor_arrow() {
     }
 }
 
+/// Hides the cursor over the client area (`SetCursor(NULL)`) when truekeys owns the gameplay pin.
+pub fn cursor_hide() {
+    let set = SET_CURSOR.get();
+    if set == 0 {
+        return;
+    }
+    // SAFETY: SetCursor(NULL)'s documented signature.
+    unsafe {
+        core::mem::transmute::<usize, extern "system" fn(usize) -> usize>(set)(0);
+    }
+}
+
 /// Copies `out.len()` bytes at `at` of this process through `ReadProcessMemory`: a page that isn't
 /// there makes it return false instead of faulting.
 pub fn read_memory(at: usize, out: &mut [u8]) -> bool {

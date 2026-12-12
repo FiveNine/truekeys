@@ -587,10 +587,16 @@ mod game {
         // The cursor: kept in the window, out while a menu is up, back when it closes (confine.rs);
         // the arrow over the game's picture.
         crate::confine::before(hwnd, msg, wparam, lparam);
-        if msg == host::os::WM_SETCURSOR && lparam & 0xFFFF == 1 && crate::confine::WANT_OUT.load(Ordering::Relaxed) {
-            crate::confine::after(hwnd, msg);
-            host::os::cursor_arrow();
-            return 1;
+        if msg == host::os::WM_SETCURSOR && lparam & 0xFFFF == 1 {
+            if crate::confine::WANT_OUT.load(Ordering::Relaxed) {
+                crate::confine::after(hwnd, msg);
+                host::os::cursor_arrow();
+                return 1;
+            } else if crate::confine::should_hide_cursor() {
+                crate::confine::after(hwnd, msg);
+                host::os::cursor_hide();
+                return 1;
+            }
         }
         if msg == host::os::WM_ACTIVATE {
             camera::set_focused((wparam & 0xFFFF) != 0);
@@ -786,6 +792,7 @@ mod game {
             self.keys = cfg.keys();
             PRESSURE_ALT.store(matches!(cfg.pressure_key, Some(0x12 | 0xA4 | 0xA5)), Ordering::Relaxed);
             crate::confine::CONFINE.store(cfg.mouse.confine_cursor, Ordering::Relaxed);
+            crate::confine::OWN_PIN.store(cfg.vodka, Ordering::Relaxed);
             self.cfg = cfg;
         }
 
