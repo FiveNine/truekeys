@@ -239,6 +239,12 @@ pub fn axis_keys(cfg: &Config, state: &str, action: &str) -> Option<[u16; 2]> {
     (left != right).then_some([left, right])
 }
 
+/// Axes whose prompt names both keys (the stash's left / right, the claw vehicle's "MOVE ARM"
+/// up / down: ID_132, next to VEH_ARTICULATED_ARM_*), rather than keeping the stick picture.
+pub fn is_paired_axis(action: &str) -> bool {
+    matches!(action, "GAME_MENU_LEFT_AXIS_X" | "ID_132")
+}
+
 /// The shop's own action labels follow the native keys routed by the controls.
 pub fn shop_hint_key(action: &str, tabs: bool, accept: bool) -> Option<u16> {
     match action {
@@ -374,6 +380,13 @@ mod tests {
         );
         assert_eq!(axis_keys(&custom, "foot", AXIS), Some([0x4A, 0x4C]));
         assert_eq!(axis_keys(&custom, "menu", AXIS), None);
+    }
+
+    #[test]
+    fn claw_arm_prompt_shows_the_numpad_keys() {
+        let (c, _) = Config::parse(include_str!("../../../config/truekeys.ini"));
+        assert!(is_paired_axis("ID_132"));
+        assert_eq!(axis_keys(&c, "car", "ID_132"), Some([key_code("Num8").unwrap(), key_code("Num5").unwrap()]));
     }
 
     #[test]

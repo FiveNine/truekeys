@@ -472,9 +472,10 @@ fn key_now(st: &State, action: &str) -> Option<u16> {
     icons::key_for_action(&st.cfg, st.state, action).or_else(|| icons::key_for_action_anywhere(&st.cfg, action))
 }
 
-/// The stash's horizontal axis presents the actual left/right keys side by side.
+/// Axes whose prompt shows both keys side by side (negative, then positive): the stash's
+/// horizontal axis and the claw's arm.
 fn stash_axis_icons(st: &State, action: &str) -> Option<[u32; 2]> {
-    if action != "GAME_MENU_LEFT_AXIS_X" {
+    if !icons::is_paired_axis(action) {
         return None;
     }
     let [left, right] = icons::axis_keys(&st.cfg, st.state, action)?;
