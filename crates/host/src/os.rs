@@ -7,7 +7,54 @@ use crate::win::{self, Lazy};
 
 pub type Hwnd = *mut c_void;
 pub const GWLP_WNDPROC: i32 = -4;
+pub const WM_ACTIVATE: u32 = 0x0006;
+pub const WM_SETFOCUS: u32 = 0x0007;
+pub const WM_KILLFOCUS: u32 = 0x0008;
 pub const WM_MOUSEWHEEL: u32 = 0x020A;
+pub const WM_APP: u32 = 0x8000;
+pub const HWND_MESSAGE: Hwnd = (-3isize) as Hwnd;
+pub const RIDEV_INPUTSINK: u32 = 0x0000_0100;
+pub const THREAD_PRIORITY_ABOVE_NORMAL: i32 = 1;
+pub const ERROR_CLASS_ALREADY_EXISTS: u32 = 1410;
+
+#[repr(C)]
+pub struct WndClassExW {
+    pub cb_size: u32,
+    pub style: u32,
+    pub lpfn_wnd_proc: unsafe extern "system" fn(Hwnd, u32, usize, isize) -> isize,
+    pub cb_cls_extra: i32,
+    pub cb_wnd_extra: i32,
+    pub h_instance: usize,
+    pub h_icon: usize,
+    pub h_cursor: usize,
+    pub hbr_background: usize,
+    pub lpsz_menu_name: *const u16,
+    pub lpsz_class_name: *const u16,
+    pub h_icon_sm: usize,
+}
+
+#[repr(C)]
+pub struct RawInputDevice {
+    pub us_usage_page: u16,
+    pub us_usage: u16,
+    pub dw_flags: u32,
+    pub hwnd_target: Hwnd,
+}
+
+#[repr(C)]
+pub struct Msg {
+    pub hwnd: Hwnd,
+    pub message: u32,
+    pub wparam: usize,
+    pub lparam: isize,
+    pub time: u32,
+    pub pt_x: i32,
+    pub pt_y: i32,
+}
+
+const _: () = assert!(core::mem::size_of::<WndClassExW>() == 80);
+const _: () = assert!(core::mem::size_of::<RawInputDevice>() == 16);
+const _: () = assert!(core::mem::size_of::<Msg>() == 48);
 
 static GET_ASYNC_KEY_STATE: Lazy = Lazy::new("user32.dll", "GetAsyncKeyState");
 static GET_FOREGROUND_WINDOW: Lazy = Lazy::new("user32.dll", "GetForegroundWindow");
@@ -15,7 +62,19 @@ static GET_WINDOW_THREAD_PROCESS_ID: Lazy = Lazy::new("user32.dll", "GetWindowTh
 static GET_WINDOW_LONG_PTR_W: Lazy = Lazy::new("user32.dll", "GetWindowLongPtrW");
 static SET_WINDOW_LONG_PTR_W: Lazy = Lazy::new("user32.dll", "SetWindowLongPtrW");
 static CALL_WINDOW_PROC_W: Lazy = Lazy::new("user32.dll", "CallWindowProcW");
+static DEF_WINDOW_PROC_W: Lazy = Lazy::new("user32.dll", "DefWindowProcW");
+static REGISTER_CLASS_EX_W: Lazy = Lazy::new("user32.dll", "RegisterClassExW");
+static CREATE_WINDOW_EX_W: Lazy = Lazy::new("user32.dll", "CreateWindowExW");
+static REGISTER_RAW_INPUT_DEVICES: Lazy = Lazy::new("user32.dll", "RegisterRawInputDevices");
+static GET_MESSAGE_W: Lazy = Lazy::new("user32.dll", "GetMessageW");
+static DISPATCH_MESSAGE_W: Lazy = Lazy::new("user32.dll", "DispatchMessageW");
+static POST_MESSAGE_W: Lazy = Lazy::new("user32.dll", "PostMessageW");
 static GET_CURRENT_PROCESS_ID: Lazy = Lazy::new("kernel32.dll", "GetCurrentProcessId");
+static CREATE_THREAD: Lazy = Lazy::new("kernel32.dll", "CreateThread");
+static GET_CURRENT_THREAD: Lazy = Lazy::new("kernel32.dll", "GetCurrentThread");
+static SET_THREAD_PRIORITY: Lazy = Lazy::new("kernel32.dll", "SetThreadPriority");
+static GET_MODULE_HANDLE_W: Lazy = Lazy::new("kernel32.dll", "GetModuleHandleW");
+static GET_LAST_ERROR: Lazy = Lazy::new("kernel32.dll", "GetLastError");
 static GET_CURSOR_POS: Lazy = Lazy::new("user32.dll", "GetCursorPos");
 static GET_CURSOR_INFO: Lazy = Lazy::new("user32.dll", "GetCursorInfo");
 static GET_CLIENT_RECT: Lazy = Lazy::new("user32.dll", "GetClientRect");
@@ -296,6 +355,157 @@ pub unsafe fn call_window_proc(proc_: isize, hwnd: Hwnd, msg: u32, wparam: usize
         return 0;
     }
     core::mem::transmute::<usize, extern "system" fn(isize, Hwnd, u32, usize, isize) -> isize>(f)(proc_, hwnd, msg, wparam, lparam)
+}
+
+/// Spawns a Win32 thread running `entry(param)` and closes its handle on success.
+pub fn spawn_thread(entry: unsafe extern "system" fn(usize) -> u32, param: usize) -> bool {
+    let ct = CREATE_THREAD.get();
+    if ct == 0 {
+        return false;
+    }
+    // SAFETY: CreateThread's documented signature.
+    let h = unsafe {
+        core::mem::transmute::<usize, extern "system" fn(usize, usize, unsafe extern "system" fn(usize) -> u32, usize, u32, *mut u32) -> usize>(ct)(
+            0,
+            0,
+            entry,
+            param,
+            0,
+            core::ptr::null_mut(),
+        )
+    };
+    if h == 0 {
+        return false;
+    }
+    let close = win::CLOSE_HANDLE.get();
+    if close != 0 {
+        // SAFETY: closing the handle we just created.
+        unsafe { core::mem::transmute::<usize, extern "system" fn(usize) -> i32>(close)(h) };
+    }
+    true
+}
+
+/// Sets the calling thread's scheduling priority.
+pub fn set_current_thread_priority(priority: i32) -> bool {
+    let (gct, stp) = (GET_CURRENT_THREAD.get(), SET_THREAD_PRIORITY.get());
+    if gct == 0 || stp == 0 {
+        return false;
+    }
+    // SAFETY: GetCurrentThread / SetThreadPriority documented signatures.
+    unsafe {
+        let t = core::mem::transmute::<usize, extern "system" fn() -> usize>(gct)();
+        core::mem::transmute::<usize, extern "system" fn(usize, i32) -> i32>(stp)(t, priority) != 0
+    }
+}
+
+/// `GetModuleHandleW(NULL)` for registering a window class in this process.
+pub fn current_module_handle() -> usize {
+    let f = GET_MODULE_HANDLE_W.get();
+    if f == 0 {
+        return 0;
+    }
+    // SAFETY: GetModuleHandleW's documented signature.
+    unsafe { core::mem::transmute::<usize, extern "system" fn(*const u16) -> usize>(f)(core::ptr::null()) }
+}
+
+/// `GetLastError()`.
+pub fn last_error() -> u32 {
+    let f = GET_LAST_ERROR.get();
+    if f == 0 {
+        return 0;
+    }
+    // SAFETY: GetLastError's documented signature.
+    unsafe { core::mem::transmute::<usize, extern "system" fn() -> u32>(f)() }
+}
+
+/// `RegisterClassExW`.
+///
+/// # Safety
+/// `wc` points to a valid `WndClassExW` with a NUL-terminated UTF-16 class name.
+pub unsafe fn register_class_ex_w(wc: *const WndClassExW) -> u16 {
+    let f = REGISTER_CLASS_EX_W.get();
+    if f == 0 {
+        return 0;
+    }
+    core::mem::transmute::<usize, extern "system" fn(*const WndClassExW) -> u16>(f)(wc)
+}
+
+/// Creates a hidden message-only window (`HWND_MESSAGE`) of `class_name`.
+///
+/// # Safety
+/// `class_name` is a NUL-terminated UTF-16 string registered in this process.
+pub unsafe fn create_message_window(class_name: *const u16, h_instance: usize) -> Hwnd {
+    let f = CREATE_WINDOW_EX_W.get();
+    if f == 0 {
+        return core::ptr::null_mut();
+    }
+    core::mem::transmute::<
+        usize,
+        extern "system" fn(u32, *const u16, *const u16, u32, i32, i32, i32, i32, Hwnd, usize, usize, usize) -> Hwnd,
+    >(f)(0, class_name, core::ptr::null(), 0, 0, 0, 0, 0, HWND_MESSAGE, 0, h_instance, 0)
+}
+
+/// Registers mouse Raw Input (`usUsagePage = 0x01`, `usUsage = 0x02`) for `hwnd`.
+pub fn register_raw_mouse_input(hwnd: Hwnd, flags: u32) -> bool {
+    let f = REGISTER_RAW_INPUT_DEVICES.get();
+    if f == 0 || hwnd.is_null() {
+        return false;
+    }
+    let rid = RawInputDevice { us_usage_page: 0x01, us_usage: 0x02, dw_flags: flags, hwnd_target: hwnd };
+    // SAFETY: RegisterRawInputDevices's documented signature; `rid` lives for the call.
+    unsafe {
+        core::mem::transmute::<usize, extern "system" fn(*const RawInputDevice, u32, u32) -> i32>(f)(
+            &rid,
+            1,
+            core::mem::size_of::<RawInputDevice>() as u32,
+        ) != 0
+    }
+}
+
+/// `GetMessageW(msg, hwnd, 0, 0)`.
+///
+/// # Safety
+/// `msg` points to a valid `Msg` buffer; `hwnd` is owned by the calling thread.
+pub unsafe fn get_message_w(msg: *mut Msg, hwnd: Hwnd) -> i32 {
+    let f = GET_MESSAGE_W.get();
+    if f == 0 {
+        return -1;
+    }
+    core::mem::transmute::<usize, extern "system" fn(*mut Msg, Hwnd, u32, u32) -> i32>(f)(msg, hwnd, 0, 0)
+}
+
+/// `DispatchMessageW`.
+///
+/// # Safety
+/// `msg` was filled by `get_message_w`.
+pub unsafe fn dispatch_message_w(msg: *const Msg) -> isize {
+    let f = DISPATCH_MESSAGE_W.get();
+    if f == 0 {
+        return 0;
+    }
+    core::mem::transmute::<usize, extern "system" fn(*const Msg) -> isize>(f)(msg)
+}
+
+/// `DefWindowProcW`.
+///
+/// # Safety
+/// Called from a window procedure owned by this process.
+pub unsafe fn def_window_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize {
+    let f = DEF_WINDOW_PROC_W.get();
+    if f == 0 {
+        return 0;
+    }
+    core::mem::transmute::<usize, extern "system" fn(Hwnd, u32, usize, isize) -> isize>(f)(hwnd, msg, wparam, lparam)
+}
+
+/// `PostMessageW`.
+pub fn post_message_w(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> bool {
+    let f = POST_MESSAGE_W.get();
+    if f == 0 || hwnd.is_null() {
+        return false;
+    }
+    // SAFETY: PostMessageW's documented signature.
+    unsafe { core::mem::transmute::<usize, extern "system" fn(Hwnd, u32, usize, isize) -> i32>(f)(hwnd, msg, wparam, lparam) != 0 }
 }
 
 /// Memory-protection and instruction-cache functions, for code patches.
