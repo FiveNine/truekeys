@@ -255,14 +255,24 @@ pub fn shop_hint_key(action: &str, tabs: bool, accept: bool) -> Option<u16> {
     }
 }
 
-/// The key a `layer:` section that is on binds to `action` (the first of `layers` that does).
+/// The key a `layer:` section that is on binds to `action` (the first of `layers` that does):
+/// the action itself, or a spare key the action is natively on (`[back] Q = key:F13` with
+/// `F13 = GAME_MENU_TAB_LEFT` in [native]); not a mouse button that way (`[map] Mouse4 = key:F13`
+/// is an extra, the key the prompt names is the keyboard's).
 pub fn layer_key_for_action(cfg: &Config, layers: &[&str], action: &str) -> Option<u16> {
+    let native = cfg.keybind.iter().find(|(n, _)| n == action).map(|&(_, k)| k).filter(|&k| spare(k));
     layers.iter().find_map(|name| {
         let i = cfg.sections.iter().position(|s| s.name == *name)?;
         cfg.sections[i]
             .binds
             .iter()
-            .find(|(_, ts)| ts.iter().any(|t| matches!(&t.what, What::Action(n, _, v) if n == action && *v > 0.0)))
+            .find(|(c, ts)| {
+                ts.iter().any(|t| match &t.what {
+                    What::Action(n, _, v) => n == action && *v > 0.0,
+                    What::Key(k) => native == Some(*k) && !crate::config::is_mouse_button(*c),
+                    _ => false,
+                })
+            })
             .map(|&(c, _)| c)
     })
 }
@@ -472,6 +482,19 @@ mod tests {
     }
 
     #[test]
+    fn a_layer_key_through_a_spare_key() {
+        let (c, _) = Config::parse("[native]\nF13 = GAME_MENU_TAB_LEFT\nF19 = GAME_MENU_CANCEL\nEsc = FRONTEND_PAUSE\n[common]\nTab = key:F13\n[back : -]\nEsc = key:F19\nQ = key:F13\nTab =\n");
+        let on = ["back"];
+        assert_eq!(layer_key_for_action(&c, &on, "GAME_MENU_TAB_LEFT"), crate::config::key_code("Q"));
+        assert_eq!(layer_key_for_action(&c, &on, "GAME_MENU_CANCEL"), crate::config::key_code("Esc"));
+        assert_eq!(layer_key_for_action(&c, &on, "FRONTEND_PAUSE"), None, "not a spare key: [native] decides");
+        assert_eq!(layer_key_for_action(&c, &[], "GAME_MENU_TAB_LEFT"), None);
+        let (m, _) = Config::parse("[native]\nF13 = GAME_MENU_TAB_LEFT\n[menu : -]\nQ = key:F13\n[map : -]\nMouse4 = key:F13\n");
+        assert_eq!(layer_key_for_action(&m, &["map"], "GAME_MENU_TAB_LEFT"), None, "the map's Mouse4 extra: Q from [menu]");
+        assert_eq!(key_for_action(&m, "menu", "GAME_MENU_TAB_LEFT"), crate::config::key_code("Q"));
+    }
+
+    #[test]
     fn a_vehicle_action_has_its_key_from_another_state() {
         let (c, _) = Config::parse(include_str!("../../../config/truekeys.ini"));
         assert_eq!(key_for_action(&c, "foot", "VEH_ACCELERATE"), None);
@@ -498,3 +521,4 @@ mod tests {
         assert_eq!(shop_hint_key("SHOP_BUY", true, true), None);
     }
 }
+

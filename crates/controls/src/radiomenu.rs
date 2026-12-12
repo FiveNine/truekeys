@@ -4,7 +4,7 @@
 
 const STICK_UP: usize = 0x31B; // HUD_QUICK_SELECT_STICK_UP
 const SELECTION_NEXT: usize = 0x33D; // HUD_QUICK_SELECT_AUDIO_SELECTION_NEXT
-const USE_PRIMARY: usize = 0x30A; // HUD_QUICK_SELECT_QUICK_USE_PRIMARY
+pub const USE_PRIMARY: usize = 0x30A; // HUD_QUICK_SELECT_QUICK_USE_PRIMARY
 const TRACK_SKIP: usize = 0x34F; // HUD_QUICK_SELECT_AUDIO_TRACK_SKIP
 
 pub fn watches_action(id: usize) -> bool {

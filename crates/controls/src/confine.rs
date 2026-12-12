@@ -153,9 +153,163 @@ mod window {
     pub static PLAY: AtomicBool = AtomicBool::new(false);
     /// `[mouse] confine_cursor`.
     pub static CONFINE: AtomicBool = AtomicBool::new(true);
+    /// `[mouse] cursor = vice`: the plug-in's own arrow instead of Windows' one.
+    pub static OWN_CURSOR: AtomicBool = AtomicBool::new(true);
+    /// The weapon wheel is open and wants the cursor where the mouse points it (`[mouse]
+    /// wheel_cursor`).
+    pub static WHEEL_ON: AtomicBool = AtomicBool::new(false);
+    /// The wheel's pointer as the last step left it (inside the unit circle, y down; f32 bits, x
+    /// high), the counts-to-pointer scale and the radius (share of the window's height), so the
+    /// cursor can follow the counts that came since.
+    static WHEEL_BASE: AtomicU64 = AtomicU64::new(0);
+    static WHEEL_SCALE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+    static WHEEL_RADIUS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+    /// The window's client area (screen pixels) as `check` last saw it, and when the cursor was
+    /// last moved from a mouse move (µs).
+    static CLIENT: [core::sync::atomic::AtomicI32; 4] = [const { core::sync::atomic::AtomicI32::new(0) }; 4];
+    static LIVE_AT: AtomicU64 = AtomicU64::new(0);
+    /// The own arrow (an HCURSOR) and the size it was made for.
+    static ARROW: AtomicU64 = AtomicU64::new(0);
+    static ARROW_SIZE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+    /// The game's window (the last one whose messages came through here), for [`nudge`].
+    static HWND: core::sync::atomic::AtomicIsize = core::sync::atomic::AtomicIsize::new(0);
+    /// The cursor is pinned to the wheel's spot (the clip is ours to take away).
+    static WHEEL_PINNED: AtomicBool = AtomicBool::new(false);
+    /// A message of our own: the cursor's look changed, put it right now (not at the next mouse
+    /// move, which may not come while the mouse is still).
+    pub const NUDGE: u32 = os::WM_APP + 0x7C5;
+
+    /// Asks the window's thread to show / hide / move the cursor now.
+    pub fn nudge() {
+        let h = HWND.load(Relaxed);
+        if h != 0 {
+            os::post_message_w(h as Hwnd, NUDGE, 0, 0);
+        }
+    }
+
+    /// Sets the weapon wheel's pointer (inside the unit circle, y down), how far a mouse count
+    /// moves it, the cursor's radius (share of the window's height), and whether it shows.
+    pub fn set_wheel(on: bool, ptr: (f32, f32), scale: f32, radius: f32) {
+        WHEEL_BASE.store(u64::from(ptr.0.to_bits()) << 32 | u64::from(ptr.1.to_bits()), Relaxed);
+        WHEEL_SCALE.store(scale.to_bits(), Relaxed);
+        WHEEL_RADIUS.store(radius.to_bits(), Relaxed);
+        if WHEEL_ON.swap(on, Relaxed) != on {
+            nudge();
+        }
+    }
+
+    /// Where the wheel's cursor goes now: the step's pointer plus the counts since, in `client`.
+    fn wheel_spot(client: [i32; 4]) -> [i32; 2] {
+        let base = WHEEL_BASE.load(Relaxed);
+        let (dx, dy) = crate::camera::pending();
+        let s = f32::from_bits(WHEEL_SCALE.load(Relaxed));
+        let (mut x, mut y) = (f32::from_bits((base >> 32) as u32) + dx as f32 * s, f32::from_bits(base as u32) + dy as f32 * s);
+        let len2 = x * x + y * y;
+        if len2 > 1.0 {
+            let mut l = 1.0f32;
+            for _ in 0..4 {
+                l = 0.5 * (l + len2 / l);
+            }
+            x /= l;
+            y /= l;
+        }
+        let r = f32::from_bits(WHEEL_RADIUS.load(Relaxed)) * (client[3] - client[1]) as f32;
+        let (cx, cy) = ((client[0] + client[2]) / 2, (client[1] + client[3]) / 2);
+        [cx + (x * r) as i32, cy + (y * r) as i32]
+    }
+
+    /// The cursor pinned at `to` (a clip one pixel wide, so Windows can't move it past the wheel's
+    /// rim between two of our moves).
+    fn pin_at(to: [i32; 2]) {
+        let pin = [to[0], to[1], to[0] + 1, to[1] + 1];
+        if os::clip_now() != Some(pin) {
+            os::set_clip(Some(pin));
+        }
+        WHEEL_PINNED.store(true, Relaxed);
+        if os::cursor_pos() != Some(to) {
+            os::set_cursor_pos(to[0], to[1]);
+        }
+    }
+
+    /// A mouse move while the wheel's cursor shows (any thread): it follows at once, at most once a
+    /// millisecond.
+    pub fn wheel_live() {
+        if !WHEEL_ON.load(Relaxed) || !WHEEL_PINNED.load(Relaxed) {
+            return;
+        }
+        let now = host::sys::now_us();
+        if now.saturating_sub(LIVE_AT.load(Relaxed)) < 1000 {
+            return;
+        }
+        LIVE_AT.store(now, Relaxed);
+        let client = [0, 1, 2, 3].map(|i| CLIENT[i].load(Relaxed));
+        if client[2] > client[0] && client[3] > client[1] {
+            pin_at(wheel_spot(client));
+        }
+    }
+
+    /// Sets whether a menu wants the cursor out; a change is put right at once.
+    /// [`PLAY`], hidden at once when it starts (not at the next mouse move).
+    pub fn set_play(on: bool) {
+        if PLAY.swap(on, Relaxed) != on {
+            nudge();
+        }
+    }
+
+    /// Out but drawn as nothing: the map tab, where the map's own cursor follows ours (it must
+    /// stay free to move) and our arrow on top would only be in the way.
+    pub fn set_no_arrow(on: bool) {
+        if NO_ARROW.swap(on, Relaxed) != on {
+            nudge();
+        }
+    }
+
+    pub fn set_want_out(on: bool) {
+        if WANT_OUT.swap(on, Relaxed) != on {
+            nudge();
+        }
+    }
+
+    /// The arrow for `WM_SETCURSOR`: the own one, made for the window's size the first time
+    /// (and again when that changes), or Windows' one.
+    fn arrow(hwnd: Hwnd) {
+        if NO_ARROW.load(Relaxed) {
+            os::cursor_none();
+            return;
+        }
+        if OWN_CURSOR.load(Relaxed) {
+            if let Some(c) = os::client_on_screen(hwnd) {
+                let size = crate::pointer_art::size_for(c[3] - c[1]);
+                if ARROW_SIZE.load(Relaxed) != size {
+                    let (px, hot) = crate::pointer_art::draw(size);
+                    let h = os::cursor_from_pixels(size, hot, &px);
+                    if h != 0 {
+                        ARROW.store(h as u64, Relaxed);
+                        ARROW_SIZE.store(size, Relaxed);
+                    }
+                }
+                let h = ARROW.load(Relaxed) as usize;
+                if h != 0 {
+                    os::cursor_set(h);
+                    return;
+                }
+            }
+        }
+        os::cursor_arrow();
+    }
+
+    fn wants_out() -> bool {
+        WANT_OUT.load(Relaxed) || WHEEL_ON.load(Relaxed)
+    }
 
     static STATE: host::lock::Lock<Confine> = host::lock::Lock::new(Confine::new());
     static OUT: AtomicBool = AtomicBool::new(false);
+    /// The cursor was hidden for play (see `check`).
+    static HIDDEN: AtomicBool = AtomicBool::new(false);
+    /// See [`set_no_arrow`]; and what `check` last drew for it.
+    static NO_ARROW: AtomicBool = AtomicBool::new(false);
+    static DRAWN_NO_ARROW: AtomicBool = AtomicBool::new(false);
     /// The window is being moved or sized, or its menu is open.
     static MODAL: AtomicBool = AtomicBool::new(false);
     /// The mouse pressed the window's frame: free until it is back over the game's picture.
@@ -197,7 +351,9 @@ mod window {
 
     /// Before the host's and the game's own handling of a message.
     pub fn before(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) {
+        HWND.store(hwnd as isize, Relaxed);
         match msg {
+            NUDGE => check(hwnd),
             WM_KILLFOCUS | WM_ACTIVATEAPP | WM_ACTIVATE
                 if msg == WM_KILLFOCUS || wparam & 0xFFFF == 0 => {
                     FOCUS.lock().leave();
@@ -252,8 +408,8 @@ mod window {
         if lparam & 0xFFFF != HTCLIENT {
             return false;
         }
-        if WANT_OUT.load(Relaxed) {
-            os::cursor_arrow();
+        if wants_out() {
+            arrow(hwnd);
         } else if PLAY.load(Relaxed) && !FRAME.load(Relaxed) && os::in_front(hwnd) {
             os::cursor_none();
         } else {
@@ -270,6 +426,9 @@ mod window {
     }
 
     fn let_go() {
+        if WHEEL_PINNED.swap(false, Relaxed) {
+            os::set_clip(None);
+        }
         let clip = os::clip_now();
         let ours = STATE.lock().let_go(clip);
         if ours {
@@ -281,7 +440,21 @@ mod window {
         if FOCUS.lock().away || !os::in_front(hwnd) || MODAL.load(Relaxed) {
             return;
         }
-        let want = WANT_OUT.load(Relaxed);
+        if !WHEEL_ON.load(Relaxed) && WHEEL_PINNED.swap(false, Relaxed) {
+            // The wheel closed: our pin goes (the clip below puts the window's back).
+            os::set_clip(None);
+            STATE.lock().let_go(None);
+        }
+        let want = wants_out();
+        // In play or on the map tab: hidden, once each time it starts (leaving the map for play
+        // keeps no arrow over the picture until the mouse moves).
+        if !want && PLAY.load(Relaxed) {
+            if !HIDDEN.swap(true, Relaxed) {
+                os::cursor_none();
+            }
+        } else {
+            HIDDEN.store(false, Relaxed);
+        }
         if !want && OUT.swap(false, Relaxed) {
             // The menu closed: hidden again, and pinned to the centre if the host had it there.
             let pin = STATE.lock().take_pin();
@@ -291,6 +464,19 @@ mod window {
             }
         }
         let Some(client) = os::client_on_screen(hwnd) else { return };
+        for (slot, v) in CLIENT.iter().zip(client) {
+            slot.store(v, Relaxed);
+        }
+        // The weapon wheel: the cursor where the mouse points the wheel, pinned there (a clip one
+        // pixel wide) so Windows can't move it past the wheel's rim between two of our moves.
+        if WHEEL_ON.load(Relaxed) && !FRAME.load(Relaxed) {
+            pin_at(wheel_spot(client));
+            if !OUT.swap(true, Relaxed) {
+                os::cursor_show();
+                arrow(hwnd);
+            }
+            return;
+        }
         if FRAME.load(Relaxed) {
             let over = os::cursor_pos().is_some_and(|[x, y]| x >= client[0] && x < client[2] && y >= client[1] && y < client[3]);
             if !over || os::async_key_down(1) {
@@ -322,10 +508,15 @@ mod window {
             }
         }
         // Shown once per menu, and again when the host pinned (and hid) it meanwhile.
+        let no_arrow = NO_ARROW.load(Relaxed);
+        let switched = DRAWN_NO_ARROW.swap(no_arrow, Relaxed) != no_arrow;
         if want && (!OUT.swap(true, Relaxed) || unpins) {
             os::cursor_show();
             // Not only at the next mouse move: the arrow may have been taken away in play.
-            os::cursor_arrow();
+            arrow(hwnd);
+        } else if want && switched {
+            // Onto or off the map tab: the arrow goes or comes back at once.
+            arrow(hwnd);
         }
     }
 }

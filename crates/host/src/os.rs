@@ -81,6 +81,7 @@ static GET_CLIENT_RECT: Lazy = Lazy::new("user32.dll", "GetClientRect");
 static SHOW_CURSOR: Lazy = Lazy::new("user32.dll", "ShowCursor");
 static SET_CURSOR: Lazy = Lazy::new("user32.dll", "SetCursor");
 static LOAD_CURSOR_W: Lazy = Lazy::new("user32.dll", "LoadCursorW");
+static CREATE_ICON_FROM_RESOURCE_EX: Lazy = Lazy::new("user32.dll", "CreateIconFromResourceEx");
 static CLIP_CURSOR: Lazy = Lazy::new("user32.dll", "ClipCursor");
 static GET_CLIP_CURSOR: Lazy = Lazy::new("user32.dll", "GetClipCursor");
 static SET_CURSOR_POS: Lazy = Lazy::new("user32.dll", "SetCursorPos");
@@ -319,6 +320,58 @@ pub fn cursor_arrow() {
     unsafe {
         let arrow = core::mem::transmute::<usize, extern "system" fn(usize, usize) -> usize>(load)(0, 32512);
         core::mem::transmute::<usize, extern "system" fn(usize) -> usize>(set)(arrow);
+    }
+}
+
+/// A cursor made from `size` x `size` premultiplied-free BGRA pixels (top row first, `0xAARRGGBB`),
+/// with its hot spot at `hot`; 0 when user32 won't make it. Through `CreateIconFromResourceEx`
+/// (a cursor resource in memory: the hot spot, then a 32-bit DIB with an empty AND mask), so it
+/// needs nothing from gdi32.
+pub fn cursor_from_pixels(size: u32, hot: (u16, u16), argb: &[u32]) -> usize {
+    let f = CREATE_ICON_FROM_RESOURCE_EX.get();
+    if f == 0 || size == 0 || argb.len() != (size * size) as usize {
+        return 0;
+    }
+    let mask_row = size.div_ceil(32) * 4;
+    let mut res: alloc::vec::Vec<u8> = alloc::vec::Vec::with_capacity(4 + 40 + argb.len() * 4 + (mask_row * size) as usize);
+    res.extend_from_slice(&hot.0.to_le_bytes());
+    res.extend_from_slice(&hot.1.to_le_bytes());
+    // BITMAPINFOHEADER: the height counts the colour and the mask images.
+    for v in [40u32, size, size * 2] {
+        res.extend_from_slice(&v.to_le_bytes());
+    }
+    res.extend_from_slice(&1u16.to_le_bytes());
+    res.extend_from_slice(&32u16.to_le_bytes());
+    for _ in 0..6 {
+        res.extend_from_slice(&0u32.to_le_bytes());
+    }
+    // Bottom row first.
+    for row in (0..size as usize).rev() {
+        for &px in &argb[row * size as usize..(row + 1) * size as usize] {
+            res.extend_from_slice(&px.to_le_bytes());
+        }
+    }
+    res.resize(res.len() + (mask_row * size) as usize, 0);
+    // SAFETY: CreateIconFromResourceEx's documented signature; `res` outlives the call.
+    unsafe {
+        core::mem::transmute::<usize, extern "system" fn(*const u8, u32, i32, u32, i32, i32, u32) -> usize>(f)(
+            res.as_ptr(),
+            res.len() as u32,
+            0,
+            0x0003_0000,
+            size as i32,
+            size as i32,
+            0,
+        )
+    }
+}
+
+/// `SetCursor` to a cursor of [`cursor_from_pixels`] (for `WM_SETCURSOR`).
+pub fn cursor_set(cursor: usize) {
+    let set = SET_CURSOR.get();
+    if set != 0 && cursor != 0 {
+        // SAFETY: SetCursor's documented signature.
+        unsafe { core::mem::transmute::<usize, extern "system" fn(usize) -> usize>(set)(cursor) };
     }
 }
 

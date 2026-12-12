@@ -70,7 +70,11 @@ const SNAP_GUN_GAUGES_CALL: u32 = 0x036E_9084;
 ///   in the weapon wheel and in the clothes shops ("ways to wear") -> [`style_switch_icon`].
 /// - `INPUTHC_0x7f725989`: the phone photos' "next image" (D-pad left / right: the arrow keys,
 ///   natively) -> Left / Right.
-const GROUP_ICONS: &[(&str, u32)] = &[(STYLE_SWITCH_GROUP, ARROWS_UD_ICON), (LEFT_RIGHT_GROUP, ARROWS_LR_ICON)];
+/// - `INPUTGROUP_GAME_MENU_UD`: a shop list's up / down (the car shop's respray finish: Chrome,
+///   Smooth Gloss), which the game leaves without a picture on the keyboard -> Up / Down in one
+///   picture ([lists] makes W / S press them too). One picture: the prompt has room for one.
+const GROUP_ICONS: &[(&str, u32)] = &[(STYLE_SWITCH_GROUP, ARROWS_UD_ICON), (LEFT_RIGHT_GROUP, ARROWS_LR_ICON), (MENU_UD_GROUP, ARROWS_UD_ICON)];
+const MENU_UD_GROUP: &str = "INPUTGROUP_GAME_MENU_UD";
 const STYLE_SWITCH_GROUP: &str = "INPUTHC_0x11e33690";
 /// The scroll wheel picture (tools/build_icon_library.py EXTRA 2000).
 const SCROLL_ICON: u32 = 2000;
