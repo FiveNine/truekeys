@@ -43,6 +43,8 @@ mod worldmap;
 mod fishing;
 #[cfg_attr(test, allow(dead_code))]
 mod pool;
+mod back;
+mod pointer_art;
 #[cfg_attr(test, allow(dead_code))]
 mod scope;
 #[cfg_attr(test, allow(dead_code))]
@@ -367,6 +369,19 @@ mod game {
         map_pan_run: Option<(i32, i32, u64)>,
         map_step_ms: u64,
         map_button: bool,
+        /// The game's frame count and when it last changed (ms).
+        world_frame: u32,
+        world_frame_ms: u64,
+        /// The controls are the player's but the world stays paused (see the state step).
+        stuck_menu: bool,
+        /// The map is open behind another tab of its screen (worldmap::map_tab).
+        map_behind: bool,
+        /// Since when the other tabs' read has gone on while on the map tab (ms; 0: it hasn't).
+        map_read_since: u64,
+        /// When a key was last pressed with the map open (ms).
+        map_key_ms: u64,
+        /// When the state last changed (ms).
+        state_ms: u64,
         map_moved: i32,
         map_dragging: bool,
         /// The trigger pressure meter (`*level` values, config::LEVEL, and `pressure_actions`): 1 to
@@ -449,12 +464,23 @@ mod game {
         /// The wheel zooming a scope (scope.rs), and which way it was last tick (Some(in?)).
         scope_zoom: crate::scope::Zoom,
         scope_zooming: Option<bool>,
+        /// Aiming down the sight, as the controls last made it (ACCURATE_AIM is a toggle): the wheel
+        /// up goes in, the wheel down comes out.
+        ads: bool,
         /// The zoom key waits until then (a wheel tap goes first).
         zoom_after: u64,
         /// The radio menu's section was on last tick.
         radio_was: bool,
         /// pool.rs: the cue ball is being placed; the shot's view; "adjust cue" in it and the mouse
         /// as its stick; the last tick; since when the reads are watched.
+        /// back.rs: the `[back]` section is in front; keys it binds, with what they sent when
+        /// pressed (kept until let go, so a press never changes meaning while held).
+        back: bool,
+        back_watch: crate::back::Watch,
+        /// back.rs LISTS: `[lists]` is in front (a shop list in [back], not the phone).
+        lists: bool,
+        lists_watch: crate::back::Watch,
+        latched: BTreeMap<u16, Vec<config::Target>>,
         pool_ball: bool,
         pool_shot: bool,
         pool_cue: bool,
@@ -478,6 +504,8 @@ mod game {
         stats_at: u64,
         wheel_ptr: (f32, f32),
         wheel_was_open: bool,
+        /// The weapon wheel's cursor is showing (the game reads the wheel's actions).
+        wheel_cursor_shown: bool,
         ids: Ids,
         diag_at: u64,
         /// Zoomed-aim slow-down from the field of view (set by the slow tick, which has the game).
@@ -485,6 +513,16 @@ mod game {
         /// The per-frame step runs from the game (its input update, or its pad update).
         frame_driven: bool,
         frame_steps: u32,
+        /// Step timing since the last FRAME report (µs): the last step's start, the shortest,
+        /// longest and summed gaps between steps, steps under 2 ms apart (twice in one frame), and
+        /// the longest a step took.
+        step_prev_us: u64,
+        gap_min_us: u64,
+        gap_max_us: u64,
+        gap_sum_us: u64,
+        gaps: u32,
+        doubled: u32,
+        work_max_us: u64,
         last_frame_step: u64,
         frame_report_at: u64,
         /// The frame of the last camera request and its target (heading, pitch).
@@ -570,14 +608,33 @@ mod game {
         }
     }
 
+    /// Frames the step missed: the controls were busy elsewhere (the slow work holds them).
+    static STEP_BUSY: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
     /// Called by the pad-update hook once per game frame.
     fn on_frame() {
-        CONTROLS.try_with(|k| {
+        let ran = CONTROLS.try_with(|k| {
+            let start = sys::now_us();
+            if k.step_prev_us != 0 {
+                let gap = start.saturating_sub(k.step_prev_us);
+                k.gap_min_us = k.gap_min_us.min(gap);
+                k.gap_max_us = k.gap_max_us.max(gap);
+                k.gap_sum_us += gap;
+                k.gaps += 1;
+                if gap < 2000 {
+                    k.doubled += 1;
+                }
+            }
+            k.step_prev_us = start;
             k.frame_steps += 1;
             k.last_frame_step = sys::now_ms();
             tick(k);
             runtime::frame(k);
+            k.work_max_us = k.work_max_us.max(sys::now_us().saturating_sub(start));
         });
+        if ran.is_none() {
+            STEP_BUSY.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     // --- Mouse wheel ---------------------------------------------------------------------
@@ -599,6 +656,10 @@ mod game {
         // The cursor: kept in the window, out while a menu is up, back when it closes (confine.rs);
         // over the game's picture the arrow in a menu, and none in play.
         crate::confine::before(hwnd, msg, wparam, lparam);
+        if msg == crate::confine::NUDGE {
+            // Ours (confine.rs): handled in `before`, not for the game.
+            return 0;
+        }
         if msg == host::os::WM_SETCURSOR && crate::confine::set_cursor(hwnd, lparam) {
             crate::confine::after(hwnd, msg);
             return 1;
@@ -705,6 +766,21 @@ mod game {
         (own_pad, true, driver, vehicle.add(0xFA).read())
     }
 
+    /// The game's frame count (it stands still while the world is paused).
+    const WORLD_FRAME: usize = 0x0A95_835C;
+    /// How long the frame count must stand still with the controls handed back before it counts as
+    /// a menu still up (longer than any hitch in play).
+    const PAUSED_MS: u64 = 500;
+    /// Steps without the other tabs' read before the map tab counts as back.
+    const MAP_GAP: u32 = 4;
+    /// How long the other tabs' read must go on before the map counts as behind one.
+    const MAP_BEHIND_MS: u64 = 700;
+    /// Within MAP_KEY_WINDOW_MS of a key press on the map, MAP_BEHIND_AFTER_KEY_MS is enough.
+    const MAP_KEY_WINDOW_MS: u64 = 1500;
+    const MAP_BEHIND_AFTER_KEY_MS: u64 = 100;
+    /// How long a menu must be up before the menu's cursor shows.
+    const MENU_CURSOR_DELAY_MS: u64 = 400;
+
     fn state_name(cfg: &Config, own_pad: bool, in_vehicle: bool, driver: bool, kind: u8) -> &'static str {
         if !own_pad {
             return "menu";
@@ -797,6 +873,7 @@ mod game {
             self.keys = cfg.keys();
             PRESSURE_ALT.store(matches!(cfg.pressure_key, Some(0x12 | 0xA4 | 0xA5)), Ordering::Relaxed);
             crate::confine::CONFINE.store(cfg.mouse.confine_cursor, Ordering::Relaxed);
+            crate::confine::OWN_CURSOR.store(cfg.mouse.own_cursor, Ordering::Relaxed);
             self.cfg = cfg;
         }
 
@@ -848,6 +925,18 @@ mod game {
                 y /= len;
             }
             k.wheel_ptr = (x, y);
+            // The cursor where the wheel points (shares of the window; the radius is of its height,
+            // so across it is that times the height over the width, taken as 16:9).
+            // Only once the wheel is on screen: the game reads its actions from the frame it shows
+            // the wheel (holding the key, before that, it doesn't).
+            let r = m.wheel_cursor_radius;
+            let shown = hooks::learn::read_within(crate::radiomenu::USE_PRIMARY, 1);
+            if shown != k.wheel_cursor_shown {
+                k.wheel_cursor_shown = shown;
+                let l = alloc::format!("WHEEL {}", if shown { "on screen (the game reads its actions): the cursor shows" } else { "not read this frame: the cursor goes" });
+                k.log.line(&l);
+            }
+            crate::confine::set_wheel(m.wheel_cursor && shown, (x, y), s, r);
             if len > 0.3 {
                 for (ids, v) in [(k.ids.wheel_x, x), (k.ids.wheel_y, y)] {
                     for id in ids.into_iter().flatten() {
@@ -863,6 +952,11 @@ mod game {
         }
         if k.wheel_was_open {
             hooks::set_right_stick(None);
+            crate::confine::set_wheel(false, (0.0, 0.0), 0.0, 0.0);
+            if k.wheel_cursor_shown {
+                k.wheel_cursor_shown = false;
+                k.log.line("WHEEL closed: the cursor goes");
+            }
         }
         k.wheel_was_open = false;
         let mut mult = m.sensitivity;
@@ -960,6 +1054,21 @@ mod game {
     /// player can't walk while a keypad is open, and Space presses the digit. Its left (0x2014A)
     /// would otherwise go with the other D-pad-left-only mappings to the radio menu's key (F15).
     const KEYPAD_BY_BINDING: [(u32, u16); 4] = [(0x201F6, 0x57), (0x2010E, 0x53), (0x2014A, 0x41), (0x20269, 0x44)];
+
+    /// The third field of a key's entry in a native binding, from the entry it replaces
+    /// (`source`, `third`). A stick half's entry (sources 0x3010-0x3013) carries its half in the
+    /// low byte: 1 = the stick's negative half (GAME_MENU_STICK_LEFT / _UP, SHOP_MENU_STICK_LEFT,
+    /// FRONTEND_NAV_LEFT / _UP's stick mapping), 0 = the positive one. A key only reads 0 or +1,
+    /// so with the negative half kept it never counts as pressed: A did nothing where only the
+    /// stick's left is read (the car shop's wheel kits 1/5, 2/5), W nothing where only its up
+    /// is, while D and S (positive halves) worked. A key takes the positive half.
+    fn key_entry_flags(source: u32, third: u32) -> u32 {
+        if (0x3010..=0x3013).contains(&source) && third & 0xFF == 1 {
+            third & 0xFFFF_FF00
+        } else {
+            third
+        }
+    }
 
     /// Slow jobs, a few times a second: bindings file, field of view, log.
     /// The slow work (settings reload, caught mappings, scans, reports), a few times a second.
@@ -1346,9 +1455,9 @@ mod game {
                             ((list + 4) as *mut u32).write_unaligned(count as u32);
                             ((list + 8) as *mut usize).write_unaligned(list + 0x10);
                             for i in 0..count {
-                                let third = ((entries + 12 * i + 8) as *const u32).read_unaligned();
+                                let e = ((entries + 12 * i) as *const [u32; 3]).read_unaligned();
                                 let kc = if i > 0 { second.unwrap_or(key) } else { key };
-                                ((list + 0x10 + 12 * i) as *mut [u32; 3]).write_unaligned([u32::from(kc), 0xF000, third]);
+                                ((list + 0x10 + 12 * i) as *mut [u32; 3]).write_unaligned([u32::from(kc), 0xF000, key_entry_flags(e[0], e[2])]);
                             }
                             ((m + 0x10) as *mut usize).write_unaligned(list);
                             rec.1.push((list, cur));
@@ -1642,14 +1751,30 @@ mod game {
                     from.push(alloc::format!("{n} from {what}"));
                 }
             }
+            let ms = |us: u64| alloc::format!("{}.{}", us / 1000, us % 1000 / 100);
+            let timing = if k.gaps > 0 {
+                alloc::format!(
+                    "; one every {} ms (shortest {}, longest {}), {} twice in a frame, {} missed (busy), longest step {} ms",
+                    ms(k.gap_sum_us / u64::from(k.gaps)),
+                    ms(k.gap_min_us),
+                    ms(k.gap_max_us),
+                    k.doubled,
+                    STEP_BUSY.swap(0, Ordering::Relaxed),
+                    ms(k.work_max_us)
+                )
+            } else {
+                String::new()
+            };
             let l = alloc::format!(
-                "FRAME {} per-frame steps in the last {} ms{}{}",
+                "FRAME {} per-frame steps in the last {} ms{}{}{}",
                 k.frame_steps,
                 now.saturating_sub(k.frame_report_at),
                 if from.is_empty() { String::new() } else { alloc::format!(" ({})", from.join(", ")) },
-                if stalled { " (stalled: running from the slow work)" } else { "" }
+                if stalled { " (stalled: running from the slow work)" } else { "" },
+                timing
             );
             k.log.line(&l);
+            (k.gap_min_us, k.gap_max_us, k.gap_sum_us, k.gaps, k.doubled, k.work_max_us) = (u64::MAX, 0, 0, 0, 0, 0);
             k.frame_steps = 0;
             k.frame_report_at = now;
         }
@@ -1736,7 +1861,26 @@ mod game {
         // State.
         // SAFETY: the supported image is mapped at `base`; plain reads of the game's player data.
         let (own_pad, in_vehicle, driver, kind) = unsafe { play_state(base) };
-        let state = state_name(&k.cfg, own_pad, in_vehicle, driver, kind);
+        // The game's frame count (frozen while the pause menu / map pauses the world).
+        // SAFETY: a plain read in the mapped image.
+        let world_frame = unsafe { ((base + WORLD_FRAME) as *const u32).read_unaligned() };
+        if world_frame != k.world_frame {
+            k.world_frame = world_frame;
+            k.world_frame_ms = now;
+        }
+        // Esc on a pause menu tab can leave the menu up, the world paused, but the controls handed
+        // back to the player: as play, Esc would only send pause (which doesn't close it) and the
+        // cursor would go. While the world stays paused that counts as the menu it still is.
+        let stuck_menu = own_pad && now.saturating_sub(k.world_frame_ms) >= PAUSED_MS && k.world_frame_ms != 0;
+        if stuck_menu != k.stuck_menu {
+            k.stuck_menu = stuck_menu;
+            k.log.line(if stuck_menu {
+                "STATE the game handed the controls back but the world is still paused (a menu is up): counted as menu"
+            } else {
+                "STATE the world runs again"
+            });
+        }
+        let state = if stuck_menu { "menu" } else { state_name(&k.cfg, own_pad, in_vehicle, driver, kind) };
         // The trigger pressure note, once per load into the world.
         // SAFETY: as above.
         let world = unsafe { !((base + LOCAL_PLAYER) as *const *const u8).read().is_null() };
@@ -1780,6 +1924,9 @@ mod game {
         if state != k.state || (in_vehicle && kind != k.kind) {
             let l = alloc::format!("STATE {state}{}", if in_vehicle { alloc::format!(" (kind {kind})") } else { String::new() });
             k.log.line(&l);
+            if state != k.state {
+                k.state_ms = now;
+            }
             k.state = state;
             k.kind = kind;
             if !k.toggled.is_empty() {
@@ -1789,7 +1936,41 @@ mod game {
         }
         // The world map (worldmap.rs): W A S D pan it, the wheel zooms it, a left-button drag pans
         // it; a left click without a drag does what [menu] says (accept: a waypoint).
-        let on_map = state == "menu" && k.installed_map && crate::worldmap::open(now, 300);
+        let map_drawn = state == "menu" && k.installed_map && crate::worldmap::open(now, 300);
+        // Behind another tab of its screen (Brief, Progress) the map stays open and drawn, and its
+        // own update goes on; but those tabs read the menus' accept (worldmap::TAB_READ), which the
+        // map tab doesn't (it reads the map's and the side list's own actions): that tab is a menu
+        // like any other (the hover, the menu's cursor); the map's keys, wheel and clicks are for
+        // the map tab only. Behind once the read has gone on for MAP_BEHIND_MS (longer than the
+        // game's odd half seconds of reading nearly everything); the map tab again as soon as it
+        // stops for MAP_GAP steps.
+        // Reads are only noted while something asks for them: here, while the map is open.
+        hooks::learn::set_tracking(hooks::learn::MAP_READS, map_drawn);
+        let tab_read = map_drawn && hooks::learn::read_within(crate::worldmap::TAB_READ, MAP_GAP);
+        // A key pressed on the map (E / Q / a side button: most likely a tab switch): for a moment
+        // the read counts almost at once, so the cursor comes with the new tab.
+        if map_drawn && held.iter().any(|c| !k.down.get(c).copied().unwrap_or(false)) {
+            k.map_key_ms = now;
+        }
+        let behind_ms = if now.saturating_sub(k.map_key_ms) <= MAP_KEY_WINDOW_MS { MAP_BEHIND_AFTER_KEY_MS } else { MAP_BEHIND_MS };
+        let map_behind = if !map_drawn || !tab_read {
+            k.map_read_since = 0;
+            false
+        } else if k.map_behind {
+            true
+        } else {
+            if k.map_read_since == 0 {
+                k.map_read_since = now.max(1);
+            }
+            now.saturating_sub(k.map_read_since) >= behind_ms
+        };
+        if map_behind != k.map_behind {
+            k.map_behind = map_behind;
+            if map_drawn {
+                k.log.line(if map_behind { "MAP behind another tab (Brief, Progress): the menu's cursor and hover" } else { "MAP tab: the map's own cursor" });
+            }
+        }
+        let on_map = map_drawn && !map_behind;
         let mut map_click: Option<u16> = None;
         if on_map && !k.map_open {
             crate::worldmap::reset_cursor();
@@ -1864,7 +2045,9 @@ mod game {
             let _ = camera::take();
             k.log.line(if meditation { "MEDITATION balancing: mouse moves the right target" } else { "MEDITATION balancing ended" });
         }
-        let lockpick = !meditation && seen != 0 && frame.wrapping_sub(seen) <= 6;
+        // Not in a menu: opening the pause menu or the map reads every action for a moment, the
+        // lockpick's among them, and that took the mouse from the menu for half a second.
+        let lockpick = !meditation && state != "menu" && seen != 0 && frame.wrapping_sub(seen) <= 6;
         let minigame = meditation || lockpick;
         if lockpick != k.mg_was {
             k.mg_was = lockpick;
@@ -1920,6 +2103,33 @@ mod game {
             k.pool_shot = pool_shot;
             k.log.line(if pool_shot { "POOL shot: the mouse doesn't turn the camera" } else { "POOL shot over: the mouse turns the camera" });
         }
+        // Something to back out of in play (back.rs): a shop or prompt reads the back actions.
+        let back_watch = state != "menu" && k.cfg.has_section("back");
+        hooks::learn::set_tracking(hooks::learn::BACK_READS, back_watch);
+        let back_hit = if back_watch { crate::back::open(hooks::learn::read_within) } else { None };
+        // The phone on screen asking for back: at once, without the wait (its back is wanted soon
+        // after it opens, and again right after the pause menu it was left open behind).
+        let phone_back = back_hit.is_some() && crate::phone_hud::visible(base);
+        let back_on = k.back_watch.step(now, back_hit.is_some()) || phone_back;
+        if back_on != k.back {
+            k.back = back_on;
+            let l = match back_hit.filter(|_| back_on) {
+                Some(id) if phone_back => alloc::format!("BACK the phone is up and the game reads {}: [back] in front", table_name(id)),
+                Some(id) => alloc::format!("BACK the game reads {}: [back] in front", table_name(id)),
+                None => String::from("BACK nothing to back out of: [back] off"),
+            };
+            k.log.line(&l);
+        }
+        let back = k.back;
+        // A shop list in [back] (back.rs LISTS): [lists] in front too, so the arrows and W A S D
+        // both step it. Not with the phone up (its keys stay the phone's and the car's).
+        let list_hit = back && k.cfg.has_section("lists") && crate::back::list_open(hooks::learn::read_within) && !crate::phone_hud::visible(base);
+        let lists_on = k.lists_watch.step(now, list_hit);
+        if lists_on != k.lists {
+            k.lists = lists_on;
+            k.log.line(if lists_on { "LISTS the game reads a shop list's steps: [lists] in front" } else { "LISTS no shop list: [lists] off" });
+        }
+        let lists = k.lists;
         // Menus (not the map): the pointer moves the focus (menu.rs). A left click only goes through
         // over something the pointer can focus (as the pointer last found it).
         let menu_here = k.menu_ok && k.cfg.mouse.menu_hover && state == "menu" && !on_map && focus.is_some();
@@ -2126,7 +2336,7 @@ mod game {
             }
         }
         // The world map, the lockpick minigames and the cue ball have sections of their own, as layers.
-        for (on, n) in [(on_map, "map"), (lockpick, "minigame"), (pool_ball, "pool_ball"), (pool_cue, "pool_cue")] {
+        for (on, n) in [(on_map, "map"), (lockpick, "minigame"), (pool_ball, "pool_ball"), (pool_cue, "pool_cue"), (back, "back"), (lists, "lists")] {
             if on && k.cfg.has_section(n) && !layers.iter().any(|l| l == n) {
                 layers.push(String::from(n));
             }
@@ -2242,6 +2452,14 @@ mod game {
                 _ => None,
             })
         });
+        // Aim down the sight: its native key, and whether the controls have it on. Off when the aim
+        // ends (the game leaves it then). A sprint doesn't end it: the game keeps aiming down the
+        // sight while sprinting.
+        let ads_key = k.cfg.keybind.iter().find(|(a, _)| a == "ACCURATE_AIM").map(|&(_, c)| c);
+        if k.ads && !aim {
+            k.ads = false;
+            k.log.line("ADS off (aim let go)");
+        }
         let mut zooming = None;
         if let ([Some(zoom_in), Some(zoom_out)], false) = (zoom_keys, phone_here) {
             held.retain(|&code| !matches!(code, config::WHEEL_UP | config::WHEEL_DOWN));
@@ -2259,6 +2477,14 @@ mod game {
                     let mut tapped = String::new();
                     for t in k.cfg.lookup(&chain, code).unwrap_or_default() {
                         if let (What::Key(c), true) = (&t.what, t.tap) {
+                            // Aim down the sight (a toggle): the wheel up only goes in, the wheel
+                            // down only comes out.
+                            if Some(*c) == ads_key {
+                                if inward == k.ads {
+                                    continue;
+                                }
+                                k.ads = inward;
+                            }
                             k.key_taps.push((*c, now, now + k.cfg.tap_ms));
                             tapped.push_str(" + tap ");
                             tapped.push_str(&config::key_name(*c));
@@ -2283,8 +2509,21 @@ mod game {
             if phone_here && phone_mouse(code) {
                 continue;
             }
-            let Some(targets) = k.cfg.lookup(&chain, code) else { continue };
             let pressed = !k.down.get(&code).copied().unwrap_or(false);
+            // A key that presses aim down the sight (V while aiming) switches it.
+            if pressed && aim && ads_key.is_some_and(|a| k.cfg.lookup(&chain, code).is_some_and(|ts| ts.iter().any(|t| !t.tap && t.what == What::Key(a)))) {
+                k.ads = !k.ads;
+                k.log.line(if k.ads { "ADS on (key)" } else { "ADS off (key)" });
+            }
+            // Keys [back] or [lists] binds send what they sent when pressed until let go.
+            if pressed && (k.cfg.binds_in("back", code) || k.cfg.binds_in("lists", code)) {
+                match k.cfg.lookup(&chain, code) {
+                    Some(t) => { k.latched.insert(code, t.to_vec()); }
+                    None => { k.latched.remove(&code); }
+                }
+            }
+            let latched = k.latched.get(&code).cloned();
+            let Some(targets) = latched.as_deref().or_else(|| k.cfg.lookup(&chain, code)) else { continue };
             if pressed {
                 new_presses.push((code, targets.to_vec()));
                 if targets.iter().any(|t| t.toggle) {
@@ -2500,7 +2739,8 @@ mod game {
         // The mouse (only for the game's own window, not in menus that took the pad).
         let wheel_now = wheel_held || k.ids.wheel.is_some_and(|id| values.contains_key(&id));
         let live = focus.is_some() && state != "menu" && !phone_here;
-        crate::confine::PLAY.store(focus.is_some() && state != "menu", Ordering::Relaxed);
+        // No cursor over the picture in play.
+        crate::confine::set_play(focus.is_some() && state != "menu");
         let menu_blocks_look = k.picker_open || shop_accept;
         let native = k.cfg.mouse.camera == CameraMode::Native && crate::LOOK_HOOKED.load(Ordering::Relaxed);
         camera::NATIVE_Y_FACTOR.store(k.cfg.mouse.vertical_sensitivity.to_bits(), Ordering::Relaxed);
@@ -2649,7 +2889,12 @@ mod game {
             camera::NATIVE_ON.store(true, Ordering::Release);
             if k.wheel_was_open {
                 hooks::set_right_stick(None);
+                crate::confine::set_wheel(false, (0.0, 0.0), 0.0, 0.0);
                 k.wheel_was_open = false;
+                if k.wheel_cursor_shown {
+                    k.wheel_cursor_shown = false;
+                    k.log.line("WHEEL closed: the cursor goes");
+                }
             }
             k.cam_pending = None;
         } else {
@@ -2667,11 +2912,13 @@ mod game {
                     }
                 }
                 crate::menu::set_pointer(true, k.menu_ptr.0, k.menu_ptr.1);
-                crate::confine::WANT_OUT.store(k.cfg.mouse.menu_cursor, Ordering::Relaxed);
                 if !k.menu_on {
                     k.menu_on = true;
                     k.log.line("MENU hover on: the item under the mouse gets the focus");
                 }
+            }
+            if on_map && crate::worldmap::FOCUSED.swap(0, Ordering::Relaxed) != 0 {
+                k.log.line("MAP the game moves to a pick from its lists: its cursor in the middle until the mouse moves");
             }
             if on_map && (mdx, mdy) != (0, 0) {
                 // The map's cursor follows the mouse (counts as pixels of a 1920 x 1080 screen); past a
@@ -2716,11 +2963,19 @@ mod game {
             } else {
                 k.cam_pending = None;
                 hooks::set_right_stick(None);
+                crate::confine::set_wheel(false, (0.0, 0.0), 0.0, 0.0);
+                k.wheel_cursor_shown = false;
             }
         }
-        if !menu_here {
-            crate::confine::WANT_OUT.store(false, Ordering::Relaxed);
-        }
+        // The cursor out in every menu: the lists, the map and the tabs the map stays open behind
+        // (Brief, Progress), not only where the hover works.
+        // Not in a menu's first moments: opening the map is a menu for about a third of a
+        // second before the map is drawn, and the cursor flashed on there.
+        let menu_settled = now.saturating_sub(k.state_ms) >= MENU_CURSOR_DELAY_MS;
+        let cursor_out = k.cfg.mouse.menu_cursor && state == "menu" && menu_settled && focus.is_some() && !minigame;
+        // The map tab: the cursor stays out (free, so the map's cursor follows it) but isn't drawn.
+        crate::confine::set_no_arrow(on_map);
+        crate::confine::set_want_out(cursor_out);
         match rstick.get() {
             Some(rs) => {
                 hooks::set_right_stick(Some(rs));
@@ -3283,6 +3538,7 @@ mod game {
                 }
             }
         }
+        k.latched.retain(|c, _| held.contains(c));
         k.down.clear();
         for code in held {
             k.down.insert(code, true);
@@ -3526,6 +3782,13 @@ mod game {
                 map_pan_run: None,
                 map_step_ms: 0,
                 map_button: false,
+                world_frame: 0,
+                world_frame_ms: 0,
+                stuck_menu: false,
+                map_behind: false,
+                map_read_since: 0,
+                map_key_ms: 0,
+                state_ms: 0,
                 map_moved: 0,
                 map_dragging: false,
                 throttle: 1.0,
@@ -3563,8 +3826,14 @@ mod game {
                 wheel_queue: 0,
                 scope_zoom: Default::default(),
                 scope_zooming: None,
+                ads: false,
                 zoom_after: 0,
                 radio_was: false,
+                back: false,
+                back_watch: Default::default(),
+                lists: false,
+                lists_watch: Default::default(),
+                latched: BTreeMap::new(),
                 pool_ball: false,
                 pool_shot: false,
                 pool_cue: false,
@@ -3584,11 +3853,19 @@ mod game {
                 stats_at: 0,
                 wheel_ptr: (0.0, 0.0),
                 wheel_was_open: false,
+                wheel_cursor_shown: false,
                 ids: Ids::default(),
                 diag_at: 0,
                 zoom: 1.0,
                 frame_driven: false,
                 frame_steps: 0,
+                step_prev_us: 0,
+                gap_min_us: u64::MAX,
+                gap_max_us: 0,
+                gap_sum_us: 0,
+                gaps: 0,
+                doubled: 0,
+                work_max_us: 0,
                 last_frame_step: 0,
                 frame_report_at: 0,
                 cam_frame: None,

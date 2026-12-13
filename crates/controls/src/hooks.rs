@@ -421,6 +421,9 @@ pub mod learn {
     pub const POOL_READS: u32 = 32;
     pub const PHONE_READS: u32 = 64;
     pub const MEDITATION_READS: u32 = 128;
+    pub const BACK_READS: u32 = 256;
+    /// The map open: the read that tells its tab from the tabs it stays open behind.
+    pub const MAP_READS: u32 = 512;
 
     pub fn set_tracking(mask: u32, enabled: bool) {
         let current = READ_TRACKING.load(Ordering::Relaxed) & mask != 0;
@@ -447,7 +450,8 @@ pub mod learn {
     pub fn read(state: usize, tracking: u32) {
         if let Some(id) = id_of(state) {
             let meditation = tracking & MEDITATION_READS != 0 && matches!(id, crate::meditation::RIGHT_X | crate::meditation::RIGHT_Y);
-            if meditation || tracking & LOG_READS != 0 || crate::fishing::watches_action(id) || crate::meter::watches_action(id) || crate::cable::watches_action(id) || crate::radiomenu::watches_action(id) || crate::pool::watches_action(id) || crate::phone_call::watches_action(id) {
+            let back = tracking & BACK_READS != 0 && crate::back::watches_action(id);
+            if meditation || back || tracking & LOG_READS != 0 || crate::fishing::watches_action(id) || crate::meter::watches_action(id) || crate::cable::watches_action(id) || crate::radiomenu::watches_action(id) || crate::pool::watches_action(id) || crate::phone_call::watches_action(id) || (tracking & MAP_READS != 0 && crate::worldmap::watches_action(id)) {
                 READ[id].store(frame(), Ordering::Relaxed);
             }
         }

@@ -340,7 +340,14 @@ pub fn add_counts(dx: i32, dy: i32) {
     RAW_DELTA.add(dx, dy);
     if dx != 0 || dy != 0 {
         note_mouse_move();
+        // The weapon wheel's cursor follows each move, not only each game frame.
+        crate::confine::wheel_live();
     }
+}
+
+/// Mouse counts not taken yet (since the last [`take`]).
+pub fn pending() -> (i32, i32) {
+    RAW_DELTA.peek()
 }
 
 /// Mouse counts since the last call.

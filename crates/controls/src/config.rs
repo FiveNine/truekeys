@@ -141,6 +141,12 @@ pub struct Mouse {
     pub menu_click_on_item: bool,
     /// Menus: the Windows cursor shown and let move (hosts hide it and pin it for the mouse look).
     pub menu_cursor: bool,
+    /// The cursor's look: the plug-in's own arrow (`vice`, sized to the window), or Windows' own.
+    pub own_cursor: bool,
+    /// The weapon wheel: the cursor shown where the mouse points the wheel.
+    pub wheel_cursor: bool,
+    /// How far out from the centre the wheel's cursor goes, as a share of the window's height.
+    pub wheel_cursor_radius: f32,
     /// The Windows cursor stays in the game's window while the game is in front (confine.rs).
     pub confine_cursor: bool,
     /// The plug-in's own menu pointer (when the host hides the cursor): share of the window per
@@ -168,6 +174,9 @@ impl Default for Mouse {
             menu_hover: true,
             menu_click_on_item: true,
             menu_cursor: true,
+            own_cursor: true,
+            wheel_cursor: true,
+            wheel_cursor_radius: 0.25,
             confine_cursor: true,
             menu_pointer_speed: 1.0,
             phone_navigation_sensitivity: 0.0,
@@ -759,6 +768,15 @@ impl Config {
             "menu_click_on_item" => m.menu_click_on_item = flag()?,
             "menu_cursor" => m.menu_cursor = flag()?,
             "confine_cursor" => m.confine_cursor = flag()?,
+            "cursor" => {
+                m.own_cursor = match value.to_ascii_lowercase().as_str() {
+                    "vice" => true,
+                    "windows" => false,
+                    _ => return Err(alloc::format!("{key}: expected vice or windows")),
+                }
+            }
+            "wheel_cursor" => m.wheel_cursor = flag()?,
+            "wheel_cursor_radius" => m.wheel_cursor_radius = num(0.05, 0.5)?,
             "menu_pointer_speed" => m.menu_pointer_speed = num(0.05, 10.0)?,
             "phone_navigation_sensitivity" => m.phone_navigation_sensitivity = num(0.0, 4.0)?,
             "zoom_scale" => m.zoom_scale = flag()?,

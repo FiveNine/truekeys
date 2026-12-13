@@ -96,6 +96,15 @@ static DRAG_TO_X: AtomicU32 = AtomicU32::new(0);
 static DRAG_TO_Y: AtomicU32 = AtomicU32::new(0);
 /// `map_drag_invert`: a drag moves the map the other way.
 pub static DRAG_INVERT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// The game's own eased move toward a target was on at the last map update (+0x350).
+static EASING: AtomicU32 = AtomicU32::new(0);
+/// When the controls last moved or zoomed the map themselves (ms).
+static OWN_MOVE_MS: AtomicU64 = AtomicU64::new(0);
+/// Times the game moved the map to something picked in its lists (story, robberies, ...) and its
+/// cursor went back to the middle (for the log).
+pub static FOCUSED: AtomicU32 = AtomicU32::new(0);
+/// Pans / zooms the controls made this recently don't count as the game's own move.
+const OWN_MOVE_MS_GAP: u64 = 300;
 /// Pans / zooms applied (for the log).
 pub static APPLIED: AtomicU32 = AtomicU32::new(0);
 
@@ -133,6 +142,15 @@ pub fn open(now_ms: u64, within_ms: u64) -> bool {
 
 fn add_f32(slot: &AtomicU32, v: f32) {
     let _ = slot.fetch_update(Ordering::AcqRel, Ordering::Acquire, |bits| Some((f32::from_bits(bits) + v).to_bits()));
+}
+
+/// FRONTEND_ACCEPT: the tabs the map stays open and drawn behind (Brief, Progress) read it all
+/// the time; the map tab doesn't, with its side list open or not (log_reads, run 37). The map's
+/// own update (and its cursor) goes on behind them, so this read is what tells them apart.
+pub const TAB_READ: usize = 0x18C;
+
+pub fn watches_action(id: usize) -> bool {
+    id == TAB_READ
 }
 
 /// Moves the view by (`x`, `y`) screen pixels (+x right, +y down) at the next map update.
@@ -311,6 +329,19 @@ unsafe extern "system" fn camera_fetched(holder: usize) -> usize {
     if opening {
         return camera;
     }
+    // Something picked in the map's lists (story, robberies, activities): the game eases the map to
+    // it, with its cursor in the middle of the screen, where the pick ends up. The mouse's cursor
+    // gives way to it until the mouse moves again.
+    let easing = ((camera + 0x350) as *const u32).read_unaligned() != 0;
+    let started = easing && EASING.swap(1, Ordering::AcqRel) == 0;
+    if !easing {
+        EASING.store(0, Ordering::Release);
+    }
+    let own = host::sys::now_ms().saturating_sub(OWN_MOVE_MS.load(Ordering::Relaxed)) < OWN_MOVE_MS_GAP;
+    if started && !own && CURSOR_ON.load(Ordering::Acquire) != 0 {
+        reset_cursor();
+        FOCUSED.fetch_add(1, Ordering::Relaxed);
+    }
     let x = f32::from_bits(PAN_X.swap(0, Ordering::AcqRel));
     let y = f32::from_bits(PAN_Y.swap(0, Ordering::AcqRel));
     let now = host::sys::now_ms();
@@ -389,6 +420,7 @@ unsafe extern "system" fn camera_fetched(holder: usize) -> usize {
         moved = true;
     }
     if moved {
+        OWN_MOVE_MS.store(host::sys::now_ms(), Ordering::Relaxed);
         ((camera + 0x48B) as *mut u8).write(2);
         let after: unsafe extern "system" fn(usize) = core::mem::transmute(base + AFTER_MOVE);
         after(camera);
