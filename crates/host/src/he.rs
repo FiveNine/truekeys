@@ -27,13 +27,21 @@ use crate::lock::Lock;
 static TRAVEL: [AtomicU16; 256] = [const { AtomicU16::new(0) }; 256];
 /// A keyboard is sending travel.
 static ON: AtomicBool = AtomicBool::new(false);
+/// The keyboard has sent travel for this key since it was opened.
+static HEARD: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
 
-/// How far key `vk` is pressed, in mm; None when no Hall-effect keyboard is sending travel.
+/// How far key `vk` is pressed, in mm; None when no Hall-effect keyboard is sending travel, or it
+/// hasn't sent any for this key yet (the key then counts as fully pressed, as without one).
 pub fn travel_mm(vk: u16) -> Option<f32> {
-    if !ON.load(Ordering::Relaxed) || vk > 255 {
+    if !ON.load(Ordering::Relaxed) || vk > 255 || !HEARD[usize::from(vk)].load(Ordering::Relaxed) {
         return None;
     }
     Some(f32::from(TRAVEL[usize::from(vk)].load(Ordering::Relaxed)) / 100.0)
+}
+
+fn store(vk: u8, travel: u16) {
+    TRAVEL[usize::from(vk)].store(travel, Ordering::Relaxed);
+    HEARD[usize::from(vk)].store(true, Ordering::Relaxed);
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -147,10 +155,8 @@ fn glw_travel(r: &[u8]) -> Option<(u8, u16)> {
         0 => MODS[r[2].trailing_zeros().min(7) as usize],
         u => usage_vk(u)?,
     };
-    let be = |i: usize| u16::from_be_bytes([r[i], r[i + 1]]);
-    // The travel field freezes on fast releases: a sensor back near its rest value is let go.
-    let (adc, rest) = (be(16), be(18).saturating_mul(4));
-    Some((vk, if rest.saturating_sub(adc) < 20 { 0 } else { be(6) }))
+    // The travel field can freeze on fast releases: a key the firmware says is let go (FF) is at 0.
+    Some((vk, if r[9] == 0xFF { 0 } else { u16::from_be_bytes([r[6], r[7]]) }))
 }
 
 /// Where turning the MCHOSE depth stream on is.
@@ -181,6 +187,8 @@ struct Dev {
     tries: u32,
     /// When travel last came in.
     heard_ms: u64,
+    /// MCHOSE depth reports so far.
+    samples: u32,
 }
 
 impl Dev {
@@ -238,7 +246,7 @@ static STATE: Lock<State> = Lock::new(State { dev: None, next_try_ms: 0, watch_m
 /// `log` gets a line when what is going on changes.
 pub fn poll(now: u64, keys: &[u16], log: &mut dyn FnMut(&str)) {
     let mut s = STATE.lock();
-    let mut note = |s: &mut State, l: String| {
+    let note = |s: &mut State, log: &mut dyn FnMut(&str), l: String| {
         if s.note != l {
             log(&l);
             s.note = l;
@@ -246,7 +254,7 @@ pub fn poll(now: u64, keys: &[u16], log: &mut dyn FnMut(&str)) {
     };
     if keys.is_empty() {
         if s.dev.take().is_some() {
-            note(&mut s, String::from("HE keyboard: closed (no analog_actions)"));
+            note(&mut s, log, String::from("HE keyboard: closed (no analog_actions)"));
         }
         ON.store(false, Ordering::Relaxed);
         return;
@@ -259,12 +267,15 @@ pub fn poll(now: u64, keys: &[u16], log: &mut dyn FnMut(&str)) {
         match open(s.glw_failed) {
             Ok(d) => {
                 let l = alloc::format!("HE keyboard: {} opened ({})", d.name, if matches!(d.io, Io::Fd(_)) { "hidraw" } else { "Windows HID" });
-                note(&mut s, l);
+                note(&mut s, log, l);
+                for h in &HEARD {
+                    h.store(false, Ordering::Relaxed);
+                }
                 s.dev = Some(d);
                 s.watch_ms = 0;
             }
             Err(e) => {
-                note(&mut s, alloc::format!("HE keyboard: {e}"));
+                note(&mut s, log, alloc::format!("HE keyboard: {e}"));
                 return;
             }
         }
@@ -284,17 +295,32 @@ pub fn poll(now: u64, keys: &[u16], log: &mut dyn FnMut(&str)) {
         match d.kind {
             Kind::Aula => {
                 for (vk, t) in aula_travel(&r) {
-                    TRAVEL[usize::from(vk)].store(t, Ordering::Relaxed);
+                    store(vk, t);
                     d.heard_ms = now;
                 }
             }
             Kind::Mchose => {
+                if r.first() == Some(&0xA0) {
+                    // The first few depth reports go into the log as they came (finding out a model).
+                    if d.samples < 5 {
+                        let hex: String = r.iter().take(24).map(|b| alloc::format!("{b:02x} ")).collect();
+                        let key = glw_travel(&r).map(|(vk, t)| alloc::format!("vk {vk:#04x} {}.{:02} mm", t / 100, t % 100));
+                        log(&alloc::format!("HE keyboard: depth report {}: {}", hex.trim_end(), key.as_deref().unwrap_or("key not known")));
+                    }
+                    d.samples += 1;
+                }
                 if let Some((vk, t)) = glw_travel(&r) {
-                    TRAVEL[usize::from(vk)].store(t, Ordering::Relaxed);
+                    store(vk, t);
                     d.heard_ms = now;
-                } else if let Err(e) = glw_reply(d, &r) {
-                    failed = Some(e);
-                    break;
+                } else {
+                    let before = d.glw;
+                    if let Err(e) = glw_reply(d, &r) {
+                        failed = Some(e);
+                        break;
+                    }
+                    if d.glw != before {
+                        log(&alloc::format!("HE keyboard: {:?} done, profile {}", before, d.profile));
+                    }
                 }
             }
         }
@@ -346,10 +372,10 @@ pub fn poll(now: u64, keys: &[u16], log: &mut dyn FnMut(&str)) {
             s.glw_failed = true;
         }
         s.dev = None;
-        note(&mut s, alloc::format!("HE keyboard: {e}; key travel off"));
+        note(&mut s, log, alloc::format!("HE keyboard: {e}; key travel off"));
     } else if streaming {
         let l = alloc::format!("HE keyboard: key travel streaming");
-        note(&mut s, l);
+        note(&mut s, log, l);
     }
 }
 
@@ -424,6 +450,7 @@ fn open(no_mchose: bool) -> Result<Dev, String> {
         sent_ms: 0,
         tries: 0,
         heard_ms: 0,
+        samples: 0,
     };
     // Linux underneath (PengVIn, Wine, Proton): hidraw.
     if crate::native::on() || cfg!(test) || WINE_VERSION.get() != 0 {
@@ -754,10 +781,10 @@ mod tests {
     fn glw_depth_report() {
         let mut r = [0u8; 64];
         r[..20].copy_from_slice(&[0xA0, 0x10, 0x00, 0x1A, 0, 0, 0x00, 0xC8, 0xDD, 1, 0xFF, 0, 0, 0, 1, 0x55, 0x03, 0xE8, 0x01, 0x90]);
-        // W (usage 0x1A) at 2.00 mm; the sensor far from rest (1000 vs 1600).
+        // W (usage 0x1A) at 2.00 mm, pressed.
         assert_eq!(glw_travel(&r), Some((b'W', 200)));
-        // Back at rest: 0 whatever the frozen travel says.
-        r[16..18].copy_from_slice(&1595u16.to_be_bytes());
+        // Let go (FF): 0 whatever the frozen travel says.
+        r[9] = 0xFF;
         assert_eq!(glw_travel(&r), Some((b'W', 0)));
         // LShift alone: modifier bit 1, usage 0.
         r[2..4].copy_from_slice(&[0x02, 0]);
