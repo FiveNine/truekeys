@@ -166,6 +166,8 @@ mod game {
         actions: Vec<(usize, f32, [u32; 4])>,
         unbound: Vec<String>,
         pads: usize,
+        /// The deepest key travel a Hall-effect keyboard reported during the press (mm).
+        travel: Option<f32>,
     }
 
     /// A key press that sends pad input, watched to learn which game actions it made the game read.
@@ -3255,7 +3257,12 @@ mod game {
                     What::Layer(_) | What::Level(_) | What::Weapon(_) => {}
                 }
             }
-            k.presses.insert(code, Press { at: now, state, actions, unbound: names_unbound, pads });
+            k.presses.insert(code, Press { at: now, state, actions, unbound: names_unbound, pads, travel: None });
+        }
+        for (&code, p) in k.presses.iter_mut() {
+            if let Some(mm) = host::he::travel_mm(code) {
+                p.travel = Some(p.travel.map_or(mm, |t| t.max(mm)));
+            }
         }
         let released: Vec<u16> = k.presses.keys().copied().filter(|c| !held.contains(c)).collect();
         for code in released {
@@ -3285,6 +3292,16 @@ mod game {
             }
             if p.pads > 0 {
                 let _ = write!(l, " | {} pad input(s)", p.pads);
+            }
+            // Hall-effect keys: how deep the press went and what that made of analog_actions.
+            if k.analog_keys.contains(&code) {
+                match p.travel {
+                    Some(mm) => {
+                        let pct = k.cfg.analog_travel_level(Some(mm)) * 100.0;
+                        let _ = write!(l, " | travel max {mm:.2} mm = {pct:.0}%");
+                    }
+                    None => l.push_str(" | no travel from the keyboard (counted as full)"),
+                }
             }
             k.log.line(&l);
         }
