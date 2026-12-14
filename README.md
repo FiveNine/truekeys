@@ -224,6 +224,24 @@ these copies on Uninstall.
 - **Fishing:** Scroll down (toward you) to reel in and up to pay out. Each notch turns the
   reel input by 30° while luring and 90° after a successful hook. Left Alt can temporarily
   select the faster rate. Both reel prompts show the scroll-wheel icon.
+- **Hall-effect keyboards** (Aula HERO 68 / 84 HE, MCHOSE Ace 68 Pro / Jet75-II): list actions
+  in `analog_actions` (the ini has an example) and they follow how far their key is pressed: walk
+  or run with W, part throttle, gentle steering. These are the game's own analog values, not a
+  pretend stick, and every other action stays on / off. Set the keyboard's actuation point low
+  (0.1-0.3 mm) in its configurator; `analog_travel` sets the travel that counts as 0 and as fully
+  pressed. truekeys reads the travel from the keyboard's configuration interface while the game
+  runs, so close the keyboard's own configurator or web driver first. `truekeys-run<N>.log` says
+  whether it found the keyboard.
+  - **Aula:** read-only (its configurator's live travel view).
+  - **MCHOSE:** the keyboard sends travel only with a debug flag on, which it clears at every
+    power-up. Each start sets it in the active profile's settings and writes those back otherwise
+    unchanged (two writes to the keyboard's flash). The flag stays set afterwards; it only makes the
+    keyboard report travel.
+  - **Linux (PengVIn, Proton / Wine):** truekeys opens `/dev/hidraw*` itself, which needs read and
+    write access. Add `/etc/udev/rules.d/70-truekeys-he.rules` with
+    `KERNEL=="hidraw*", ATTRS{idVendor}=="372e", TAG+="uaccess"` and
+    `KERNEL=="hidraw*", ATTRS{idVendor}=="41e4", TAG+="uaccess"`, then run
+    `sudo udevadm control --reload && sudo udevadm trigger` (or replug the keyboard).
 
 ### Default controls
 

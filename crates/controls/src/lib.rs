@@ -433,6 +433,8 @@ mod game {
         cfg_stamp: Option<(u64, u64)>,
         cfg_check_at: u64,
         keys: Vec<u16>,
+        /// Keys whose travel a Hall-effect keyboard is asked for (config analog_keys).
+        analog_keys: Vec<u16>,
         down: BTreeMap<u16, bool>,
         presses: BTreeMap<u16, Press>,
         /// tap targets running: (action id, value, from ms, until ms) / (pad input, from, until).
@@ -795,6 +797,7 @@ mod game {
             );
             self.log.line(&l);
             self.keys = cfg.keys();
+            self.analog_keys = cfg.analog_keys();
             PRESSURE_ALT.store(matches!(cfg.pressure_key, Some(0x12 | 0xA4 | 0xA5)), Ordering::Relaxed);
             crate::confine::CONFINE.store(cfg.mouse.confine_cursor, Ordering::Relaxed);
             self.cfg = cfg;
@@ -1669,6 +1672,9 @@ mod game {
         if host::native::on() {
             native_mouse(k, now);
         }
+        // Hall-effect keyboards: key travel for analog_actions (host he.rs).
+        let log = &mut k.log;
+        host::he::poll(now, &k.analog_keys, &mut |l| log.line(l));
         let focus = host::os::focused_window();
         camera::set_focused(focus.is_some());
         if let Some(h) = focus.filter(|_| !host::native::on()) {
@@ -2308,8 +2314,8 @@ mod game {
                     (from, to) => (now + u64::from(from), now + u64::from(to)),
                 };
                 match (&t.what, t.tap) {
-                    (What::Action(_, Some(id), v), false) => {
-                        *values.entry(*id).or_insert(0.0) += level(*v);
+                    (What::Action(name, Some(id), v), false) => {
+                        *values.entry(*id).or_insert(0.0) += level(*v) * k.cfg.analog(name, host::he::travel_mm(code));
                     }
                     (What::Action(_, Some(id), v), true) if pressed => k.taps.push((*id, level(*v), on, off)),
                     (What::Level(d), _) if pressed => level_step += *d,
@@ -3485,6 +3491,7 @@ mod game {
                 cfg_stamp: None,
                 cfg_check_at: 0,
                 keys: Vec::new(),
+                analog_keys: Vec::new(),
                 down: BTreeMap::new(),
                 presses: BTreeMap::new(),
                 learns: Vec::new(),
