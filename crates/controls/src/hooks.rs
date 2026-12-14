@@ -223,6 +223,15 @@ fn pressure_for(state: usize) -> Option<(f32, f32)> {
     (m < 1.0 || p < 1.0).then_some((m, p))
 }
 
+/// The meter's and the key travel's scales together.
+#[inline]
+fn scales(state: usize) -> Option<(f32, f32)> {
+    match (pressure_for(state), crate::analog::analog_for(state)) {
+        (Some((m, p)), Some((a, b))) => Some((m * a, p * b)),
+        (x, None) | (None, x) => x,
+    }
+}
+
 fn further(a: f32, b: f32) -> f32 {
     if b.abs() > a.abs() {
         b
@@ -305,9 +314,9 @@ unsafe fn row(count: u32, rows: *const Row, index: u32, state: *const u8, counte
             learn::source(state as usize, src);
         }
     }
-    let pressure = pressure_for(state as usize);
+    let pressure = scales(state as usize);
     let Some(slot) = find_slot(state as usize) else {
-        // A pressure action the mod doesn't drive (a native key): its values scaled, the rest
+        // A pressure / analog action the mod doesn't drive (a native key): its values scaled, the rest
         // (history included) as the game has it.
         let Some((m, p)) = pressure else { return original };
         let mut copy = original.read_unaligned();

@@ -225,13 +225,15 @@ these copies on Uninstall.
   reel input by 30° while luring and 90° after a successful hook. Left Alt can temporarily
   select the faster rate. Both reel prompts show the scroll-wheel icon.
 - **Hall-effect keyboards** (Aula HERO 68 / 84 HE, MCHOSE Ace 68 Pro / Jet75-II): list actions
-  in `analog_actions` (the ini has an example) and they follow how far their key is pressed: walk
-  or run with W, part throttle, gentle steering. These are the game's own analog values, not a
-  pretend stick, and every other action stays on / off. Set the keyboard's actuation point low
-  (0.1-0.3 mm) in its configurator; `analog_travel` sets the travel that counts as 0 and as fully
-  pressed. truekeys reads the travel from the keyboard's configuration interface while the game
-  runs, so close the keyboard's own configurator or web driver first. `truekeys-run<N>.log` says
-  whether it found the keyboard.
+  in `analog_actions` (the ini has a full example) and they follow how far their key is pressed:
+  walk or run with W, part throttle and brake, gentle steering and flying, small stick moves in the
+  lockpicks and other minigames. These are the game's own analog values, not a pretend stick, and
+  every other action stays on / off. `[native]` keys count too. The snap gun's stick stays on the
+  mouse unless you add the `[minigame]` lines from the ini's example. Set the keyboard's actuation
+  point low (0.1-0.3 mm) in its configurator; `analog_travel` sets the travel that counts as 0 and
+  as fully pressed. truekeys reads the travel from the keyboard's configuration interface while
+  the game runs, so close the keyboard's own configurator or web driver first.
+  `truekeys-run<N>.log` says whether it found the keyboard (`HE keyboard:` lines).
   - **Aula:** read-only (its configurator's live travel view).
   - **MCHOSE:** the keyboard sends travel only with a debug flag on, which it clears at every
     power-up. Each start sets it in the active profile's settings and writes those back otherwise

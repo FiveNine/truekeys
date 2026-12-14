@@ -18,6 +18,7 @@ extern crate alloc;
 #[cfg(not(test))]
 extern crate truekeys_host as host;
 
+mod analog;
 mod camera;
 #[cfg_attr(test, allow(dead_code))]
 mod config;
@@ -435,6 +436,9 @@ mod game {
         keys: Vec<u16>,
         /// Keys whose travel a Hall-effect keyboard is asked for (config analog_keys).
         analog_keys: Vec<u16>,
+        /// Native analog actions' states and their keys (config analog_native), looked up every 250 ms.
+        analog_native: Vec<(usize, Vec<u16>)>,
+        analog_native_ms: u64,
         down: BTreeMap<u16, bool>,
         presses: BTreeMap<u16, Press>,
         /// tap targets running: (action id, value, from ms, until ms) / (pad input, from, until).
@@ -2491,6 +2495,27 @@ mod game {
         }
         let [left, right] = split.unwrap_or([k.throttle; 2]);
         hooks::set_pressure([left, right, k.throttle]);
+        // Hall-effect key travel on [native] keys: their actions' values scaled where the game reads them.
+        if now.saturating_sub(k.analog_native_ms) >= 250 {
+            k.analog_native_ms = now;
+            let mut native: Vec<(usize, Vec<u16>)> = Vec::new();
+            for (name, code) in k.cfg.analog_native() {
+                // SAFETY: as for play_state; reads only.
+                let Some(st) = k.action_id(name).and_then(|id| unsafe { hooks::action_state(base, id) }) else { continue };
+                match native.iter_mut().find(|(s, _)| *s == st) {
+                    Some((_, keys)) => keys.push(code),
+                    None => native.push((st, alloc::vec![code])),
+                }
+            }
+            crate::analog::set_analog_states(&native.iter().map(|(s, _)| *s).collect::<Vec<_>>());
+            k.analog_native = native;
+        }
+        let analog_levels: Vec<f32> = k
+            .analog_native
+            .iter()
+            .map(|(_, keys)| keys.iter().map(|&c| k.cfg.analog_travel_level(host::he::travel_mm(c))).fold(0.0f32, f32::max))
+            .collect();
+        crate::analog::set_analog_levels(&analog_levels);
         if left.min(right).min(k.throttle) < 1.0 && !k.cfg.pressure_actions.is_empty() && now.saturating_sub(k.pressure_states_ms) >= 250 {
             k.pressure_states_ms = now;
             let mut states: Vec<(usize, usize)> = Vec::new();
@@ -3492,6 +3517,8 @@ mod game {
                 cfg_check_at: 0,
                 keys: Vec::new(),
                 analog_keys: Vec::new(),
+                analog_native: Vec::new(),
+                analog_native_ms: 0,
                 down: BTreeMap::new(),
                 presses: BTreeMap::new(),
                 learns: Vec::new(),

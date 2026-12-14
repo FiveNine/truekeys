@@ -914,19 +914,30 @@ impl Config {
                 }
             }
         }
+        for (_, code) in self.analog_native() {
+            if !keys.contains(&code) {
+                keys.push(code);
+            }
+        }
         keys
+    }
+
+    /// `[native]` keys that press an `analog_actions` action: (action, key). The game reads these
+    /// keys itself, so the action's value is scaled where the game reads it (hooks.rs).
+    pub fn analog_native(&self) -> Vec<(&str, u16)> {
+        self.keybind.iter().filter(|(a, _)| self.analog_actions.contains(a)).map(|(a, c)| (a.as_str(), *c)).collect()
     }
 
     /// How far key `code` presses an `analog_actions` action `name`, 0-1 by its travel; 1 for other
     /// actions and when no Hall-effect keyboard says.
     pub fn analog(&self, name: &str, travel_mm: Option<f32>) -> f32 {
-        match travel_mm {
-            Some(mm) if self.analog_actions.iter().any(|a| a == name) => {
-                let (lo, hi) = self.analog_travel;
-                ((mm - lo) / (hi - lo)).clamp(0.0, 1.0)
-            }
-            _ => 1.0,
-        }
+        if self.analog_actions.iter().any(|a| a == name) { self.analog_travel_level(travel_mm) } else { 1.0 }
+    }
+
+    /// A key's travel as 0-1 along `analog_travel`; 1 when no Hall-effect keyboard says.
+    pub fn analog_travel_level(&self, travel_mm: Option<f32>) -> f32 {
+        let (lo, hi) = self.analog_travel;
+        travel_mm.map_or(1.0, |mm| ((mm - lo) / (hi - lo)).clamp(0.0, 1.0))
     }
 
     pub fn lookup<'a>(&'a self, chain: &[usize], key: u16) -> Option<&'a [Target]> {
@@ -1029,11 +1040,47 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
 "#;
 
     #[test]
+    fn default_ini_analog_example() {
+        // The ini's example list and [minigame] lines, switched on as a player would.
+        let ini = include_str!("../../../config/truekeys.ini");
+        let list = ini.lines().find_map(|l| l.strip_prefix("# analog_actions = ")).expect("the example list");
+        let minigame: alloc::string::String =
+            ini.lines().filter_map(|l| l.strip_prefix("#   ")).filter(|l| l.contains("SNAPGUN")).map(|l| alloc::format!("{l}\n")).collect();
+        let text = ini.replacen("\nanalog_actions =\n", &alloc::format!("\nanalog_actions = {list}\n"), 1) + "\n[minigame : -]\n" + &minigame;
+        let (c, notes) = Config::parse(&text);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(c.analog_actions.len(), 72);
+        // Brakes and air / boat throttle are [native] keys: scaled where the game reads them.
+        let native = c.analog_native();
+        for a in ["VEH_BRAKE", "VEH_CAR_BRAKE", "VEH_BOAT_ACCELERATE", "VEH_FLY_THROTTLE_UP", "VEH_PLANE_THROTTLE_DOWN"] {
+            assert!(native.iter().any(|(n, _)| *n == a), "{a} is not on a native key");
+        }
+        // Every action named in the list that a key drives is a stick / trigger the defaults bind.
+        let w = key_code("W").unwrap();
+        let keys = c.analog_keys();
+        for k in ["W", "A", "S", "D"] {
+            assert!(keys.contains(&key_code(k).unwrap()), "{k}");
+        }
+        // In a lockpick minigame W is the left stick and the snap gun's stick, up.
+        let chain = c.with_layer(c.chain("foot", false), "minigame");
+        let t = c.lookup(&chain, w).unwrap();
+        assert!(t.iter().any(|t| matches!(&t.what, What::Action(n, _, v) if n == "SNAPGUN_UD" && *v == -1.0)), "{t:?}");
+        assert!(t.iter().any(|t| matches!(&t.what, What::Action(n, _, v) if n == "LOCKPICK_LEFT_UD" && *v == -1.0)), "{t:?}");
+        // R (not in [minigame]) still falls through to [foot].
+        let r = key_code("R").unwrap();
+        assert_eq!(c.lookup(&chain, r), c.lookup(&c.chain("foot", false), r));
+        assert!(c.lookup(&chain, r).is_some());
+    }
+
+    #[test]
     fn analog_actions() {
         let (c, notes) = Config::parse("[options]\nanalog_actions = INPUT_MOVE_UD veh_accelerate\nanalog_travel = 0.5 2.5\n[foot]\nW = MOVE_UD*-1 JUMP\nS = JUMP\n[car]\nW = VEH_ACCELERATE*level\nD = MOVE_LR\n");
         assert!(notes.is_empty(), "{notes:?}");
         assert_eq!(c.analog_actions, ["MOVE_UD", "VEH_ACCELERATE"]);
         assert_eq!(c.analog_keys(), [u16::from(b'W')]);
+        let (n, _) = Config::parse("[options]\nanalog_actions = VEH_BRAKE\n[native]\nS = VEH_BRAKE VEH_CAR_BRAKE\n");
+        assert_eq!(n.analog_native(), [("VEH_BRAKE", u16::from(b'S'))]);
+        assert_eq!(n.analog_keys(), [u16::from(b'S')]);
         // Half way along the travel range; below it 0, past it 1.
         assert_eq!(c.analog("MOVE_UD", Some(1.5)), 0.5);
         assert_eq!(c.analog("MOVE_UD", Some(0.1)), 0.0);
