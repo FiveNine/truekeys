@@ -203,6 +203,13 @@ pub struct Config {
     /// Actions whose analog value the meter scales whatever presses them (native keys too).
     /// `*level` targets use the meter as their value already.
     pub pressure_actions: Vec<String>,
+    /// `analog = on`: Hall-effect keyboards (host he.rs) are read, and `analog_actions` go with
+    /// how far their key is pressed. Off: the keyboard isn't asked (the default).
+    pub analog: bool,
+    /// The actions that follow key travel while `analog` is on.
+    pub analog_actions: Vec<String>,
+    /// Key travel (mm) that counts as 0 and as fully pressed for `analog_actions`.
+    pub analog_travel: (f32, f32),
     /// The world map: W A S D pan speed (screen pixels per second).
     pub map_pan_speed: f32,
     /// The world map's cursor: screen pixels per mouse count (at 1920 x 1080).
@@ -242,7 +249,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { sections: Vec::new(), aim_key: None, tap_ms: 120, wheel_ms: 120, wheel_gap_ms: 130, host_pad_ignored: true, log_reads: false, pressure_key: Some(0xA4), pressure_counts: 500.0, pressure_note: true, vodka: false, pressure_actions: Vec::new(), map_pan_speed: 600.0, map_cursor_speed: 1.0, map_click_slop: 30, write_watch: false, map_drag_invert: false, map_wheel_invert: false, write_actions: Vec::new(), snap_action: None, caller_action: None, watch_action: None, scan_action: None, rebind: Vec::new(), memscan_action: None, rebind_copy: Vec::new(), native_actions: Vec::new(), keybind: Vec::new(), kinds: Vec::new(), mouse: Mouse::default() }
+        Config { sections: Vec::new(), aim_key: None, tap_ms: 120, wheel_ms: 120, wheel_gap_ms: 130, host_pad_ignored: true, log_reads: false, pressure_key: Some(0xA4), pressure_counts: 500.0, pressure_note: true, vodka: false, pressure_actions: Vec::new(), analog: false, analog_actions: Vec::new(), analog_travel: (0.2, 3.2), map_pan_speed: 600.0, map_cursor_speed: 1.0, map_click_slop: 30, write_watch: false, map_drag_invert: false, map_wheel_invert: false, write_actions: Vec::new(), snap_action: None, caller_action: None, watch_action: None, scan_action: None, rebind: Vec::new(), memscan_action: None, rebind_copy: Vec::new(), native_actions: Vec::new(), keybind: Vec::new(), kinds: Vec::new(), mouse: Mouse::default() }
     }
 }
 
@@ -630,6 +637,27 @@ impl Config {
                     .map(|w| w.trim_start_matches("INPUT_").to_uppercase())
                     .collect()
             }
+            "analog" => {
+                self.analog = match value.to_ascii_lowercase().as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(alloc::format!("analog: expected on or off, not {value}")),
+                }
+            }
+            "analog_actions" => {
+                self.analog_actions = value
+                    .split(|c: char| c.is_whitespace() || c == ',')
+                    .filter(|w| !w.is_empty())
+                    .map(|w| w.trim_start_matches("INPUT_").to_uppercase())
+                    .collect()
+            }
+            "analog_travel" => {
+                let mut mm = value.split_whitespace().map(|w| w.parse::<f32>().ok().filter(|v| v.is_finite() && (0.0..=5.0).contains(v)));
+                self.analog_travel = match (mm.next(), mm.next(), mm.next()) {
+                    (Some(Some(lo)), Some(Some(hi)), None) if lo < hi => (lo, hi),
+                    _ => return Err(alloc::format!("{key}: expected two travels in mm, the first below the second (e.g. 0.2 3.2)")),
+                }
+            }
             "map_pan_speed" | "map_cursor_speed" => {
                 let v = value.parse::<f32>().ok().filter(|v| v.is_finite() && *v > 0.0).ok_or_else(|| alloc::format!("{key}: expected a number above 0"))?;
                 match key {
@@ -884,6 +912,48 @@ impl Config {
     }
 
     /// What `key` does with the sections in `chain` (None: no section names it).
+    /// The keys that carry an `analog_actions` action anywhere: the ones whose travel is read.
+    pub fn analog_keys(&self) -> Vec<u16> {
+        let mut keys: Vec<u16> = Vec::new();
+        for s in &self.sections {
+            for (code, ts) in &s.binds {
+                let analog = ts.iter().any(|t| matches!(&t.what, What::Action(n, ..) if self.is_analog(n)));
+                if analog && !keys.contains(code) {
+                    keys.push(*code);
+                }
+            }
+        }
+        for (_, code) in self.analog_native() {
+            if !keys.contains(&code) {
+                keys.push(code);
+            }
+        }
+        keys
+    }
+
+    /// `[native]` keys that press an `analog_actions` action: (action, key). The game reads these
+    /// keys itself, so the action's value is scaled where the game reads it (hooks.rs).
+    pub fn analog_native(&self) -> Vec<(&str, u16)> {
+        self.keybind.iter().filter(|(a, _)| self.is_analog(a)).map(|(a, c)| (a.as_str(), *c)).collect()
+    }
+
+    /// `analog` is on and `name` is one of `analog_actions`.
+    fn is_analog(&self, name: &str) -> bool {
+        self.analog && self.analog_actions.iter().any(|a| a == name)
+    }
+
+    /// How far key `code` presses an `analog_actions` action `name`, 0-1 by its travel; 1 for other
+    /// actions and when no Hall-effect keyboard says.
+    pub fn analog(&self, name: &str, travel_mm: Option<f32>) -> f32 {
+        if self.is_analog(name) { self.analog_travel_level(travel_mm) } else { 1.0 }
+    }
+
+    /// A key's travel as 0-1 along `analog_travel`; 1 when no Hall-effect keyboard says.
+    pub fn analog_travel_level(&self, travel_mm: Option<f32>) -> f32 {
+        let (lo, hi) = self.analog_travel;
+        travel_mm.map_or(1.0, |mm| ((mm - lo) / (hi - lo)).clamp(0.0, 1.0))
+    }
+
     pub fn lookup<'a>(&'a self, chain: &[usize], key: u16) -> Option<&'a [Target]> {
         for &i in chain {
             if let Some((_, t)) = self.sections[i].binds.iter().find(|(c, _)| *c == key) {
@@ -982,6 +1052,55 @@ Space = VEH_HANDBRAKE
 [aim : -]
 WheelUp = SNIPER_ZOOM_IN_SECONDARY
 "#;
+
+    #[test]
+    fn default_ini_analog() {
+        let ini = include_str!("../../../config/truekeys.ini");
+        // Off by default: no key is read.
+        let (off, notes) = Config::parse(ini);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(!off.analog && off.analog_keys().is_empty() && off.analog_native().is_empty());
+        let (c, notes) = Config::parse(&ini.replacen("\nanalog = off\n", "\nanalog = on\n", 1));
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(c.analog);
+        // Every listed action is in the game's action table, and some key of the defaults drives it.
+        let table = include_str!("../../../data/actions.tsv");
+        for a in &c.analog_actions {
+            assert!(table.lines().any(|l| l.ends_with(&alloc::format!("\tINPUT_{a}"))), "{a} is not in the action table");
+            let bound = c.sections.iter().any(|s| s.binds.iter().any(|(_, ts)| ts.iter().any(|t| matches!(&t.what, What::Action(n, ..) if n == a))))
+                || c.keybind.iter().any(|(n, _)| n == a);
+            assert!(bound, "{a} is on no key");
+        }
+        // Brakes and boat throttle are [native] keys: scaled where the game reads them.
+        let native = c.analog_native();
+        for a in ["VEH_BRAKE", "VEH_CAR_BRAKE", "VEH_BOAT_ACCELERATE", "VEH_BOAT_BRAKE"] {
+            assert!(native.iter().any(|(n, _)| *n == a), "{a} is not on a native key");
+        }
+        let keys = c.analog_keys();
+        for k in ["W", "A", "S", "D"] {
+            assert!(keys.contains(&key_code(k).unwrap()), "{k}");
+        }
+    }
+
+    #[test]
+    fn analog_actions() {
+        let (c, notes) = Config::parse("[options]\nanalog = on\nanalog_actions = INPUT_MOVE_UD veh_accelerate\nanalog_travel = 0.5 2.5\n[foot]\nW = MOVE_UD*-1 JUMP\nS = JUMP\n[car]\nW = VEH_ACCELERATE*level\nD = MOVE_LR\n");
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(c.analog_actions, ["MOVE_UD", "VEH_ACCELERATE"]);
+        assert_eq!(c.analog_keys(), [u16::from(b'W')]);
+        let (n, _) = Config::parse("[options]\nanalog = on\nanalog_actions = VEH_BRAKE\n[native]\nS = VEH_BRAKE VEH_CAR_BRAKE\n");
+        assert_eq!(n.analog_native(), [("VEH_BRAKE", u16::from(b'S'))]);
+        assert_eq!(n.analog_keys(), [u16::from(b'S')]);
+        // Half way along the travel range; below it 0, past it 1.
+        assert_eq!(c.analog("MOVE_UD", Some(1.5)), 0.5);
+        assert_eq!(c.analog("MOVE_UD", Some(0.1)), 0.0);
+        assert_eq!(c.analog("MOVE_UD", Some(3.4)), 1.0);
+        // Other actions, and no Hall-effect keyboard: as before.
+        assert_eq!(c.analog("JUMP", Some(1.5)), 1.0);
+        assert_eq!(c.analog("MOVE_UD", None), 1.0);
+        let (bad, notes) = Config::parse("[options]\nanalog_travel = 3 1\n");
+        assert_eq!((notes.len(), bad.analog_travel), (1, (0.2, 3.2)));
+    }
 
     #[test]
     fn pressure_options() {

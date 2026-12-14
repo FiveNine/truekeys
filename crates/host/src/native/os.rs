@@ -26,9 +26,27 @@ unsafe fn syscall(n: usize, a: [usize; 6]) -> isize {
     r
 }
 
-pub(super) fn close(fd: i32) {
+pub(crate) fn close(fd: i32) {
     // SAFETY: closes a descriptor we were given.
     unsafe { syscall(SYS_CLOSE, [fd as usize, 0, 0, 0, 0, 0]) };
+}
+
+/// `open(2)` of a null-terminated path: the descriptor, or a negative error.
+pub(crate) fn open(path: &core::ffi::CStr, flags: usize) -> i32 {
+    // SAFETY: a null-terminated path.
+    unsafe { syscall(SYS_OPEN, [path.as_ptr() as usize, flags, 0, 0, 0, 0]) as i32 }
+}
+
+/// `read(2)` into `buf`: bytes read, or a negative error (-11 = nothing there yet).
+pub(crate) fn read(fd: i32, buf: &mut [u8]) -> isize {
+    // SAFETY: reads into our own buffer.
+    unsafe { syscall(SYS_READ, [fd as usize, buf.as_mut_ptr() as usize, buf.len(), 0, 0, 0]) }
+}
+
+/// `write(2)` of `buf`: bytes written, or a negative error.
+pub(crate) fn write(fd: i32, buf: &[u8]) -> isize {
+    // SAFETY: writes from our own buffer.
+    unsafe { syscall(SYS_WRITE, [fd as usize, buf.as_ptr() as usize, buf.len(), 0, 0, 0]) }
 }
 
 pub(super) fn getpid() -> u32 {

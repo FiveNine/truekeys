@@ -18,6 +18,7 @@ extern crate alloc;
 #[cfg(not(test))]
 extern crate truekeys_host as host;
 
+mod analog;
 mod camera;
 #[cfg_attr(test, allow(dead_code))]
 mod config;
@@ -165,6 +166,8 @@ mod game {
         actions: Vec<(usize, f32, [u32; 4])>,
         unbound: Vec<String>,
         pads: usize,
+        /// The deepest key travel a Hall-effect keyboard reported during the press (mm).
+        travel: Option<f32>,
     }
 
     /// A key press that sends pad input, watched to learn which game actions it made the game read.
@@ -433,6 +436,11 @@ mod game {
         cfg_stamp: Option<(u64, u64)>,
         cfg_check_at: u64,
         keys: Vec<u16>,
+        /// Keys whose travel a Hall-effect keyboard is asked for (config analog_keys).
+        analog_keys: Vec<u16>,
+        /// Native analog actions' states and their keys (config analog_native), looked up every 250 ms.
+        analog_native: Vec<(usize, Vec<u16>)>,
+        analog_native_ms: u64,
         down: BTreeMap<u16, bool>,
         presses: BTreeMap<u16, Press>,
         /// tap targets running: (action id, value, from ms, until ms) / (pad input, from, until).
@@ -795,6 +803,7 @@ mod game {
             );
             self.log.line(&l);
             self.keys = cfg.keys();
+            self.analog_keys = cfg.analog_keys();
             PRESSURE_ALT.store(matches!(cfg.pressure_key, Some(0x12 | 0xA4 | 0xA5)), Ordering::Relaxed);
             crate::confine::CONFINE.store(cfg.mouse.confine_cursor, Ordering::Relaxed);
             self.cfg = cfg;
@@ -1669,6 +1678,9 @@ mod game {
         if host::native::on() {
             native_mouse(k, now);
         }
+        // Hall-effect keyboards: key travel for analog_actions (host he.rs).
+        let log = &mut k.log;
+        host::he::poll(now, &k.analog_keys, &mut |l| log.line(l));
         let focus = host::os::focused_window();
         camera::set_focused(focus.is_some());
         if let Some(h) = focus.filter(|_| !host::native::on()) {
@@ -2308,8 +2320,8 @@ mod game {
                     (from, to) => (now + u64::from(from), now + u64::from(to)),
                 };
                 match (&t.what, t.tap) {
-                    (What::Action(_, Some(id), v), false) => {
-                        *values.entry(*id).or_insert(0.0) += level(*v);
+                    (What::Action(name, Some(id), v), false) => {
+                        *values.entry(*id).or_insert(0.0) += level(*v) * k.cfg.analog(name, host::he::travel_mm(code));
                     }
                     (What::Action(_, Some(id), v), true) if pressed => k.taps.push((*id, level(*v), on, off)),
                     (What::Level(d), _) if pressed => level_step += *d,
@@ -2485,6 +2497,27 @@ mod game {
         }
         let [left, right] = split.unwrap_or([k.throttle; 2]);
         hooks::set_pressure([left, right, k.throttle]);
+        // Hall-effect key travel on [native] keys: their actions' values scaled where the game reads them.
+        if now.saturating_sub(k.analog_native_ms) >= 250 {
+            k.analog_native_ms = now;
+            let mut native: Vec<(usize, Vec<u16>)> = Vec::new();
+            for (name, code) in k.cfg.analog_native() {
+                // SAFETY: as for play_state; reads only.
+                let Some(st) = k.action_id(name).and_then(|id| unsafe { hooks::action_state(base, id) }) else { continue };
+                match native.iter_mut().find(|(s, _)| *s == st) {
+                    Some((_, keys)) => keys.push(code),
+                    None => native.push((st, alloc::vec![code])),
+                }
+            }
+            crate::analog::set_analog_states(&native.iter().map(|(s, _)| *s).collect::<Vec<_>>());
+            k.analog_native = native;
+        }
+        let analog_levels: Vec<f32> = k
+            .analog_native
+            .iter()
+            .map(|(_, keys)| keys.iter().map(|&c| k.cfg.analog_travel_level(host::he::travel_mm(c))).fold(0.0f32, f32::max))
+            .collect();
+        crate::analog::set_analog_levels(&analog_levels);
         if left.min(right).min(k.throttle) < 1.0 && !k.cfg.pressure_actions.is_empty() && now.saturating_sub(k.pressure_states_ms) >= 250 {
             k.pressure_states_ms = now;
             let mut states: Vec<(usize, usize)> = Vec::new();
@@ -3224,7 +3257,12 @@ mod game {
                     What::Layer(_) | What::Level(_) | What::Weapon(_) => {}
                 }
             }
-            k.presses.insert(code, Press { at: now, state, actions, unbound: names_unbound, pads });
+            k.presses.insert(code, Press { at: now, state, actions, unbound: names_unbound, pads, travel: None });
+        }
+        for (&code, p) in k.presses.iter_mut() {
+            if let Some(mm) = host::he::travel_mm(code) {
+                p.travel = Some(p.travel.map_or(mm, |t| t.max(mm)));
+            }
         }
         let released: Vec<u16> = k.presses.keys().copied().filter(|c| !held.contains(c)).collect();
         for code in released {
@@ -3254,6 +3292,16 @@ mod game {
             }
             if p.pads > 0 {
                 let _ = write!(l, " | {} pad input(s)", p.pads);
+            }
+            // Hall-effect keys: how deep the press went and what that made of analog_actions.
+            if k.analog_keys.contains(&code) {
+                match p.travel {
+                    Some(mm) => {
+                        let pct = k.cfg.analog_travel_level(Some(mm)) * 100.0;
+                        let _ = write!(l, " | travel max {mm:.2} mm = {pct:.0}%");
+                    }
+                    None => l.push_str(" | no travel from the keyboard (counted as full)"),
+                }
             }
             k.log.line(&l);
         }
@@ -3485,6 +3533,9 @@ mod game {
                 cfg_stamp: None,
                 cfg_check_at: 0,
                 keys: Vec::new(),
+                analog_keys: Vec::new(),
+                analog_native: Vec::new(),
+                analog_native_ms: 0,
                 down: BTreeMap::new(),
                 presses: BTreeMap::new(),
                 learns: Vec::new(),

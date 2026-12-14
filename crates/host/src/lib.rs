@@ -25,6 +25,7 @@ pub mod win;
 
 pub mod game;
 pub mod hash;
+pub mod he;
 pub mod hooks;
 pub mod os;
 pub mod keys;
