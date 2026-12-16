@@ -2129,12 +2129,12 @@ mod game {
         }
         let arcade = arcade_game.is_some();
         let twinshooter_crosshair = k.cfg.mouse.arcade_twinshooter_crosshair;
-        // In a twin-stick game the fire key only pushes the stick: its own [native] actions
-        // (Mouse1: ATTACK) don't reach the game. Street Trasher reads ATTACK and, with it held,
-        // shot once and stopped; with the fire key on Mouse2 (no ATTACK) it kept shooting
-        // (confirmed in game), as the other twin-stick games do.
+        // Street Trasher 3 (survivor): the fire key only pushes the stick, its own [native]
+        // actions (Mouse1: ATTACK) don't reach the game. With ATTACK held it shot once and
+        // stopped; with the fire key on Mouse2 (no ATTACK) it kept shooting. Time Jackers
+        // (twinshooter) needs ATTACK to shoot, so it keeps it (arcade.rs Game::shuts_fire).
         let arcade_fire_shut = arcade_game
-            .filter(|g| g.aim(twinshooter_crosshair) == crate::arcade::AimKind::Stick)
+            .filter(|g| g.aim(twinshooter_crosshair) == crate::arcade::AimKind::Stick && g.shuts_fire())
             .and(k.cfg.mouse.arcade_fire_key)
             .filter(|&c| config::is_mouse_button(c));
         hooks::learn::set_tracking(hooks::learn::ARCADE_READS, arcade);
@@ -2946,7 +2946,7 @@ mod game {
                     // (arcade_stick_wobble degrees) one way and back on alternate frames; the
                     // aim doesn't visibly move. (Letting the stick go instead flickered the aim.)
                     let wobble = k.cfg.mouse.arcade_stick_wobble;
-                    if push && wobble > 0.0 && (x, y) != (0.0, 0.0) && hooks::learn::read_within(0x33, 20) {
+                    if push && wobble > 0.0 && (x, y) != (0.0, 0.0) && game.shuts_fire() {
                         let flip = k.arcade_fire_since.is_some_and(|f| f % 2 == 0);
                         k.arcade_fire_since = Some(k.arcade_fire_since.map_or(0, |f| f + 1));
                         let a = if flip { wobble } else { -wobble } * (core::f32::consts::PI / 180.0);

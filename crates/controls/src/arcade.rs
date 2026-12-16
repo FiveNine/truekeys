@@ -111,6 +111,14 @@ impl Game {
         }
     }
 
+    /// Whether the fire key's own actions (Mouse1: ATTACK) are held back while it pushes the
+    /// stick, and the stick wobbles. Survivor's game, Street Trasher 3, shot once and stopped
+    /// with ATTACK held and keeps shooting without it; the twinshooter's (Time Jackers) needs
+    /// ATTACK to shoot at all (both confirmed in game).
+    pub fn shuts_fire(self) -> bool {
+        self == Game::Survivor
+    }
+
     /// The stick pair fed when the game has read none of [`STICK_PAIRS`] yet.
     /// Both twin-stick games read ID_335 / ID_334 in game (the run6 log: survivor and
     /// twinshooter alike), so that pair is fed from the first frame, before any read is seen.
@@ -723,6 +731,8 @@ mod tests {
         assert_eq!(Game::Twinshooter.aim(true), AimKind::Crosshair);
         assert_eq!(Game::Hunter.aim(true), AimKind::Crosshair);
         assert_eq!(Game::BeatEmUp.aim(false), AimKind::None);
+        assert!(Game::Survivor.shuts_fire());
+        assert!(!Game::Twinshooter.shuts_fire() && !Game::Hunter.shuts_fire());
     }
 
 
