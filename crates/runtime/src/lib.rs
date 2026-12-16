@@ -43,7 +43,16 @@ pub extern "system" fn truekeys_start(image_base: usize) {
         let dir = core::ptr::read_volatile(&raw const TRUEKEYS_IMPORT_DIR);
         win::init(image_base, (dir[0], dir[1]));
     }
-    // The log needs no allocator: open it first, so a missing function shows up there.
+    // Read the startup option before creating either ordinary log. Suppress directory-probe
+    // messages too. Missing/invalid configuration retains the existing logging default.
+    log::set_enabled(false);
+    let mut path = truekeys_host::sys::exe_dir();
+    path.extend("truekeys.ini".encode_utf16());
+    path.push(0);
+    let enabled = fs::read_path(path.as_ptr(), 1 << 20)
+        .map(|bytes| config::Config::parse(&alloc::string::String::from_utf8_lossy(&bytes)).0.logging)
+        .unwrap_or(false);
+    log::set_enabled(enabled);
     log::open();
     log::line(format_args!("truekeys-runtime {} started, image at {image_base:#x}", env!("CARGO_PKG_VERSION")));
     if !win::report() {
