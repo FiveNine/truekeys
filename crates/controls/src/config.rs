@@ -214,7 +214,7 @@ impl Default for Mouse {
             phone_navigation_sensitivity: 0.0,
             phone_scroll_strength: 1.0,
             arcade_aim_sensitivity: 1.0,
-            arcade_aim_position: false,
+            arcade_aim_position: true,
             arcade_aim_deadzone: 0.12,
             arcade_aim_smoothing: 35,
             arcade_stick_wobble: 1.0,
@@ -1564,7 +1564,7 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
         let (c, notes) = Config::parse("[mouse]\n");
         assert!(notes.is_empty(), "{notes:?}");
         assert_eq!(c.mouse.arcade_aim_sensitivity, 1.0);
-        assert!(!c.mouse.arcade_aim_position && !c.mouse.arcade_twinshooter_crosshair && !c.mouse.arcade_aim_log);
+        assert!(c.mouse.arcade_aim_position && !c.mouse.arcade_twinshooter_crosshair && !c.mouse.arcade_aim_log);
         assert_eq!(c.mouse.arcade_fire_key, Some(0x01));
         let (c, notes) = Config::parse("[mouse]\narcade_aim_mode = position\narcade_aim_deadzone = 0.2\narcade_twinshooter = crosshair\narcade_fire_key =\narcade_aim_log = on\n");
         assert!(notes.is_empty(), "{notes:?}");

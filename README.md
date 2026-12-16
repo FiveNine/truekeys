@@ -221,12 +221,14 @@ these copies on Uninstall.
   stick and W A S D the left one; a `[minigame]` section goes in front for other keys. The snap gun
   has one stick, on the mouse: move it to find the direction the lock wants, left click pulls the
   trigger. Guiding the camera cable at the safe: W / S push and pull, the mouse sideways bends it
-  (`wheel_sensitivity`). In the JoySystem arcade games: hunter, the mouse moves the crosshair
-  (left click shoots, right click reloads, Q / Tab change weapon; `arcade_aim_mode = position`
-  makes it follow the mouse one to one past `arcade_aim_deadzone`); survivor and twinshooter are
-  twin-stick shooters, the mouse points the right stick and holding `arcade_fire_key` (left click)
-  shoots (survivor: Shift sprints, C uses the medkit, Space picks up). `arcade_aim_sensitivity`
-  tunes the aim if it doesn't feel right (`vertical_sensitivity` scales its vertical axis).
+  (`wheel_sensitivity`). In the JoySystem arcade games: Bang for Buck (hunter), the mouse moves
+  the crosshair (left click shoots, right click reloads, Q / Tab change weapon); with
+  `arcade_aim_mode = position` (the default) the crosshair goes as far as the mouse went, catching
+  up in about `arcade_aim_smoothing` ms. Street Trasher 3 (survivor), Time Jackers (twinshooter) and
+  Tenebrae Lux are twin-stick shooters: the mouse points the right stick, which stays where it was
+  left, and holding `arcade_fire_key` (left click) shoots (Street Trasher 3: Shift sprints, C uses
+  the medkit, Space picks up). `arcade_aim_sensitivity` tunes the aim if it doesn't feel right
+  (`vertical_sensitivity` scales its vertical axis).
 - **The phone:** browsed, the clicks and the wheel are the phone's (`[menu]`), whatever
   `phone_navigation_sensitivity` is; on a page that scrolls the wheel scrolls it
   (`phone_scroll_strength`), elsewhere it steps up and down.
