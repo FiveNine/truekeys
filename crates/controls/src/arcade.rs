@@ -126,26 +126,37 @@ impl Game {
 /// the script right stick. ID_2EF / ID_2F0, the hunter's pair, comes last: it is bound to both
 /// sticks, so it may be a game's move as well as its aim.
 pub const STICK_PAIRS: [(usize, usize); 4] = [(0x335, 0x334), (0x32E, 0x32F), (0x2BB, 0x2BC), (AIM_X, AIM_Y)];
+/// The game's own right stick, LOOK_LR / LOOK_UD: Street Trasher (told as survivor: it reads
+/// survivor's sprint and medkit) keeps reading it with ATTACK besides ID_335 / ID_334 (the run8
+/// log), and doesn't shoot with ID_335 / ID_334 alone. In the arcade the camera is off, so the
+/// mouse fed it nothing. Fed with the stick too whenever the game reads it.
+pub const LOOK_PAIR: (usize, usize) = (0x006, 0x007);
 /// Left-stick pairs a game may move with, watched only so the log can tell what it reads.
 pub const MOVE_PAIRS: [(usize, usize); 4] = [(0x337, 0x336), (0x2F6, 0x2F7), (0x290, 0x291), (0x32C, 0x32D)];
 
 /// The axes watched while an arcade game is open (hooks.rs `learn::read`, ARCADE_READS).
 pub fn watches_action(id: usize) -> bool {
-    STICK_PAIRS.iter().chain(MOVE_PAIRS.iter()).any(|&(x, y)| id == x || id == y)
+    STICK_PAIRS.iter().chain(MOVE_PAIRS.iter()).chain([LOOK_PAIR].iter()).any(|&(x, y)| id == x || id == y)
 }
 
 /// The stick pairs to feed: the first three of [`STICK_PAIRS`] the game read lately (the
 /// dedicated right sticks), else the game's default pair.
 pub fn stick_targets(game: Game, read: impl Fn(usize) -> bool) -> Vec<(usize, usize)> {
-    let read_pairs: Vec<(usize, usize)> = STICK_PAIRS[..3].iter().copied()
+    let mut pairs: Vec<(usize, usize)> = STICK_PAIRS[..3].iter().copied()
         .filter(|&(x, y)| read(x) || read(y))
         .collect();
-    if read_pairs.is_empty() { alloc::vec![game.default_stick()] } else { read_pairs }
+    if pairs.is_empty() {
+        pairs.push(game.default_stick());
+    }
+    if read(LOOK_PAIR.0) || read(LOOK_PAIR.1) {
+        pairs.push(LOOK_PAIR);
+    }
+    pairs
 }
 
 /// The watched axes the game read lately, named for the log ("ID_334 ID_335 ...").
 pub fn reads_line(read: impl Fn(usize) -> bool) -> String {
-    let mut ids: Vec<usize> = STICK_PAIRS.iter().chain(MOVE_PAIRS.iter())
+    let mut ids: Vec<usize> = STICK_PAIRS.iter().chain(MOVE_PAIRS.iter()).chain([LOOK_PAIR].iter())
         .flat_map(|&(x, y)| [x, y])
         .filter(|&id| read(id))
         .collect();
@@ -669,6 +680,11 @@ mod tests {
         // A dedicated right stick read: that one, not the both-sticks pair.
         assert_eq!(stick_targets(Game::Twinshooter, |id| id == 0x32F || id == AIM_X), alloc::vec![(0x32E, 0x32F)]);
         assert_eq!(reads_line(|id| id == 0x334 || id == 0x337), "ID_334 ID_337");
+        // Street Trasher: the right stick it reads and the game's own LOOK pair, both fed.
+        assert_eq!(stick_targets(Game::Survivor, |id| matches!(id, 0x334 | 0x335 | 0x006 | 0x007)),
+            alloc::vec![(0x335, 0x334), LOOK_PAIR]);
+        assert_eq!(reads_line(|id| id == 0x006 || id == 0x335), "ID_006 ID_335");
+        assert!(watches_action(0x006) && watches_action(0x007));
         assert_eq!(reads_line(|_| false), "none");
         for &(x, y) in STICK_PAIRS.iter().chain(MOVE_PAIRS.iter()) {
             assert!(watches_action(x) && watches_action(y));
