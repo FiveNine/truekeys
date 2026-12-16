@@ -221,10 +221,15 @@ these copies on Uninstall.
   stick and W A S D the left one; a `[minigame]` section goes in front for other keys. The snap gun
   has one stick, on the mouse: move it to find the direction the lock wants, left click pulls the
   trigger. Guiding the camera cable at the safe: W / S push and pull, the mouse sideways bends it
-  (`wheel_sensitivity`). In the JoySystem arcade shooting games (hunter, twinshooter) the
-  mouse moves the crosshair (left click shoots; hunter: right click reloads, Q / Tab change
-  weapon); `arcade_aim_sensitivity` tunes the aim if it doesn't feel right
-  (`vertical_sensitivity` scales its vertical axis).
+  (`wheel_sensitivity`). In the JoySystem arcade games: hunter, the mouse moves the crosshair
+  (left click shoots, right click reloads, Q / Tab change weapon; `arcade_aim_mode = position`
+  makes it follow the mouse one to one past `arcade_aim_deadzone`); survivor and twinshooter are
+  twin-stick shooters, the mouse points the right stick and holding `arcade_fire_key` (left click)
+  shoots (survivor: Shift sprints, C uses the medkit, Space picks up). `arcade_aim_sensitivity`
+  tunes the aim if it doesn't feel right (`vertical_sensitivity` scales its vertical axis).
+- **The phone:** browsed, the clicks and the wheel are the phone's (`[menu]`), whatever
+  `phone_navigation_sensitivity` is; on a page that scrolls the wheel scrolls it
+  (`phone_scroll_strength`), elsewhere it steps up and down.
 - **Menus with the mouse:** the item under the mouse gets the focus, a click picks it (only over
   an item), and the wheel moves up and down. On the map, a click sets a waypoint, a drag moves the
   map, the middle button adds a marker and the side buttons switch tabs. The cursor stays in the

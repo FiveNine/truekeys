@@ -164,8 +164,24 @@ pub struct Mouse {
     pub menu_pointer_speed: f32,
     /// Relative phone navigation. 0 leaves the phone's input alone.
     pub phone_navigation_sensitivity: f32,
+    /// The phone's wheel: how hard a notch pushes a page's scroll (phone_scroll.rs); 0 always
+    /// steps up / down instead.
+    pub phone_scroll_strength: f32,
     /// The arcade shooting games' aim (arcade.rs), on top of `wheel_sensitivity`.
     pub arcade_aim_sensitivity: f32,
+    /// The hunter's crosshair: false the speed curve, true linear past `arcade_aim_deadzone`
+    /// (`arcade_aim_mode = speed | position`, arcade.rs `Shape`).
+    pub arcade_aim_position: bool,
+    /// The deflection where the arcade crosshair starts to move (position mode).
+    pub arcade_aim_deadzone: f32,
+    /// The twinshooter's aim: false the twin-stick right stick, true the hunter's crosshair
+    /// (`arcade_twinshooter = stick | crosshair`).
+    pub arcade_twinshooter_crosshair: bool,
+    /// The key that pushes a twin-stick game's right stick (shoots) while held; None: pushed
+    /// whenever it has a direction.
+    pub arcade_fire_key: Option<u16>,
+    /// Log the arcade aim's values (twice a second) and what the game reads.
+    pub arcade_aim_log: bool,
     /// Vehicles: the follow camera's auto-center (camera.rs): 0 on (the game's), 1 off, 2 auto
     /// (held for a moment after the mouse moves).
     pub vehicle_auto_center: u8,
@@ -189,7 +205,13 @@ impl Default for Mouse {
             confine_cursor: true,
             menu_pointer_speed: 1.0,
             phone_navigation_sensitivity: 0.0,
+            phone_scroll_strength: 1.0,
             arcade_aim_sensitivity: 1.0,
+            arcade_aim_position: false,
+            arcade_aim_deadzone: 0.12,
+            arcade_twinshooter_crosshair: false,
+            arcade_fire_key: Some(0x01),
+            arcade_aim_log: false,
             vehicle_auto_center: 1,
         }
     }
@@ -804,7 +826,26 @@ impl Config {
             "confine_cursor" => m.confine_cursor = flag()?,
             "menu_pointer_speed" => m.menu_pointer_speed = num(0.05, 10.0)?,
             "phone_navigation_sensitivity" => m.phone_navigation_sensitivity = num(0.0, 4.0)?,
+            "phone_scroll_strength" => m.phone_scroll_strength = num(0.0, 1.0)?,
             "arcade_aim_sensitivity" => m.arcade_aim_sensitivity = num(0.05, 10.0)?,
+            "arcade_aim_mode" => {
+                m.arcade_aim_position = match value.to_ascii_lowercase().as_str() {
+                    "speed" => false,
+                    "position" => true,
+                    _ => return Err(alloc::format!("{key}: expected speed or position")),
+                }
+            }
+            "arcade_aim_deadzone" => m.arcade_aim_deadzone = num(0.0, 0.5)?,
+            "arcade_twinshooter" => {
+                m.arcade_twinshooter_crosshair = match value.to_ascii_lowercase().as_str() {
+                    "stick" => false,
+                    "crosshair" => true,
+                    _ => return Err(alloc::format!("{key}: expected stick or crosshair")),
+                }
+            }
+            "arcade_fire_key" if value.is_empty() => m.arcade_fire_key = None,
+            "arcade_fire_key" => m.arcade_fire_key = Some(key_code(value).ok_or_else(|| alloc::format!("unknown key {value}"))?),
+            "arcade_aim_log" => m.arcade_aim_log = flag()?,
             "zoom_scale" => m.zoom_scale = flag()?,
             "vehicle_auto_center" => {
                 m.vehicle_auto_center = match value.to_ascii_lowercase().as_str() {
@@ -1509,6 +1550,17 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
         let (c, notes) = Config::parse("[mouse]\n");
         assert!(notes.is_empty(), "{notes:?}");
         assert_eq!(c.mouse.arcade_aim_sensitivity, 1.0);
+        assert!(!c.mouse.arcade_aim_position && !c.mouse.arcade_twinshooter_crosshair && !c.mouse.arcade_aim_log);
+        assert_eq!(c.mouse.arcade_fire_key, Some(0x01));
+        let (c, notes) = Config::parse("[mouse]\narcade_aim_mode = position\narcade_aim_deadzone = 0.2\narcade_twinshooter = crosshair\narcade_fire_key =\narcade_aim_log = on\n");
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(c.mouse.arcade_aim_position && c.mouse.arcade_twinshooter_crosshair && c.mouse.arcade_aim_log);
+        assert_eq!(c.mouse.arcade_aim_deadzone, 0.2);
+        assert_eq!(c.mouse.arcade_fire_key, None);
+        let (c, _) = Config::parse("[mouse]\narcade_fire_key = Mouse2\n");
+        assert_eq!(c.mouse.arcade_fire_key, Some(0x02));
+        let (_, notes) = Config::parse("[mouse]\narcade_aim_mode = fast\n");
+        assert_eq!(notes.len(), 1, "{notes:?}");
     }
 
     #[test]

@@ -36,6 +36,9 @@
 //! ([`Y_GAIN`]), on top of `[mouse] vertical_sensitivity`, which the aim respects as the
 //! camera does. X is unchanged: it was confirmed good as it was.
 
+use alloc::string::String;
+use alloc::vec::Vec;
+
 /// MINIGAME_ARCADE_HUNTER_RELOAD / _SHOOT / _WEAPON_NEXT / _WEAPON_PREV: active only while the
 /// minigame is open, so any of them tells it apart from walking around.
 pub const RELOAD: usize = 0x2ED;
@@ -54,16 +57,33 @@ pub const AIM_Y: usize = 0x2F0;
 pub enum Game {
     Hunter,
     Twinshooter,
+    Survivor,
+    BeatEmUp,
+}
+
+/// What the mouse is in a game.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AimKind {
+    /// A crosshair the right stick moves (hunter): [`Aim`] on ID_2EF / ID_2F0.
+    Crosshair,
+    /// A twin-stick shooter's right stick (survivor, twinshooter): its direction is where the
+    /// player shoots, and pushing it shoots ([`Stick`]).
+    Stick,
+    /// Nothing: the game has no aim (beat 'em up); the mouse just doesn't turn the camera
+    /// behind it. It is told only so its reads are logged.
+    None,
 }
 
 impl Game {
     /// Detection order: hunter first, so a context overlap never steals its mouse aim.
-    pub const ALL: [Game; 2] = [Game::Hunter, Game::Twinshooter];
+    pub const ALL: [Game; 4] = [Game::Hunter, Game::Twinshooter, Game::Survivor, Game::BeatEmUp];
 
     pub fn name(self) -> &'static str {
         match self {
             Game::Hunter => "hunter",
             Game::Twinshooter => "twinshooter",
+            Game::Survivor => "survivor",
+            Game::BeatEmUp => "beat_em_up",
         }
     }
 
@@ -73,9 +93,76 @@ impl Game {
             Game::Hunter => &ACTIONS,
             // MINIGAME_ARCADE_TWINSHOOTER_RELOAD / _POWER / _WEAPON_NEXT.
             Game::Twinshooter => &[0x2F3, 0x2F4, 0x2F5],
+            // MINIGAME_ARCADE_SURVIVOR_SPRINT / _PICKUP / _MEDKIT.
+            Game::Survivor => &[0x327, 0x328, 0x329],
+            // MINIGAME_ARCADE_BEAT_EM_UP_PICKUP / _DROP / _DEFEND.
+            Game::BeatEmUp => &[0x2EA, 0x2EB, 0x2EC],
         }
     }
 
+    /// What the mouse drives in the game. `twinshooter_crosshair`: `[mouse] arcade_twinshooter =
+    /// crosshair` (the hunter's path, as before) instead of the stick.
+    pub fn aim(self, twinshooter_crosshair: bool) -> AimKind {
+        match self {
+            Game::Hunter => AimKind::Crosshair,
+            Game::Twinshooter if twinshooter_crosshair => AimKind::Crosshair,
+            Game::Twinshooter | Game::Survivor => AimKind::Stick,
+            Game::BeatEmUp => AimKind::None,
+        }
+    }
+
+    /// The stick pair fed when the game has read none of [`STICK_PAIRS`] yet.
+    pub fn default_stick(self) -> (usize, usize) {
+        match self {
+            Game::Survivor => (0x335, 0x334),
+            _ => (AIM_X, AIM_Y),
+        }
+    }
+}
+
+/// Right-stick pairs (x, y) a twin-stick game may aim with, in the order they are preferred.
+/// Unnamed, all bound to the right stick alone in the minigame tables (the bindings dump):
+/// ID_335 / ID_334 sit beside an unnamed left-stick pair (ID_337 / ID_336), a twin-stick set
+/// of its own; ID_32E / ID_32F follow MINIGAME_ROTATE_LEFT_STICK_X / _Y; ID_2BB / ID_2BC is
+/// the script right stick. ID_2EF / ID_2F0, the hunter's pair, comes last: it is bound to both
+/// sticks, so it may be a game's move as well as its aim.
+pub const STICK_PAIRS: [(usize, usize); 4] = [(0x335, 0x334), (0x32E, 0x32F), (0x2BB, 0x2BC), (AIM_X, AIM_Y)];
+/// Left-stick pairs a game may move with, watched only so the log can tell what it reads.
+pub const MOVE_PAIRS: [(usize, usize); 4] = [(0x337, 0x336), (0x2F6, 0x2F7), (0x290, 0x291), (0x32C, 0x32D)];
+
+/// The axes watched while an arcade game is open (hooks.rs `learn::read`, ARCADE_READS).
+pub fn watches_action(id: usize) -> bool {
+    STICK_PAIRS.iter().chain(MOVE_PAIRS.iter()).any(|&(x, y)| id == x || id == y)
+}
+
+/// The stick pairs to feed: the first three of [`STICK_PAIRS`] the game read lately (the
+/// dedicated right sticks), else the game's default pair.
+pub fn stick_targets(game: Game, read: impl Fn(usize) -> bool) -> Vec<(usize, usize)> {
+    let read_pairs: Vec<(usize, usize)> = STICK_PAIRS[..3].iter().copied()
+        .filter(|&(x, y)| read(x) || read(y))
+        .collect();
+    if read_pairs.is_empty() { alloc::vec![game.default_stick()] } else { read_pairs }
+}
+
+/// The watched axes the game read lately, named for the log ("ID_334 ID_335 ...").
+pub fn reads_line(read: impl Fn(usize) -> bool) -> String {
+    let mut ids: Vec<usize> = STICK_PAIRS.iter().chain(MOVE_PAIRS.iter())
+        .flat_map(|&(x, y)| [x, y])
+        .filter(|&id| read(id))
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.is_empty() {
+        return String::from("none");
+    }
+    let mut s = String::new();
+    for id in ids {
+        if !s.is_empty() {
+            s.push(' ');
+        }
+        s.push_str(&alloc::format!("ID_{id:03X}"));
+    }
+    s
 }
 
 /// Mouse counts in one 60 fps frame worth full deflection, at sensitivity 1. A fast sweep
@@ -128,6 +215,41 @@ fn curve(per_frame: f32, sensitivity: f32) -> f32 {
     per_frame.signum() * sqrt(t)
 }
 
+/// How the crosshair's deflection follows the mouse (`[mouse] arcade_aim_mode`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Shape {
+    /// The square-root curve (as first confirmed in game): slow moves are lifted clear of the
+    /// dead zone, so the crosshair's speed grows slower than the hand's.
+    Speed,
+    /// Linear past the game's dead zone (`deadzone`, the deflection where the crosshair starts
+    /// to move): the crosshair's speed follows the hand's speed one to one, so how far it goes
+    /// follows how far the mouse goes, as a pointer does. Steadier and more precise when the
+    /// dead zone is right; with one too small, slow moves stall, too large, they jump.
+    Position { deadzone: f32 },
+}
+
+/// Counts per 60 fps frame worth full deflection in [`Shape::Position`] at sensitivity 1.
+const LINEAR_FULL_COUNTS: f32 = 20.0;
+
+/// Counts per 60 fps frame as a deflection, [`Shape::Position`]: zero stays zero; anything
+/// else starts at the dead zone and grows linearly to full at [`LINEAR_FULL_COUNTS`].
+fn linear(per_frame: f32, sensitivity: f32, deadzone: f32) -> f32 {
+    if per_frame == 0.0 {
+        return 0.0;
+    }
+    let t = (per_frame.abs() * sensitivity / LINEAR_FULL_COUNTS).min(1.0);
+    per_frame.signum() * (deadzone + (1.0 - deadzone) * t)
+}
+
+impl Shape {
+    fn apply(self, per_frame: f32, sensitivity: f32) -> f32 {
+        match self {
+            Shape::Speed => curve(per_frame, sensitivity),
+            Shape::Position { deadzone } => linear(per_frame, sensitivity, deadzone),
+        }
+    }
+}
+
 /// The mouse as the hunter minigame's aim: the last [`WINDOW`] frames of counts (and their
 /// lengths), averaged before the curve so a slow steady move deflects steadily however its
 /// counts are spread over frames. Reset (Default) when the minigame opens or closes.
@@ -144,7 +266,13 @@ impl Aim {
     /// One frame: the mouse's counts (right +, down +), the sensitivity, the vertical
     /// sensitivity (`[mouse] vertical_sensitivity`), the frame's length. The values fed to
     /// (AIM_X, AIM_Y).
-    pub fn step(&mut self, (dx, dy): (i32, i32), sensitivity: f32, vertical: f32, dt_ms: u64) -> (f32, f32) {
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn step(&mut self, counts: (i32, i32), sensitivity: f32, vertical: f32, dt_ms: u64) -> (f32, f32) {
+        self.step_with(counts, sensitivity, vertical, dt_ms, Shape::Speed)
+    }
+
+    /// [`Aim::step`] with the deflection's [`Shape`].
+    pub fn step_with(&mut self, (dx, dy): (i32, i32), sensitivity: f32, vertical: f32, dt_ms: u64, shape: Shape) -> (f32, f32) {
         let dt = dt_ms.clamp(4, 50);
         if dx == 0 && dy == 0 {
             if self.n == 0 {
@@ -193,14 +321,71 @@ impl Aim {
             // A sweep or hard turn attacks at once; anything slower takes the window's
             // steadier average. (A steady fast move reads the same either way.)
             if now.abs() >= INSTANT_COUNTS && now.abs() > avg(sum).abs() {
-                curve(now, sensitivity * gain)
+                shape.apply(now, sensitivity * gain)
             } else {
-                curve(avg(sum), sensitivity * gain)
+                shape.apply(avg(sum), sensitivity * gain)
             }
         };
         (axis(dx, sx, 1.0), axis(dy, sy, Y_GAIN * vertical))
     }
 }
+
+/// Mouse counts that swing the stick from the centre to its rim, at sensitivity 1.
+const STICK_COUNTS: f32 = 120.0;
+/// Below this share of the rim the stick has no direction yet (a few counts after it was
+/// centred), so a click doesn't shoot somewhere random.
+const STICK_MIN: f32 = 0.25;
+
+/// The mouse as a twin-stick shooter's right stick (survivor, twinshooter). The game takes the
+/// stick's direction as where the player shoots, and a pushed stick as shooting. The mouse
+/// moves a point inside a circle round the centre: from the centre it goes where the mouse
+/// goes, at the rim it slides round it, so a short move turns the aim and it stays where it
+/// was left (a stick would spring back; the mouse can't hold a push). While the fire button is
+/// held the stick is pushed fully in that direction; let go, it is centred and nothing shoots.
+/// With no fire button (`arcade_fire_key` empty) it is pushed whenever it has a direction.
+#[derive(Clone, Copy, Default)]
+pub struct Stick {
+    x: f32,
+    y: f32,
+}
+
+impl Stick {
+    /// One frame: the mouse's counts (right +, down +), the sensitivity, the vertical
+    /// sensitivity, whether to push (fire held, or no fire button). The stick's (x, y).
+    pub fn step(&mut self, (dx, dy): (i32, i32), sensitivity: f32, vertical: f32, push: bool) -> (f32, f32) {
+        self.x += dx as f32 * sensitivity / STICK_COUNTS;
+        self.y += dy as f32 * sensitivity * vertical / STICK_COUNTS;
+        let len = sqrt(self.x * self.x + self.y * self.y);
+        if len > 1.0 {
+            self.x /= len;
+            self.y /= len;
+        }
+        let len = len.min(1.0);
+        if !push || len < STICK_MIN {
+            return (0.0, 0.0);
+        }
+        (self.x / len, self.y / len)
+    }
+
+    /// Where the stick points (for the log): its angle in whole degrees, 0 right, 90 down.
+    pub fn degrees(&self) -> i32 {
+        // atan2 without libm: an octant approximation is enough for a log line.
+        let (x, y) = (self.x, self.y);
+        if x == 0.0 && y == 0.0 {
+            return 0;
+        }
+        let (ax, ay) = (x.abs(), y.abs());
+        let a = if ax >= ay { 45.0 * ay / ax } else { 90.0 - 45.0 * ax / ay };
+        let deg = match (x >= 0.0, y >= 0.0) {
+            (true, true) => a,
+            (false, true) => 180.0 - a,
+            (false, false) => 180.0 + a,
+            (true, false) => 360.0 - a,
+        };
+        (deg + 0.5) as i32 % 360
+    }
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -379,5 +564,98 @@ mod tests {
             v
         };
         assert!((steady(20, 33) - steady(10, 17)).abs() < 0.02);
+    }
+
+    #[test]
+    fn position_shape_is_linear_past_the_dead_zone() {
+        let steady = |counts: i32, shape| {
+            let mut a = Aim::default();
+            let mut v = (0.0, 0.0);
+            for _ in 0..12 {
+                v = a.step_with((counts, 0), 1.0, 1.0, 17, shape);
+            }
+            v.0
+        };
+        let p = Shape::Position { deadzone: 0.12 };
+        // Still is exactly zero, any move starts at the dead zone, then the speed past it is
+        // proportional to the counts (twice the counts, twice the crosshair speed).
+        assert_eq!(steady(0, p), 0.0);
+        let (one, two, four) = (steady(1, p) - 0.12, steady(2, p) - 0.12, steady(4, p) - 0.12);
+        assert!(one > 0.0 && (two - 2.0 * one).abs() < 0.01 && (four - 4.0 * one).abs() < 0.01, "{one} {two} {four}");
+        assert_eq!(steady(40, p), 1.0);
+        assert_eq!(steady(-40, p), -1.0);
+        // The speed shape is unchanged by the new path.
+        assert!((steady(5, Shape::Speed) - curve(5.0, 1.0)).abs() < 0.01);
+        // The dry stop holds in either shape.
+        let mut a = Aim::default();
+        for _ in 0..6 {
+            a.step_with((10, 0), 1.0, 1.0, 16, p);
+        }
+        assert_eq!(a.step_with((0, 0), 1.0, 1.0, 16, p), (0.0, 0.0));
+    }
+
+    #[test]
+    fn the_stick_points_where_the_mouse_went_and_stays() {
+        let mut s = Stick::default();
+        // Not pushed: centred, whatever the mouse does.
+        assert_eq!(s.step((200, 0), 1.0, 1.0, false), (0.0, 0.0));
+        // Pushed: fully to the right, where the mouse went.
+        let (x, y) = s.step((0, 0), 1.0, 1.0, true);
+        assert!((x - 1.0).abs() < 1e-4 && y.abs() < 1e-4, "{x} {y}");
+        // A short move down turns it round the rim towards down, and it stays there.
+        for _ in 0..10 {
+            s.step((0, 30), 1.0, 1.0, true);
+        }
+        let (x, y) = s.step((0, 0), 1.0, 1.0, true);
+        assert!(y > 0.9 && x.abs() < 0.45, "{x} {y}");
+        assert!((70..=110).contains(&s.degrees()), "{}", s.degrees());
+        // Pushed is always full length, whatever the point's distance from the centre.
+        let mut t = Stick::default();
+        let (x, y) = t.step((-40, -40), 1.0, 1.0, true);
+        assert!(((x * x + y * y) - 1.0).abs() < 1e-3 && x < 0.0 && y < 0.0, "{x} {y}");
+        // A few counts from the centre: no direction yet, nothing shoots.
+        let mut u = Stick::default();
+        assert_eq!(u.step((5, 0), 1.0, 1.0, true), (0.0, 0.0));
+    }
+
+    #[test]
+    fn the_stick_targets_follow_what_the_game_reads() {
+        // Nothing read: the game's default pair.
+        assert_eq!(stick_targets(Game::Survivor, |_| false), alloc::vec![(0x335, 0x334)]);
+        assert_eq!(stick_targets(Game::Twinshooter, |_| false), alloc::vec![(AIM_X, AIM_Y)]);
+        // A dedicated right stick read: that one, not the both-sticks pair.
+        assert_eq!(stick_targets(Game::Twinshooter, |id| id == 0x32F || id == AIM_X), alloc::vec![(0x32E, 0x32F)]);
+        assert_eq!(reads_line(|id| id == 0x334 || id == 0x337), "ID_334 ID_337");
+        assert_eq!(reads_line(|_| false), "none");
+        for &(x, y) in STICK_PAIRS.iter().chain(MOVE_PAIRS.iter()) {
+            assert!(watches_action(x) && watches_action(y));
+        }
+        // The stick pairs are bound to the right stick in no named action's place.
+        let names = include_str!("../../../data/actions.tsv");
+        for &(x, y) in &STICK_PAIRS {
+            for id in [x, y] {
+                let line = names.lines().find(|l| l.starts_with(&alloc::format!("{id:#05x}\t"))).unwrap();
+                assert!(!line.contains("INPUT_"), "{line}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_survivor_and_beat_em_up_actions_by_name() {
+        let names = include_str!("../../../data/actions.tsv");
+        for (game, expect) in [
+            (Game::Survivor, ["MINIGAME_ARCADE_SURVIVOR_SPRINT", "MINIGAME_ARCADE_SURVIVOR_PICKUP", "MINIGAME_ARCADE_SURVIVOR_MEDKIT"]),
+            (Game::BeatEmUp, ["MINIGAME_ARCADE_BEAT_EM_UP_PICKUP", "MINIGAME_ARCADE_BEAT_EM_UP_DROP", "MINIGAME_ARCADE_BEAT_EM_UP_DEFEND"]),
+        ] {
+            for (id, name) in game.actions().iter().zip(expect) {
+                let line = names.lines().find(|l| l.starts_with(&alloc::format!("{id:#05x}\t"))).unwrap();
+                assert!(line.trim_end().ends_with(&alloc::format!("\tINPUT_{name}")), "{line}");
+            }
+        }
+        assert_eq!(Game::Survivor.aim(false), AimKind::Stick);
+        assert_eq!(Game::Twinshooter.aim(false), AimKind::Stick);
+        assert_eq!(Game::Twinshooter.aim(true), AimKind::Crosshair);
+        assert_eq!(Game::Hunter.aim(true), AimKind::Crosshair);
+        assert_eq!(Game::BeatEmUp.aim(false), AimKind::None);
     }
 }

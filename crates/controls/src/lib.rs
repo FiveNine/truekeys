@@ -58,6 +58,8 @@ mod phone_call;
 #[cfg(not(test))]
 mod phone_hud;
 mod phone_navigation;
+#[cfg_attr(test, allow(dead_code))]
+mod phone_scroll;
 mod tap_hold;
 #[cfg_attr(test, allow(dead_code))]
 mod vodka;
@@ -524,6 +526,16 @@ mod game {
         arcade_aim: crate::arcade::Aim,
         arcade_ms: u64,
         arcade_until_ms: u64,
+        /// arcade.rs Stick: a twin-stick game's right stick; when the game opened (its reads
+        /// are logged once, a moment later); the next aim log line (arcade_aim_log).
+        arcade_stick: crate::arcade::Stick,
+        arcade_open_ms: u64,
+        arcade_reads_logged: bool,
+        arcade_log_at: u64,
+        /// phone_scroll.rs: which axis the open page scrolls with, and whether the wheel
+        /// scrolls it (for the log).
+        phone_scroll: crate::phone_scroll::PhoneScroll,
+        phone_scrolling: bool,
         wheel_next: u64,
         last: BTreeMap<usize, f32>,
         state: &'static str,
@@ -2114,16 +2126,35 @@ mod game {
             }
         }
         let arcade = arcade_game.is_some();
+        let twinshooter_crosshair = k.cfg.mouse.arcade_twinshooter_crosshair;
+        hooks::learn::set_tracking(hooks::learn::ARCADE_READS, arcade);
         if arcade_game != k.arcade_game {
             k.arcade = arcade;
             k.arcade_game = arcade_game;
             k.arcade_aim = Default::default();
+            k.arcade_stick = Default::default();
+            k.arcade_open_ms = now;
+            k.arcade_reads_logged = false;
             let _ = camera::take();
-            let l = match arcade_game {
-                Some(g) => alloc::format!("ARCADE {}: the mouse moves the aim (ID_2EF / ID_2F0)", g.name()),
+            let l = match arcade_game.map(|g| (g, g.aim(twinshooter_crosshair))) {
+                Some((g, crate::arcade::AimKind::Crosshair)) => alloc::format!("ARCADE {}: the mouse moves the crosshair (ID_2EF / ID_2F0, {})", g.name(),
+                    if k.cfg.mouse.arcade_aim_position { "position" } else { "speed" }),
+                Some((g, crate::arcade::AimKind::Stick)) => alloc::format!("ARCADE {}: the mouse is the right stick (twin-stick aim), {} shoots", g.name(),
+                    k.cfg.mouse.arcade_fire_key.map(config::key_name).unwrap_or_else(|| String::from("any aim"))),
+                Some((g, crate::arcade::AimKind::None)) => alloc::format!("ARCADE {}: no aim; the mouse doesn't turn the camera", g.name()),
                 None => alloc::format!("ARCADE ended: the mouse turns the camera"),
             };
             k.log.line(&l);
+        }
+        // What the game reads, once it has settled (a second in): tells which stick pair a game
+        // aims and moves with, for the next change.
+        if let Some(g) = arcade_game {
+            if !k.arcade_reads_logged && now.saturating_sub(k.arcade_open_ms) >= 1000 {
+                k.arcade_reads_logged = true;
+                let reads = crate::arcade::reads_line(|id| hooks::learn::read_within(id, 30));
+                let l = alloc::format!("ARCADE {} reads: {reads}", g.name());
+                k.log.line(&l);
+            }
         }
         let arcade_dt = now.saturating_sub(core::mem::replace(&mut k.arcade_ms, now));
         // Menus (not the map): the pointer moves the focus (menu.rs). A left click only goes through
@@ -2150,7 +2181,10 @@ mod game {
         }
         let phone_sensitivity = k.cfg.mouse.phone_navigation_sensitivity;
         let phone_was = k.phone_browsed;
-        if phone_sensitivity == 0.0 || focus.is_none() || !own_pad || minigame || arcade {
+        // The phone is watched whatever phone_navigation_sensitivity: browsed, its clicks and
+        // wheel are the phone's ([menu]); the sensitivity only decides whether the mouse's
+        // movement steps its focus (and leaves the camera alone) or keeps turning the camera.
+        if focus.is_none() || !own_pad || minigame || arcade {
             k.phone_on = false;
             k.phone_scan_at = 0;
         } else if now >= k.phone_scan_at {
@@ -2165,7 +2199,26 @@ mod game {
             k.log.line(if call { "PHONE in a call: the mouse is the camera's" } else { "PHONE call over" });
         }
         let phone_here = k.phone_on && !call;
+        // The mouse's movement steps the phone's focus (and not the camera) only with a
+        // phone_navigation_sensitivity.
+        let phone_nav = phone_here && phone_sensitivity > 0.0;
         k.phone_browsed = phone_here;
+        // The wheel scrolls the page when the open app reads a right stick (phone_scroll.rs).
+        let phone_scrolls = if phone_here {
+            k.phone_scroll.step(now, hooks::learn::read_within)
+        } else {
+            k.phone_scroll = Default::default();
+            false
+        };
+        if phone_scrolls != k.phone_scrolling {
+            k.phone_scrolling = phone_scrolls;
+            let l = if phone_scrolls {
+                alloc::format!("PHONE the page scrolls with {}: the wheel scrolls it", k.phone_scroll.line(now))
+            } else {
+                String::from("PHONE no page scroll read: the wheel steps up / down")
+            };
+            k.log.line(&l);
+        }
         // A click that started the call (or put the phone away) is no attack: its button counts
         // again once let go.
         for (down, code) in k.phone_buttons.iter_mut().zip([0x01, 0x02]) {
@@ -2228,11 +2281,11 @@ mod game {
             k.phone_accept_until = now + k.cfg.tap_ms;
         }
         k.phone_click_down = phone_click;
-        let phone_motion = if phone_here {
+        let phone_motion = if phone_nav {
             camera::NATIVE_ON.store(false, Ordering::Release);
             Some(camera::take())
         } else {
-            if phone_was {
+            if phone_was && phone_sensitivity > 0.0 {
                 k.phone_navigation = Default::default();
                 let _ = camera::take();
             }
@@ -2416,8 +2469,17 @@ mod game {
             virt.push(0x7C); // The native previous-tab slot (F13).
         }
         if let Some(menu) = phone_menu.as_deref() {
+            let strength = k.cfg.mouse.phone_scroll_strength;
             for code in [0x01, 0x02, config::WHEEL_UP, config::WHEEL_DOWN] {
                 let active = if code == 0x01 { now < k.phone_accept_until } else { phone_was && held.contains(&code) };
+                let wheel = matches!(code, config::WHEEL_UP | config::WHEEL_DOWN);
+                if active && wheel && phone_scrolls && strength > 0.0 {
+                    // A page that scrolls: the notch pushes its right stick instead of an arrow.
+                    for (id, v) in k.phone_scroll.feed(now, code == config::WHEEL_UP, strength) {
+                        *values.entry(id).or_insert(0.0) += v;
+                    }
+                    continue;
+                }
                 if active {
                     virt.extend(k.cfg.lookup(menu, code).unwrap_or_default().iter().filter_map(|target| {
                         if let What::Key(key) = target.what { Some(key) } else { None }
@@ -2727,7 +2789,7 @@ mod game {
 
         // The mouse (only for the game's own window, not in menus that took the pad).
         let wheel_now = wheel_held || k.ids.wheel.is_some_and(|id| values.contains_key(&id));
-        let live = focus.is_some() && state != "menu" && !phone_here && !pad_mode;
+        let live = focus.is_some() && state != "menu" && !phone_nav && !pad_mode;
         let play_cursor = focus.is_some() && state != "menu";
         let menu_blocks_look = k.picker_open || shop_accept;
         let native = k.cfg.mouse.camera == CameraMode::Native && crate::LOOK_HOOKED.load(Ordering::Relaxed);
@@ -2846,17 +2908,46 @@ mod game {
             }
             k.cam_pending = None;
         } else if arcade && live {
-            // An arcade shooting game (arcade.rs): the mouse is its crosshair, the camera
-            // stays where it is.
+            // An arcade game (arcade.rs): the mouse is its crosshair or its right stick, the
+            // camera stays where it is.
             camera::NATIVE_ON.store(false, Ordering::Release);
             let (dx, dy) = camera::take();
             let dy = if k.cfg.mouse.invert_y { -dy } else { dy };
             let sens = k.cfg.mouse.wheel_sensitivity * k.cfg.mouse.arcade_aim_sensitivity;
-            let (x, y) = k.arcade_aim.step((dx, dy), sens, k.cfg.mouse.vertical_sensitivity, arcade_dt);
-            for (id, v) in [(crate::arcade::AIM_X, x), (crate::arcade::AIM_Y, y)] {
+            let vertical = k.cfg.mouse.vertical_sensitivity;
+            let game = k.arcade_game.unwrap_or(crate::arcade::Game::Hunter);
+            let mut fed: Vec<(usize, f32)> = Vec::new();
+            match game.aim(twinshooter_crosshair) {
+                crate::arcade::AimKind::Crosshair => {
+                    let shape = if k.cfg.mouse.arcade_aim_position {
+                        crate::arcade::Shape::Position { deadzone: k.cfg.mouse.arcade_aim_deadzone }
+                    } else {
+                        crate::arcade::Shape::Speed
+                    };
+                    let (x, y) = k.arcade_aim.step_with((dx, dy), sens, vertical, arcade_dt, shape);
+                    fed.extend([(crate::arcade::AIM_X, x), (crate::arcade::AIM_Y, y)]);
+                }
+                crate::arcade::AimKind::Stick => {
+                    let push = k.cfg.mouse.arcade_fire_key.is_none_or(|key| held.contains(&key));
+                    let (x, y) = k.arcade_stick.step((dx, dy), sens, vertical, push);
+                    for (ax, ay) in crate::arcade::stick_targets(game, |id| hooks::learn::read_within(id, 20)) {
+                        fed.extend([(ax, x), (ay, y)]);
+                    }
+                }
+                crate::arcade::AimKind::None => {}
+            }
+            for &(id, v) in &fed {
                 if v != 0.0 {
                     *values.entry(id).or_insert(0.0) += v;
                 }
+            }
+            if k.cfg.mouse.arcade_aim_log && now >= k.arcade_log_at {
+                k.arcade_log_at = now + 500;
+                let mut l = alloc::format!("ARCADE aim {}: mouse {dx},{dy} stick {} deg ->", game.name(), k.arcade_stick.degrees());
+                for &(id, v) in &fed {
+                    l.push_str(&alloc::format!(" ID_{id:03X}={v:.2}"));
+                }
+                k.log.line(&l);
             }
             k.cam_pending = None;
         } else if cable && live {
@@ -3843,6 +3934,12 @@ mod game {
                 arcade_aim: Default::default(),
                 arcade_ms: 0,
                 arcade_until_ms: 0,
+                arcade_stick: Default::default(),
+                arcade_open_ms: 0,
+                arcade_reads_logged: false,
+                arcade_log_at: 0,
+                phone_scroll: Default::default(),
+                phone_scrolling: false,
                 wheel_next: 0,
                 last: BTreeMap::new(),
                 state: "",
