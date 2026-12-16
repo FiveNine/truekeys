@@ -49,6 +49,8 @@ mod scope;
 mod radiomenu;
 #[cfg_attr(test, allow(dead_code))]
 mod cable;
+#[cfg_attr(test, allow(dead_code))]
+mod arcade;
 mod confine;
 mod device;
 mod native_host;
@@ -515,6 +517,13 @@ mod game {
         pool_stick: crate::pool::Cue,
         pool_ms: u64,
         pool_watch_ms: u64,
+        /// arcade.rs: which arcade shooting game is open, the mouse as its aim, the last
+        /// tick, and until when a sighting of its actions keeps it open (the grace).
+        arcade: bool,
+        arcade_game: Option<crate::arcade::Game>,
+        arcade_aim: crate::arcade::Aim,
+        arcade_ms: u64,
+        arcade_until_ms: u64,
         wheel_next: u64,
         last: BTreeMap<usize, f32>,
         state: &'static str,
@@ -640,6 +649,9 @@ mod game {
     const DRILL_WATCH_MS: u64 = 120;
     /// The same for the pool table's modes (pool.rs).
     const POOL_WATCH_MS: u64 = 120;
+    /// How long an arcade shooting game (arcade.rs) stays open after its actions were last
+    /// active, so a flicker between contexts doesn't hand the mouse back to the camera.
+    const ARCADE_GRACE_MS: u64 = 300;
     const WM_SYSCOMMAND: u32 = 0x0112;
     const SC_KEYMENU: usize = 0xF100;
     /// The pressure key is an Alt key (the window procedure keeps Alt from opening the system menu).
@@ -2088,6 +2100,32 @@ mod game {
             k.pool_shot = pool_shot;
             k.log.line(if pool_shot { "POOL shot: the mouse doesn't turn the camera" } else { "POOL shot over: the mouse turns the camera" });
         }
+        // The arcade shooting games (arcade.rs): each told by its own actions active on
+        // foot. Meditation and the lockpick minigames keep priority; a short grace covers
+        // flickers between contexts, and keeps the current game while its actions flicker.
+        let mut arcade_game = None;
+        if state == "foot" && !minigame {
+            arcade_game = crate::arcade::Game::ALL.into_iter()
+                .find(|g| g.actions().iter().any(|&id| action_active(base, id)));
+            if arcade_game.is_some() {
+                k.arcade_until_ms = now + ARCADE_GRACE_MS;
+            } else if now <= k.arcade_until_ms {
+                arcade_game = k.arcade_game;
+            }
+        }
+        let arcade = arcade_game.is_some();
+        if arcade_game != k.arcade_game {
+            k.arcade = arcade;
+            k.arcade_game = arcade_game;
+            k.arcade_aim = Default::default();
+            let _ = camera::take();
+            let l = match arcade_game {
+                Some(g) => alloc::format!("ARCADE {}: the mouse moves the aim (ID_2EF / ID_2F0)", g.name()),
+                None => alloc::format!("ARCADE ended: the mouse turns the camera"),
+            };
+            k.log.line(&l);
+        }
+        let arcade_dt = now.saturating_sub(core::mem::replace(&mut k.arcade_ms, now));
         // Menus (not the map): the pointer moves the focus (menu.rs). A left click only goes through
         // over something the pointer can focus (as the pointer last found it).
         let menu_here = k.menu_ok && k.cfg.mouse.menu_hover && state == "menu" && !on_map && focus.is_some() && !pad_mode;
@@ -2112,7 +2150,7 @@ mod game {
         }
         let phone_sensitivity = k.cfg.mouse.phone_navigation_sensitivity;
         let phone_was = k.phone_browsed;
-        if phone_sensitivity == 0.0 || focus.is_none() || !own_pad || minigame {
+        if phone_sensitivity == 0.0 || focus.is_none() || !own_pad || minigame || arcade {
             k.phone_on = false;
             k.phone_scan_at = 0;
         } else if now >= k.phone_scan_at {
@@ -2136,7 +2174,7 @@ mod game {
                 held.retain(|&c| c != code);
             }
         }
-        let shop_ready = focus.is_some() && matches!(state, "foot" | "car") && !minigame && !phone_here;
+        let shop_ready = focus.is_some() && matches!(state, "foot" | "car") && !minigame && !arcade && !phone_here;
         let prev_tab = k.shop_prev_key;
         let q_pressed = held.contains(&prev_tab) && !k.down.get(&prev_tab).copied().unwrap_or(false);
         let shop_accept_active = || !action_active(base, 0x29E) // FEED_MESSAGE_ACCEPT is a separate dialog.
@@ -2210,7 +2248,7 @@ mod game {
         // or change weapons behind the phone.
         let phone_mouse = |code| matches!(code, 0x01 | 0x02 | config::WHEEL_UP | config::WHEEL_DOWN);
         let hook_pressed = held.contains(&0x01) && !k.down.get(&0x01).copied().unwrap_or(false);
-        let fishing_axes = if focus.is_some() && state == "foot" && !on_map && !minigame
+        let fishing_axes = if focus.is_some() && state == "foot" && !on_map && !minigame && !arcade
             && !phone_here && !k.picker_open && !shop_tabs && !shop_accept
             && !crate::menu::system_paused(base)
         {
@@ -2707,7 +2745,7 @@ mod game {
         // opens it while held): the mouse's up / down sets the meter (up = more) and nothing else
         // gets the mouse meanwhile. The meter shows on screen while it is open.
         // Fishing uses Alt for the fast reel rate and owns it while the line is out.
-        let pressure_live = live && !k.fishing_active && !meditation;
+        let pressure_live = live && !k.fishing_active && !meditation && !arcade;
         // The safe drill, by what the game reads (meter.rs): watched while the triggers are in use
         // or asked for, and told only once the game has had the time to read everything it does.
         let hint_ms = runtime::trigger_hint_ms();
@@ -2804,6 +2842,20 @@ mod game {
                     if v != 0.0 {
                         *values.entry(id).or_insert(0.0) += v;
                     }
+                }
+            }
+            k.cam_pending = None;
+        } else if arcade && live {
+            // An arcade shooting game (arcade.rs): the mouse is its crosshair, the camera
+            // stays where it is.
+            camera::NATIVE_ON.store(false, Ordering::Release);
+            let (dx, dy) = camera::take();
+            let dy = if k.cfg.mouse.invert_y { -dy } else { dy };
+            let sens = k.cfg.mouse.wheel_sensitivity * k.cfg.mouse.arcade_aim_sensitivity;
+            let (x, y) = k.arcade_aim.step((dx, dy), sens, k.cfg.mouse.vertical_sensitivity, arcade_dt);
+            for (id, v) in [(crate::arcade::AIM_X, x), (crate::arcade::AIM_Y, y)] {
+                if v != 0.0 {
+                    *values.entry(id).or_insert(0.0) += v;
                 }
             }
             k.cam_pending = None;
@@ -3786,6 +3838,11 @@ mod game {
                 pool_stick: Default::default(),
                 pool_ms: 0,
                 pool_watch_ms: 0,
+                arcade: false,
+                arcade_game: None,
+                arcade_aim: Default::default(),
+                arcade_ms: 0,
+                arcade_until_ms: 0,
                 wheel_next: 0,
                 last: BTreeMap::new(),
                 state: "",

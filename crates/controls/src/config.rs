@@ -164,6 +164,8 @@ pub struct Mouse {
     pub menu_pointer_speed: f32,
     /// Relative phone navigation. 0 leaves the phone's input alone.
     pub phone_navigation_sensitivity: f32,
+    /// The arcade shooting games' aim (arcade.rs), on top of `wheel_sensitivity`.
+    pub arcade_aim_sensitivity: f32,
     /// Vehicles: the follow camera's auto-center (camera.rs): 0 on (the game's), 1 off, 2 auto
     /// (held for a moment after the mouse moves).
     pub vehicle_auto_center: u8,
@@ -187,6 +189,7 @@ impl Default for Mouse {
             confine_cursor: true,
             menu_pointer_speed: 1.0,
             phone_navigation_sensitivity: 0.0,
+            arcade_aim_sensitivity: 1.0,
             vehicle_auto_center: 1,
         }
     }
@@ -801,6 +804,7 @@ impl Config {
             "confine_cursor" => m.confine_cursor = flag()?,
             "menu_pointer_speed" => m.menu_pointer_speed = num(0.05, 10.0)?,
             "phone_navigation_sensitivity" => m.phone_navigation_sensitivity = num(0.0, 4.0)?,
+            "arcade_aim_sensitivity" => m.arcade_aim_sensitivity = num(0.05, 10.0)?,
             "zoom_scale" => m.zoom_scale = flag()?,
             "vehicle_auto_center" => {
                 m.vehicle_auto_center = match value.to_ascii_lowercase().as_str() {
@@ -1494,12 +1498,17 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
 
     #[test]
     fn new_mouse_settings_parse() {
-        let (c, notes) = Config::parse("[mouse]\nvertical_sensitivity = 0.8\nno_coast = on\nmenu_hover = off\nmenu_click_on_item = false\nmenu_pointer_speed = 2\nphone_navigation_sensitivity = 0.33\n");
+        let (c, notes) = Config::parse("[mouse]\nvertical_sensitivity = 0.8\nno_coast = on\nmenu_hover = off\nmenu_click_on_item = false\nmenu_pointer_speed = 2\nphone_navigation_sensitivity = 0.33\narcade_aim_sensitivity = 1.5\n");
         assert!(notes.is_empty(), "{notes:?}");
         assert_eq!(c.mouse.vertical_sensitivity, 0.8);
         assert!(c.mouse.no_coast && !c.mouse.menu_hover && !c.mouse.menu_click_on_item);
         assert_eq!(c.mouse.menu_pointer_speed, 2.0);
         assert_eq!(c.mouse.phone_navigation_sensitivity, 0.33);
+        assert_eq!(c.mouse.arcade_aim_sensitivity, 1.5);
+        // The arcade aim sensitivity defaults to 1.0 when the ini doesn't name it.
+        let (c, notes) = Config::parse("[mouse]\n");
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(c.mouse.arcade_aim_sensitivity, 1.0);
     }
 
     #[test]
