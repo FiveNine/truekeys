@@ -180,8 +180,9 @@ these copies on Uninstall.
   held or toggled), `level:` (steps the trigger pressure) and `weapon:` (weapon slots).
 - **Logs** next to the game: `truekeys.log` (start-up, icon library, prompt keycaps) and
   `truekeys-run<N>.log` (bindings read, states, key presses).
-  Set `logging = off` under `[options]` in `truekeys.ini` and restart to disable ordinary
-  logs, their disk flushes and debugger output. Omitted or `on` keeps logging enabled.
+  Ordinary logs, their disk flushes and debugger output are off by default.
+  Set `logging = on` under `[options]` in `truekeys.ini` and restart to enable diagnostics.
+  Omitted, invalid or `off` keeps ordinary logging disabled.
   Explicit F8/F11 diagnostic captures remain available. This does not change controls.
 - **Controller** (`host_pad = auto`, the default): press a button on a controller, or push a
   trigger or stick far, and the controller has the game: its buttons do what they do without

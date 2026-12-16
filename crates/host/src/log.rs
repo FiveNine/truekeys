@@ -7,7 +7,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use crate::win;
 
-static ENABLED: AtomicBool = AtomicBool::new(true);
+static ENABLED: AtomicBool = AtomicBool::new(false);
 
 /// Select before runtime startup; change requires restarting the game.
 pub fn set_enabled(enabled: bool) { ENABLED.store(enabled, Ordering::Relaxed); }

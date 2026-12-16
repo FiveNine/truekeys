@@ -51,7 +51,7 @@ pub extern "system" fn truekeys_start(image_base: usize) {
     path.push(0);
     let enabled = fs::read_path(path.as_ptr(), 1 << 20)
         .map(|bytes| config::Config::parse(&alloc::string::String::from_utf8_lossy(&bytes)).0.logging)
-        .unwrap_or(true);
+        .unwrap_or(false);
     log::set_enabled(enabled);
     log::open();
     log::line(format_args!("truekeys-runtime {} started, image at {image_base:#x}", env!("CARGO_PKG_VERSION")));
