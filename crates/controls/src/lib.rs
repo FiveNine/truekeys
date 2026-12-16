@@ -532,6 +532,8 @@ mod game {
         arcade_open_ms: u64,
         arcade_reads_logged: bool,
         arcade_log_at: u64,
+        /// Since when the twin-stick fire key has been held (autofire's pulses count from it).
+        arcade_fire_since: Option<u64>,
         /// phone_scroll.rs: which axis the open page scrolls with, and whether the wheel
         /// scrolls it (for the log).
         phone_scroll: crate::phone_scroll::PhoneScroll,
@@ -2928,7 +2930,17 @@ mod game {
                     fed.extend([(crate::arcade::AIM_X, x), (crate::arcade::AIM_Y, y)]);
                 }
                 crate::arcade::AimKind::Stick => {
-                    let push = k.cfg.mouse.arcade_fire_key.is_none_or(|key| held.contains(&key));
+                    let mut push = k.cfg.mouse.arcade_fire_key.is_none_or(|key| held.contains(&key));
+                    // Autofire: a game that also reads ATTACK (Street Trasher) shot once per
+                    // push of the stick, so while the fire key is held the stick is let go for
+                    // a third of every arcade_autofire_ms (the aim stays where it is).
+                    let period = k.cfg.mouse.arcade_autofire_ms;
+                    if push && period > 0 && hooks::learn::read_within(0x33, 20) {
+                        let since = *k.arcade_fire_since.get_or_insert(now);
+                        push = now.saturating_sub(since) % period < period - period / 3;
+                    } else if !push {
+                        k.arcade_fire_since = None;
+                    }
                     let (x, y) = k.arcade_stick.step((dx, dy), sens, vertical, push);
                     for (ax, ay) in crate::arcade::stick_targets(game, |id| hooks::learn::read_within(id, 20)) {
                         fed.extend([(ax, x), (ay, y)]);
@@ -3938,6 +3950,7 @@ mod game {
                 arcade_open_ms: 0,
                 arcade_reads_logged: false,
                 arcade_log_at: 0,
+                arcade_fire_since: None,
                 phone_scroll: Default::default(),
                 phone_scrolling: false,
                 wheel_next: 0,

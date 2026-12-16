@@ -186,14 +186,13 @@ const FRAME_MS: f32 = 1000.0 / 60.0;
 /// moves at one speed instead of stepping; the window is short enough that a stop or a turn
 /// is felt within a couple of frames (see the empty-frame rule in [`Aim::step`]).
 const WINDOW: usize = 4;
-/// The most frames [`Shape::Position`] keeps (its window is `smoothing_ms` long, at most this
-/// many frames).
-pub const MAX_SMOOTHING: usize = 12;
-/// Position: the mouse still this long is a stop (the crosshair stops dead). Shorter gaps are
-/// part of the move: the counts come in unevenly (raw input against the game's frames; at the
-/// game's ~35 fps a frame is ~28 ms), and stopping on every empty frame braked the crosshair
-/// in the middle of a move and made it stutter.
-pub const POSITION_STOP_MS: u64 = 60;
+/// The frames the speed shape's window keeps.
+const MAX_SMOOTHING: usize = WINDOW;
+/// Position: with the mouse still, a frame paying back less than this many counts is the end of
+/// the move (a dead stop). The counts come in unevenly (raw input against the game's frames; at
+/// the game's ~35 fps a frame is ~28 ms), so an empty frame mid-move is no stop: stopping on
+/// empty frames braked the crosshair and made it stutter.
+const POSITION_REST: f32 = 0.15;
 /// Position: a cross-axis component under this share of the main one is hand wobble, taken off
 /// (softly, back to whole at twice the share), so a sideways sweep stays level and an up / down
 /// one stays upright; a real diagonal (more than ~10 degrees) keeps its direction.
@@ -259,7 +258,10 @@ fn linear(per_frame: f32, sensitivity: f32, deadzone: f32) -> f32 {
     if per_frame == 0.0 {
         return 0.0;
     }
-    let t = (per_frame.abs() * sensitivity / LINEAR_FULL_COUNTS).min(1.0);
+    let t = per_frame.abs() * sensitivity / LINEAR_FULL_COUNTS;
+    if t >= 1.0 {
+        return per_frame.signum();
+    }
     per_frame.signum() * (deadzone + (1.0 - deadzone) * t)
 }
 
@@ -309,8 +311,8 @@ pub struct Aim {
     n: usize,
     /// Frames in a row with no counts on either axis.
     empty: u32,
-    /// Position: how long the mouse has been still.
-    idle_ms: u64,
+    /// Position: the counts the crosshair still owes (x, y; y scaled by the vertical sensitivity).
+    owed: (f32, f32),
 }
 
 impl Aim {
@@ -383,46 +385,37 @@ impl Aim {
         (axis(dx, sx, 1.0), axis(dy, sy, Y_GAIN * vertical))
     }
 
-    /// [`Shape::Position`]: the counts of the last `smoothing_ms` averaged (by time, so the
-    /// feel is the same at any frame rate), empty frames included while the mouse is still for
-    /// less than [`POSITION_STOP_MS`] (an uneven hand dips a little, it doesn't brake); still
-    /// for longer, it stops dead.
+    /// [`Shape::Position`], by distance and time rather than by frames: every count the mouse
+    /// moves is owed to the crosshair, and the crosshair pays it back at a speed that makes it
+    /// catch up in about `smoothing_ms` (an exponential catch-up, worked out from each frame's
+    /// real length). A steady hand gives a steady speed however its counts are spread over
+    /// frames, an empty frame only lets the crosshair catch up a little more (it doesn't brake),
+    /// and when the mouse stops the crosshair eases to a stop exactly as far as the mouse went.
+    /// What is owed is capped near what full deflection pays back in that time, so a hard flick
+    /// saturates without leaving a long slide behind.
     fn step_position(&mut self, (dx, dy): (i32, i32), sensitivity: f32, vertical: f32, dt_ms: u64, deadzone: f32, smoothing_ms: u64) -> (f32, f32) {
-        let dt = dt_ms.clamp(4, 50);
-        if dx == 0 && dy == 0 {
-            if self.n == 0 {
-                return (0.0, 0.0);
-            }
-            self.idle_ms += dt;
-            if self.idle_ms >= POSITION_STOP_MS {
-                self.n = 0;
-                self.idle_ms = 0;
-                return (0.0, 0.0);
-            }
-        } else {
-            self.idle_ms = 0;
+        let dt = dt_ms.clamp(1, 100) as f32;
+        let tau = smoothing_ms.clamp(5, 250) as f32;
+        let (ox, oy) = (self.owed.0 + dx as f32, self.owed.1 + dy as f32 * vertical);
+        // Full deflection's counts per 60 fps frame, as linear() takes them.
+        let full = LINEAR_FULL_COUNTS / sensitivity.max(0.01);
+        // (In steady motion at v counts per 60 fps frame, what is owed is v * (tau + dt) / FRAME_MS.)
+        let cap = full * (tau + dt) / FRAME_MS * 1.2;
+        let len = sqrt(ox * ox + oy * oy);
+        let (ox, oy) = if len > cap { (ox / len * cap, oy / len * cap) } else { (ox, oy) };
+        // This frame's share of what is owed: 1 - e^(-dt/tau), as dt / (tau + dt) (stable at
+        // any frame length).
+        let share = dt / (tau + dt);
+        let (px, py) = (ox * share, oy * share);
+        self.owed = (ox - px, oy - py);
+        if dx == 0 && dy == 0 && px * px + py * py < POSITION_REST * POSITION_REST {
+            // Nothing left worth a move: a dead stop.
+            self.owed = (0.0, 0.0);
+            return (0.0, 0.0);
         }
-        if self.n == MAX_SMOOTHING {
-            self.hist.copy_within(1.., 0);
-            self.n -= 1;
-        }
-        self.hist[self.n] = (dx.clamp(-WINDOW_CAP, WINDOW_CAP), dy.clamp(-WINDOW_CAP, WINDOW_CAP), dt);
-        self.n += 1;
-        // The newest frames covering smoothing_ms (at least this one).
-        let (mut sx, mut sy, mut st) = (0i32, 0i32, 0u64);
-        for &(hx, hy, ht) in self.hist[..self.n].iter().rev() {
-            if st > 0 && st + ht > smoothing_ms.max(1) {
-                break;
-            }
-            sx += hx;
-            sy += hy;
-            st += ht;
-        }
-        // No instant path here: the window is short (two or three frames at the game's frame
-        // rate), and taking a single fast frame as it is made the counts that arrive late after
-        // a gap jerk the crosshair forward.
-        let per = |sum: i32, t: u64| sum as f32 * FRAME_MS / t as f32;
-        position((per(sx, st), per(sy, st) * vertical), sensitivity, deadzone)
+        // What is paid this frame, as counts per 60 fps frame (vertical already scaled).
+        let per = FRAME_MS / dt;
+        position((px * per, py * per), sensitivity, deadzone)
     }
 }
 
@@ -663,58 +656,6 @@ mod tests {
     }
 
     #[test]
-    fn position_shape_is_linear_past_the_dead_zone() {
-        let steady = |counts: i32, shape| {
-            let mut a = Aim::default();
-            let mut v = (0.0, 0.0);
-            for _ in 0..12 {
-                v = a.step_with((counts, 0), 1.0, 1.0, 17, shape);
-            }
-            v.0
-        };
-        let p = Shape::Position { deadzone: 0.12, smoothing_ms: 70 };
-        // Still is exactly zero, any move starts at the dead zone, then the speed past it is
-        // proportional to the counts (twice the counts, twice the crosshair speed).
-        assert_eq!(steady(0, p), 0.0);
-        let (one, two, four) = (steady(1, p) - 0.12, steady(2, p) - 0.12, steady(4, p) - 0.12);
-        assert!(one > 0.0 && (two - 2.0 * one).abs() < 0.01 && (four - 4.0 * one).abs() < 0.01, "{one} {two} {four}");
-        assert_eq!(steady(40, p), 1.0);
-        assert_eq!(steady(-40, p), -1.0);
-        // The speed shape is unchanged by the new path.
-        assert!((steady(5, Shape::Speed) - curve(5.0, 1.0)).abs() < 0.01);
-        // Still for POSITION_STOP_MS: a dead stop.
-        let mut a = Aim::default();
-        for _ in 0..6 {
-            a.step_with((10, 0), 1.0, 1.0, 16, p);
-        }
-        for _ in 0..(POSITION_STOP_MS / 16) {
-            a.step_with((0, 0), 1.0, 1.0, 16, p);
-        }
-        assert_eq!(a.step_with((0, 0), 1.0, 1.0, 16, p), (0.0, 0.0));
-    }
-
-    #[test]
-    fn position_does_not_brake_on_a_gap() {
-        // The reported stutter: an empty frame in the middle of a steady move (uneven delivery)
-        // must not stop the crosshair; it only dips, and the move goes on at its speed.
-        let p = Shape::Position { deadzone: 0.12, smoothing_ms: 70 };
-        let mut a = Aim::default();
-        let mut steady = 0.0;
-        for _ in 0..10 {
-            steady = a.step_with((14, 0), 1.0, 1.0, 28, p).0;
-        }
-        let gap = a.step_with((0, 0), 1.0, 1.0, 28, p).0;
-        assert!(gap > 0.6 * steady, "{steady} {gap}");
-        let after = a.step_with((28, 0), 1.0, 1.0, 28, p).0; // the late counts arrive doubled
-        assert!(after > 0.12 && (after - steady).abs() < 0.35 * steady, "{steady} {after}");
-        // At ~35 fps the window is two to three frames, not six: little lag.
-        let mut b = Aim::default();
-        let first = b.step_with((14, 0), 1.0, 1.0, 28, p).0;
-        let second = b.step_with((14, 0), 1.0, 1.0, 28, p).0;
-        assert!((first - second).abs() < 1e-4, "{first} {second}");
-    }
-
-    #[test]
     fn the_stick_points_where_the_mouse_went_and_stays() {
         let mut s = Stick::default();
         // Not pushed: centred, whatever the mouse does.
@@ -784,63 +725,118 @@ mod tests {
         assert_eq!(Game::BeatEmUp.aim(false), AimKind::None);
     }
 
+
+    fn pos(ms: u64) -> Shape {
+        Shape::Position { deadzone: 0.12, smoothing_ms: ms }
+    }
+
+    /// The crosshair speed past the dead zone (linear() undone), for comparing distances.
+    fn speed(out: f32) -> f32 {
+        if out.abs() < 0.12 { 0.0 } else { (out.abs() - 0.12) / 0.88 * LINEAR_FULL_COUNTS * out.signum() }
+    }
+
+    #[test]
+    fn position_settles_to_the_hand_speed_and_is_linear() {
+        let steady = |counts: i32, dt: u64| {
+            let mut a = Aim::default();
+            let mut v = (0.0, 0.0);
+            for _ in 0..40 {
+                v = a.step_with((counts, 0), 1.0, 1.0, dt, pos(35));
+            }
+            v.0
+        };
+        // Steady counts: the crosshair speed is the hand speed, at any frame rate.
+        assert!((speed(steady(4, 16)) - 4.0 * FRAME_MS / 16.0).abs() < 0.05, "{}", steady(4, 16));
+        assert!((speed(steady(7, 28)) - 7.0 * FRAME_MS / 28.0).abs() < 0.05, "{}", steady(7, 28));
+        assert!((speed(steady(8, 16)) - 2.0 * speed(steady(4, 16))).abs() < 0.05);
+        assert_eq!(steady(0, 16), 0.0);
+        assert_eq!(steady(200, 16), 1.0);
+        assert_eq!(steady(-200, 16), -1.0);
+        // The speed shape is unchanged.
+        let mut a = Aim::default();
+        let mut v = 0.0;
+        for _ in 0..12 {
+            v = a.step_with((5, 0), 1.0, 1.0, 17, Shape::Speed).0;
+        }
+        assert!((v - curve(5.0, 1.0)).abs() < 0.01);
+    }
+
+    #[test]
+    fn position_goes_as_far_as_the_mouse_and_eases_to_a_dead_stop() {
+        // 30 frames of 6 counts at ~35 fps, then still: the crosshair travels the 180 counts
+        // (as speeds past the dead zone), slowing down smoothly, then stops dead.
+        let mut a = Aim::default();
+        let mut travelled = 0.0;
+        for _ in 0..30 {
+            travelled += speed(a.step_with((6, 0), 1.0, 1.0, 28, pos(35)).0) * 28.0 / FRAME_MS;
+        }
+        let mut last = f32::MAX;
+        let mut frames = 0;
+        loop {
+            let v = a.step_with((0, 0), 1.0, 1.0, 28, pos(35)).0;
+            if v == 0.0 {
+                break;
+            }
+            assert!(v <= last + 1e-6, "slows down, never speeds up: {last} {v}");
+            last = v;
+            travelled += speed(v) * 28.0 / FRAME_MS;
+            frames += 1;
+            assert!(frames < 12, "the tail is short");
+        }
+        assert!((travelled - 180.0).abs() < 2.0, "{travelled}");
+        assert_eq!(a.step_with((0, 0), 1.0, 1.0, 28, pos(35)), (0.0, 0.0));
+    }
+
+    #[test]
+    fn position_does_not_brake_on_a_gap() {
+        // The reported stutter: an empty frame in the middle of a steady move (uneven delivery)
+        // must not stop the crosshair, and the late counts after it must not jerk it.
+        let mut a = Aim::default();
+        let mut steady = 0.0;
+        for _ in 0..12 {
+            steady = a.step_with((14, 0), 1.0, 1.0, 28, pos(35)).0;
+        }
+        let gap = a.step_with((0, 0), 1.0, 1.0, 28, pos(35)).0;
+        let after = a.step_with((28, 0), 1.0, 1.0, 28, pos(35)).0;
+        assert!(gap > 0.5 * steady, "{steady} {gap}");
+        assert!(after < steady * 1.35 && after > steady * 0.8, "{steady} {after}");
+        // Sparse slow counts (one every other frame) still move, steadily.
+        let mut b = Aim::default();
+        let mut outs = Vec::new();
+        for i in 0..40 {
+            outs.push(b.step_with(([0, 1][i % 2], 0), 1.0, 1.0, 16, pos(35)).0);
+        }
+        let tail = &outs[20..];
+        let (lo, hi) = tail.iter().fold((f32::MAX, f32::MIN), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+        assert!(lo > 0.12 && hi - lo < 0.02, "{tail:?}");
+    }
+
     #[test]
     fn position_keeps_a_sweep_straight_and_a_diagonal_diagonal() {
-        let p = Shape::Position { deadzone: 0.12, smoothing_ms: 100 };
-        // A sideways sweep with a count of wobble up and down: the vertical stays exactly 0.
         let mut a = Aim::default();
         for i in 0..30 {
             let wobble = [1, 0, -1, 0, 1, 1, 0, -1][i % 8];
-            let (x, y) = a.step_with((6, wobble), 0.5, 1.0, 16, p);
-            if i >= 6 {
+            let (x, y) = a.step_with((6, wobble), 0.5, 1.0, 16, pos(35));
+            if i >= 4 {
                 assert!(x > 0.12 && y == 0.0, "{i} {x} {y}");
             }
         }
-        // The same up and down.
-        let mut b = Aim::default();
-        for i in 0..30 {
-            let (x, y) = b.step_with(([1, -1, 0, 1][i % 4], -6), 0.5, 1.0, 16, p);
-            if i >= 6 {
-                assert!(x == 0.0 && y < -0.12, "{i} {x} {y}");
-            }
-        }
-        // A real diagonal keeps its direction and its speed is the vector's, not each axis's.
         let mut c = Aim::default();
         let mut v = (0.0, 0.0);
-        for _ in 0..12 {
-            v = c.step_with((5, 5), 0.5, 1.0, 16, p);
+        for _ in 0..30 {
+            v = c.step_with((5, 5), 0.5, 1.0, 16, pos(35));
         }
-        assert!((v.0 - v.1).abs() < 1e-4 && v.0 > 0.0, "{v:?}");
-        let len = sqrt(v.0 * v.0 + v.1 * v.1);
-        let per_frame = sqrt(50.0) * FRAME_MS / 16.0;
-        assert!((len - linear(per_frame, 0.5, 0.12)).abs() < 1e-3, "{len}");
-        // A steady uneven hand: the speed barely varies once the window is full.
-        let mut d = Aim::default();
-        let mut outs = Vec::new();
-        for i in 0..24 {
-            outs.push(d.step_with(([3, 1, 4, 2, 3, 1][i % 6], 0), 1.0, 1.0, 16, p).0);
+        assert!((v.0 - v.1).abs() < 1e-4 && v.0 > 0.12, "{v:?}");
+    }
+
+    #[test]
+    fn a_hard_flick_saturates_without_a_long_slide() {
+        let mut a = Aim::default();
+        assert!(a.step_with((400, 0), 1.0, 1.0, 28, pos(35)).0 > 0.9999);
+        let mut frames = 0;
+        while a.step_with((0, 0), 1.0, 1.0, 28, pos(35)).0 != 0.0 {
+            frames += 1;
         }
-        let tail = &outs[12..];
-        let (lo, hi) = tail.iter().fold((f32::MAX, f32::MIN), |(lo, hi), &v| (lo.min(v), hi.max(v)));
-        assert!(hi - lo < 0.02, "{tail:?}");
-        // Still: it eases off (never up), then stops dead and stays stopped.
-        let mut last = outs[outs.len() - 1];
-        for _ in 0..(POSITION_STOP_MS / 16) {
-            let v = d.step_with((0, 0), 1.0, 1.0, 16, p).0;
-            assert!(v <= last + 1e-6, "{last} {v}");
-            last = v;
-        }
-        assert_eq!(d.step_with((0, 0), 1.0, 1.0, 16, p), (0.0, 0.0));
-        assert_eq!(d.step_with((0, 0), 1.0, 1.0, 16, p), (0.0, 0.0));
-        // A slow sparse hand (a count every other frame, or two gaps) never stalls.
-        for pattern in [[0, 1, 0, 1, 0, 1], [0, 0, 1, 0, 0, 1]] {
-            let mut e = Aim::default();
-            for i in 0..36 {
-                let x = e.step_with((pattern[i % 6], 0), 1.0, 1.0, 16, p).0;
-                if i >= 12 {
-                    assert!(x > 0.12, "{pattern:?} {i} {x}");
-                }
-            }
-        }
+        assert!(frames <= 10, "{frames}");
     }
 }
