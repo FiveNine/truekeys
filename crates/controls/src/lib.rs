@@ -2920,7 +2920,7 @@ mod game {
             match game.aim(twinshooter_crosshair) {
                 crate::arcade::AimKind::Crosshair => {
                     let shape = if k.cfg.mouse.arcade_aim_position {
-                        crate::arcade::Shape::Position { deadzone: k.cfg.mouse.arcade_aim_deadzone, smoothing: k.cfg.mouse.arcade_aim_smoothing }
+                        crate::arcade::Shape::Position { deadzone: k.cfg.mouse.arcade_aim_deadzone, smoothing_ms: k.cfg.mouse.arcade_aim_smoothing }
                     } else {
                         crate::arcade::Shape::Speed
                     };

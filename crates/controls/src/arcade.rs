@@ -186,8 +186,14 @@ const FRAME_MS: f32 = 1000.0 / 60.0;
 /// moves at one speed instead of stepping; the window is short enough that a stop or a turn
 /// is felt within a couple of frames (see the empty-frame rule in [`Aim::step`]).
 const WINDOW: usize = 4;
-/// The most frames [`Shape::Position`]'s `smoothing` may average.
-pub const MAX_SMOOTHING: usize = 8;
+/// The most frames [`Shape::Position`] keeps (its window is `smoothing_ms` long, at most this
+/// many frames).
+pub const MAX_SMOOTHING: usize = 12;
+/// Position: the mouse still this long is a stop (the crosshair stops dead). Shorter gaps are
+/// part of the move: the counts come in unevenly (raw input against the game's frames; at the
+/// game's ~35 fps a frame is ~28 ms), and stopping on every empty frame braked the crosshair
+/// in the middle of a move and made it stutter.
+pub const POSITION_STOP_MS: u64 = 60;
 /// Position: a cross-axis component under this share of the main one is hand wobble, taken off
 /// (softly, back to whole at twice the share), so a sideways sweep stays level and an up / down
 /// one stays upright; a real diagonal (more than ~10 degrees) keeps its direction.
@@ -241,7 +247,7 @@ pub enum Shape {
     /// to move): the crosshair's speed follows the hand's speed one to one, so how far it goes
     /// follows how far the mouse goes, as a pointer does. Steadier and more precise when the
     /// dead zone is right; with one too small, slow moves stall, too large, they jump.
-    Position { deadzone: f32, smoothing: usize },
+    Position { deadzone: f32, smoothing_ms: u64 },
 }
 
 /// Counts per 60 fps frame worth full deflection in [`Shape::Position`] at sensitivity 1.
@@ -303,6 +309,8 @@ pub struct Aim {
     n: usize,
     /// Frames in a row with no counts on either axis.
     empty: u32,
+    /// Position: how long the mouse has been still.
+    idle_ms: u64,
 }
 
 impl Aim {
@@ -316,6 +324,9 @@ impl Aim {
 
     /// [`Aim::step`] with the deflection's [`Shape`].
     pub fn step_with(&mut self, (dx, dy): (i32, i32), sensitivity: f32, vertical: f32, dt_ms: u64, shape: Shape) -> (f32, f32) {
+        if let Shape::Position { deadzone, smoothing_ms } = shape {
+            return self.step_position((dx, dy), sensitivity, vertical, dt_ms, deadzone, smoothing_ms);
+        }
         let dt = dt_ms.clamp(4, 50);
         if dx == 0 && dy == 0 {
             if self.n == 0 {
@@ -336,11 +347,7 @@ impl Aim {
                 }
                 let avg = |sum: i32| (sum as f32 * FRAME_MS / st as f32).abs();
                 let peak = avg(sx).max(avg(sy));
-                // Position adds the dead zone to any count left in the window, so a slow move's
-                // tail would still push the crosshair on: three empty frames (a slow steady hand
-                // gaps two at most) are a stop there, whatever the window still holds.
-                let position = matches!(shape, Shape::Position { .. });
-                if peak >= 8.0 || (self.empty >= 2 && peak >= 2.0) || (position && self.empty >= 3) {
+                if peak >= 8.0 || (self.empty >= 2 && peak >= 2.0) {
                     self.n = 0;
                     return (0.0, 0.0);
                 }
@@ -348,11 +355,7 @@ impl Aim {
         } else {
             self.empty = 0;
         }
-        let window = match shape {
-            Shape::Position { smoothing, .. } => smoothing.clamp(1, MAX_SMOOTHING),
-            Shape::Speed => WINDOW,
-        };
-        while self.n >= window {
+        while self.n >= WINDOW {
             self.hist.copy_within(1.., 0);
             self.n -= 1;
         }
@@ -367,9 +370,6 @@ impl Aim {
             st += ht;
         }
         let avg = |sum: i32| sum as f32 * FRAME_MS / st as f32;
-        if let Shape::Position { deadzone, .. } = shape {
-            return position((avg(sx), avg(sy) * vertical), sensitivity, deadzone);
-        }
         let axis = |counts: i32, sum: i32, gain: f32| {
             let now = counts as f32 * FRAME_MS / dt as f32;
             // A sweep or hard turn attacks at once; anything slower takes the window's
@@ -381,6 +381,48 @@ impl Aim {
             }
         };
         (axis(dx, sx, 1.0), axis(dy, sy, Y_GAIN * vertical))
+    }
+
+    /// [`Shape::Position`]: the counts of the last `smoothing_ms` averaged (by time, so the
+    /// feel is the same at any frame rate), empty frames included while the mouse is still for
+    /// less than [`POSITION_STOP_MS`] (an uneven hand dips a little, it doesn't brake); still
+    /// for longer, it stops dead.
+    fn step_position(&mut self, (dx, dy): (i32, i32), sensitivity: f32, vertical: f32, dt_ms: u64, deadzone: f32, smoothing_ms: u64) -> (f32, f32) {
+        let dt = dt_ms.clamp(4, 50);
+        if dx == 0 && dy == 0 {
+            if self.n == 0 {
+                return (0.0, 0.0);
+            }
+            self.idle_ms += dt;
+            if self.idle_ms >= POSITION_STOP_MS {
+                self.n = 0;
+                self.idle_ms = 0;
+                return (0.0, 0.0);
+            }
+        } else {
+            self.idle_ms = 0;
+        }
+        if self.n == MAX_SMOOTHING {
+            self.hist.copy_within(1.., 0);
+            self.n -= 1;
+        }
+        self.hist[self.n] = (dx.clamp(-WINDOW_CAP, WINDOW_CAP), dy.clamp(-WINDOW_CAP, WINDOW_CAP), dt);
+        self.n += 1;
+        // The newest frames covering smoothing_ms (at least this one).
+        let (mut sx, mut sy, mut st) = (0i32, 0i32, 0u64);
+        for &(hx, hy, ht) in self.hist[..self.n].iter().rev() {
+            if st > 0 && st + ht > smoothing_ms.max(1) {
+                break;
+            }
+            sx += hx;
+            sy += hy;
+            st += ht;
+        }
+        // No instant path here: the window is short (two or three frames at the game's frame
+        // rate), and taking a single fast frame as it is made the counts that arrive late after
+        // a gap jerk the crosshair forward.
+        let per = |sum: i32, t: u64| sum as f32 * FRAME_MS / t as f32;
+        position((per(sx, st), per(sy, st) * vertical), sensitivity, deadzone)
     }
 }
 
@@ -630,7 +672,7 @@ mod tests {
             }
             v.0
         };
-        let p = Shape::Position { deadzone: 0.12, smoothing: 4 };
+        let p = Shape::Position { deadzone: 0.12, smoothing_ms: 70 };
         // Still is exactly zero, any move starts at the dead zone, then the speed past it is
         // proportional to the counts (twice the counts, twice the crosshair speed).
         assert_eq!(steady(0, p), 0.0);
@@ -640,12 +682,36 @@ mod tests {
         assert_eq!(steady(-40, p), -1.0);
         // The speed shape is unchanged by the new path.
         assert!((steady(5, Shape::Speed) - curve(5.0, 1.0)).abs() < 0.01);
-        // The dry stop holds in either shape.
+        // Still for POSITION_STOP_MS: a dead stop.
         let mut a = Aim::default();
         for _ in 0..6 {
             a.step_with((10, 0), 1.0, 1.0, 16, p);
         }
+        for _ in 0..(POSITION_STOP_MS / 16) {
+            a.step_with((0, 0), 1.0, 1.0, 16, p);
+        }
         assert_eq!(a.step_with((0, 0), 1.0, 1.0, 16, p), (0.0, 0.0));
+    }
+
+    #[test]
+    fn position_does_not_brake_on_a_gap() {
+        // The reported stutter: an empty frame in the middle of a steady move (uneven delivery)
+        // must not stop the crosshair; it only dips, and the move goes on at its speed.
+        let p = Shape::Position { deadzone: 0.12, smoothing_ms: 70 };
+        let mut a = Aim::default();
+        let mut steady = 0.0;
+        for _ in 0..10 {
+            steady = a.step_with((14, 0), 1.0, 1.0, 28, p).0;
+        }
+        let gap = a.step_with((0, 0), 1.0, 1.0, 28, p).0;
+        assert!(gap > 0.6 * steady, "{steady} {gap}");
+        let after = a.step_with((28, 0), 1.0, 1.0, 28, p).0; // the late counts arrive doubled
+        assert!(after > 0.12 && (after - steady).abs() < 0.35 * steady, "{steady} {after}");
+        // At ~35 fps the window is two to three frames, not six: little lag.
+        let mut b = Aim::default();
+        let first = b.step_with((14, 0), 1.0, 1.0, 28, p).0;
+        let second = b.step_with((14, 0), 1.0, 1.0, 28, p).0;
+        assert!((first - second).abs() < 1e-4, "{first} {second}");
     }
 
     #[test]
@@ -720,7 +786,7 @@ mod tests {
 
     #[test]
     fn position_keeps_a_sweep_straight_and_a_diagonal_diagonal() {
-        let p = Shape::Position { deadzone: 0.12, smoothing: 6 };
+        let p = Shape::Position { deadzone: 0.12, smoothing_ms: 100 };
         // A sideways sweep with a count of wobble up and down: the vertical stays exactly 0.
         let mut a = Aim::default();
         for i in 0..30 {
@@ -757,9 +823,13 @@ mod tests {
         let tail = &outs[12..];
         let (lo, hi) = tail.iter().fold((f32::MAX, f32::MIN), |(lo, hi), &v| (lo.min(v), hi.max(v)));
         assert!(hi - lo < 0.02, "{tail:?}");
-        // It still stops dry, within three frames, and stays stopped.
-        let _ = d.step_with((0, 0), 1.0, 1.0, 16, p);
-        let _ = d.step_with((0, 0), 1.0, 1.0, 16, p);
+        // Still: it eases off (never up), then stops dead and stays stopped.
+        let mut last = outs[outs.len() - 1];
+        for _ in 0..(POSITION_STOP_MS / 16) {
+            let v = d.step_with((0, 0), 1.0, 1.0, 16, p).0;
+            assert!(v <= last + 1e-6, "{last} {v}");
+            last = v;
+        }
         assert_eq!(d.step_with((0, 0), 1.0, 1.0, 16, p), (0.0, 0.0));
         assert_eq!(d.step_with((0, 0), 1.0, 1.0, 16, p), (0.0, 0.0));
         // A slow sparse hand (a count every other frame, or two gaps) never stalls.
