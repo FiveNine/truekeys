@@ -177,9 +177,10 @@ pub struct Mouse {
     /// About how long (ms) the position crosshair takes to catch up with the mouse (16..250; a
     /// value of 1..8 is read as that many 60 fps frames, as the setting first was).
     pub arcade_aim_smoothing: u64,
-    /// A twin-stick game that shoots on ATTACK (Street Trasher): while the fire key is held,
-    /// the stick is let go briefly this often, so it keeps shooting (0: held as it is).
-    pub arcade_autofire_ms: u64,
+    /// A twin-stick game that shoots on ATTACK (Street Trasher): while the fire key is held the
+    /// stick turns this many degrees one way and back on alternate frames, so the game keeps
+    /// shooting (0: held as it is).
+    pub arcade_stick_wobble: f32,
     /// The twinshooter's aim: false the twin-stick right stick, true the hunter's crosshair
     /// (`arcade_twinshooter = stick | crosshair`).
     pub arcade_twinshooter_crosshair: bool,
@@ -216,7 +217,7 @@ impl Default for Mouse {
             arcade_aim_position: false,
             arcade_aim_deadzone: 0.12,
             arcade_aim_smoothing: 35,
-            arcade_autofire_ms: 150,
+            arcade_stick_wobble: 1.0,
             arcade_twinshooter_crosshair: false,
             arcade_fire_key: Some(0x01),
             arcade_aim_log: false,
@@ -844,7 +845,7 @@ impl Config {
                 }
             }
             "arcade_aim_deadzone" => m.arcade_aim_deadzone = num(0.0, 0.5)?,
-            "arcade_autofire_ms" => m.arcade_autofire_ms = num(0.0, 1000.0)? as u64,
+            "arcade_stick_wobble" => m.arcade_stick_wobble = num(0.0, 10.0)?,
             "arcade_aim_smoothing" => {
                 let v = num(1.0, 250.0)?;
                 m.arcade_aim_smoothing = if v <= 8.0 { (v * 16.7 + 0.5) as u64 } else { (v as u64).max(16) };
@@ -1570,7 +1571,7 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
         assert!(c.mouse.arcade_aim_position && c.mouse.arcade_twinshooter_crosshair && c.mouse.arcade_aim_log);
         assert_eq!(c.mouse.arcade_aim_deadzone, 0.2);
         assert_eq!(c.mouse.arcade_aim_smoothing, 35);
-        assert_eq!(c.mouse.arcade_autofire_ms, 150);
+        assert_eq!(c.mouse.arcade_stick_wobble, 1.0);
         assert_eq!(c.mouse.arcade_fire_key, None);
         let (c, _) = Config::parse("[mouse]\narcade_aim_smoothing = 3\n");
         assert_eq!(c.mouse.arcade_aim_smoothing, 50); // frames, as first written

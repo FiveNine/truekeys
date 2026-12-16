@@ -532,7 +532,7 @@ mod game {
         arcade_open_ms: u64,
         arcade_reads_logged: bool,
         arcade_log_at: u64,
-        /// Since when the twin-stick fire key has been held (autofire's pulses count from it).
+        /// The twin-stick wobble's frame count while the fire key is held (None: not wobbling).
         arcade_fire_since: Option<u64>,
         /// phone_scroll.rs: which axis the open page scrolls with, and whether the wheel
         /// scrolls it (for the log).
@@ -2930,18 +2930,24 @@ mod game {
                     fed.extend([(crate::arcade::AIM_X, x), (crate::arcade::AIM_Y, y)]);
                 }
                 crate::arcade::AimKind::Stick => {
-                    let mut push = k.cfg.mouse.arcade_fire_key.is_none_or(|key| held.contains(&key));
-                    // Autofire: a game that also reads ATTACK (Street Trasher) shot once per
-                    // push of the stick, so while the fire key is held the stick is let go for
-                    // a third of every arcade_autofire_ms (the aim stays where it is).
-                    let period = k.cfg.mouse.arcade_autofire_ms;
-                    if push && period > 0 && hooks::learn::read_within(0x33, 20) {
-                        let since = *k.arcade_fire_since.get_or_insert(now);
-                        push = now.saturating_sub(since) % period < period - period / 3;
-                    } else if !push {
+                    let push = k.cfg.mouse.arcade_fire_key.is_none_or(|key| held.contains(&key));
+                    let (mut x, mut y) = k.arcade_stick.step((dx, dy), sens, vertical, push);
+                    // A game that also reads ATTACK (Street Trasher) shot once and stopped with
+                    // the fire key held and the mouse still: a thumb on a pad never holds the
+                    // stick that still. While pushed there, the stick turns a hair
+                    // (arcade_stick_wobble degrees) one way and back on alternate frames; the
+                    // aim doesn't visibly move. (Letting the stick go instead flickered the aim.)
+                    let wobble = k.cfg.mouse.arcade_stick_wobble;
+                    if push && wobble > 0.0 && (x, y) != (0.0, 0.0) && hooks::learn::read_within(0x33, 20) {
+                        let flip = k.arcade_fire_since.is_some_and(|f| f % 2 == 0);
+                        k.arcade_fire_since = Some(k.arcade_fire_since.map_or(0, |f| f + 1));
+                        let a = if flip { wobble } else { -wobble } * (core::f32::consts::PI / 180.0);
+                        // Small angle: cos ~ 1 - a^2/2, sin ~ a.
+                        let (c, sn) = (1.0 - a * a / 2.0, a);
+                        (x, y) = (x * c - y * sn, x * sn + y * c);
+                    } else {
                         k.arcade_fire_since = None;
                     }
-                    let (x, y) = k.arcade_stick.step((dx, dy), sens, vertical, push);
                     for (ax, ay) in crate::arcade::stick_targets(game, |id| hooks::learn::read_within(id, 20)) {
                         fed.extend([(ax, x), (ay, y)]);
                     }
