@@ -224,9 +224,9 @@ these copies on Uninstall.
   (`wheel_sensitivity`). In the JoySystem arcade games: Bang for Buck (hunter), the mouse moves
   the crosshair (left click shoots, right click reloads, Q / Tab change weapon); with
   `arcade_aim_mode = position` (the default) the crosshair goes as far as the mouse went, catching
-  up in about `arcade_aim_smoothing` ms. Street Trasher 3 (survivor), Time Jackers (twinshooter) and
+  up in about `arcade_aim_smoothing` ms. Street Trash 3 (survivor), Time Jackers (twinshooter) and
   Tenebrae Lux are twin-stick shooters: the mouse points the right stick, which stays where it was
-  left, and holding `arcade_fire_key` (left click) shoots (Street Trasher 3: Shift sprints, C uses
+  left, and holding `arcade_fire_key` (left click) shoots (Street Trash 3: Shift sprints, C uses
   the medkit, Space picks up). `arcade_aim_sensitivity` tunes the aim if it doesn't feel right
   (`vertical_sensitivity` scales its vertical axis).
 - **The phone:** browsed, the clicks and the wheel are the phone's (`[menu]`), whatever

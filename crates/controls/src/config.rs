@@ -177,7 +177,7 @@ pub struct Mouse {
     /// About how long (ms) the position crosshair takes to catch up with the mouse (16..250; a
     /// value of 1..8 is read as that many 60 fps frames, as the setting first was).
     pub arcade_aim_smoothing: u64,
-    /// A twin-stick game that shoots on ATTACK (Street Trasher): while the fire key is held the
+    /// A twin-stick game that shoots on ATTACK (Street Trash 3): while the fire key is held the
     /// stick turns this many degrees one way and back on alternate frames, so the game keeps
     /// shooting (0: held as it is).
     pub arcade_stick_wobble: f32,

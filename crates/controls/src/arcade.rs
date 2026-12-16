@@ -112,7 +112,7 @@ impl Game {
     }
 
     /// Whether the fire key's own actions (Mouse1: ATTACK) are held back while it pushes the
-    /// stick, and the stick wobbles. Survivor's game, Street Trasher 3, shot once and stopped
+    /// stick, and the stick wobbles. Survivor's game, Street Trash 3, shot once and stopped
     /// with ATTACK held and keeps shooting without it; the twinshooter's (Time Jackers) needs
     /// ATTACK to shoot at all (both confirmed in game).
     pub fn shuts_fire(self) -> bool {
@@ -134,7 +134,7 @@ impl Game {
 /// the script right stick. ID_2EF / ID_2F0, the hunter's pair, comes last: it is bound to both
 /// sticks, so it may be a game's move as well as its aim.
 pub const STICK_PAIRS: [(usize, usize); 4] = [(0x335, 0x334), (0x32E, 0x32F), (0x2BB, 0x2BC), (AIM_X, AIM_Y)];
-/// The game's own right stick, LOOK_LR / LOOK_UD: Street Trasher (told as survivor: it reads
+/// The game's own right stick, LOOK_LR / LOOK_UD: Street Trash 3 (told as survivor: it reads
 /// survivor's sprint and medkit) keeps reading it with ATTACK besides ID_335 / ID_334 (the run8
 /// log), and doesn't shoot with ID_335 / ID_334 alone. In the arcade the camera is off, so the
 /// mouse fed it nothing. Fed with the stick too whenever the game reads it.
@@ -695,7 +695,7 @@ mod tests {
         // A dedicated right stick read: that one, not the both-sticks pair.
         assert_eq!(stick_targets(Game::Twinshooter, |id| id == 0x32F || id == AIM_X), alloc::vec![(0x32E, 0x32F)]);
         assert_eq!(reads_line(|id| id == 0x334 || id == 0x337), "ID_334 ID_337");
-        // Street Trasher: the right stick it reads and the game's own LOOK pair, both fed.
+        // Street Trash 3: the right stick it reads and the game's own LOOK pair, both fed.
         assert_eq!(stick_targets(Game::Survivor, |id| matches!(id, 0x334 | 0x335 | 0x006 | 0x007)),
             alloc::vec![(0x335, 0x334), LOOK_PAIR]);
         assert_eq!(reads_line(|id| id == 0x006 || id == 0x335), "ID_006 ID_335");

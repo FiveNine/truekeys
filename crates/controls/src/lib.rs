@@ -2129,7 +2129,7 @@ mod game {
         }
         let arcade = arcade_game.is_some();
         let twinshooter_crosshair = k.cfg.mouse.arcade_twinshooter_crosshair;
-        // Street Trasher 3 (survivor): the fire key only pushes the stick, its own [native]
+        // Street Trash 3 (survivor): the fire key only pushes the stick, its own [native]
         // actions (Mouse1: ATTACK) don't reach the game. With ATTACK held it shot once and
         // stopped; with the fire key on Mouse2 (no ATTACK) it kept shooting. Time Jackers
         // (twinshooter) needs ATTACK to shoot, so it keeps it (arcade.rs Game::shuts_fire).
@@ -2940,7 +2940,7 @@ mod game {
                 crate::arcade::AimKind::Stick => {
                     let push = k.cfg.mouse.arcade_fire_key.is_none_or(|key| held.contains(&key));
                     let (mut x, mut y) = k.arcade_stick.step((dx, dy), sens, vertical, push);
-                    // A game that also reads ATTACK (Street Trasher) shot once and stopped with
+                    // A game that also reads ATTACK (Street Trash 3) shot once and stopped with
                     // the fire key held and the mouse still: a thumb on a pad never holds the
                     // stick that still. While pushed there, the stick turns a hair
                     // (arcade_stick_wobble degrees) one way and back on alternate frames; the
