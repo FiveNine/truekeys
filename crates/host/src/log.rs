@@ -3,9 +3,15 @@
 //! fixed buffer (no allocator) and written with one `WriteFile` each.
 
 use core::fmt::Write;
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use crate::win;
+
+static ENABLED: AtomicBool = AtomicBool::new(true);
+
+/// Select before runtime startup; change requires restarting the game.
+pub fn set_enabled(enabled: bool) { ENABLED.store(enabled, Ordering::Relaxed); }
+pub fn enabled() -> bool { ENABLED.load(Ordering::Relaxed) }
 
 static HANDLE: AtomicUsize = AtomicUsize::new(usize::MAX);
 static T0: AtomicU64 = AtomicU64::new(0);
@@ -60,6 +66,7 @@ fn write(h: usize, b: &[u8]) {
 /// Moves the log into the game's folder `dir` (with its separator), once that is known: the
 /// early guess may be a folder the host can't write, or not the game's. Lines so far are kept.
 pub fn settle(dir: &[u16]) {
+    if !enabled() { return; }
     let mut path = [0u16; 600];
     let name = "truekeys.log";
     if dir.len() + name.len() + 1 > path.len() {
@@ -96,6 +103,7 @@ static OPENED: crate::lock::Lock<([u16; 600], usize)> = crate::lock::Lock::new((
 
 /// Opens (replaces) the log at a first guess of the game's folder ([`settle`] moves it).
 pub fn open() {
+    if !enabled() { return; }
     T0.store(win::now_ms(), Ordering::Relaxed);
     let gmfn = win::GET_MODULE_FILE_NAME_W.get();
     if gmfn == 0 || win::CREATE_FILE_W.get() == 0 {
@@ -150,6 +158,7 @@ impl Write for Buf {
 
 /// Writes one line (also to the debugger output, which some hosts show in their log).
 pub fn line(args: core::fmt::Arguments<'_>) {
+    if !enabled() { return; }
     let mut buf = Buf { b: [0; 512], n: 0 };
     let t = win::now_ms().saturating_sub(T0.load(Ordering::Relaxed));
     let _ = write!(buf, "{:>6}.{:03} ", t / 1000, t % 1000);
@@ -173,5 +182,28 @@ pub fn line(args: core::fmt::Arguments<'_>) {
         }
         // SAFETY: OutputDebugStringA takes a null-terminated string.
         unsafe { core::mem::transmute::<usize, extern "system" fn(*const u8)>(ods)(z.b.as_ptr()) };
+    }
+}
+
+#[cfg(test)]
+mod logging_tests {
+    #[test]
+    fn disabled_logging_does_not_open_buffer_or_format_messages() {
+        struct MustNotFormat;
+        impl core::fmt::Display for MustNotFormat {
+            fn fmt(&self, _: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                panic!("disabled log formatted a message");
+            }
+        }
+        let previous = super::enabled();
+        super::set_enabled(false);
+        let before = super::EARLY.lock().n;
+        let handle = super::HANDLE.load(core::sync::atomic::Ordering::Relaxed);
+        super::open();
+        super::settle(&[b'X' as u16, b'\\' as u16]);
+        super::line(format_args!("{}", MustNotFormat));
+        assert_eq!(super::EARLY.lock().n, before);
+        assert_eq!(super::HANDLE.load(core::sync::atomic::Ordering::Relaxed), handle);
+        super::set_enabled(previous);
     }
 }
