@@ -112,11 +112,10 @@ impl Game {
     }
 
     /// The stick pair fed when the game has read none of [`STICK_PAIRS`] yet.
+    /// Both twin-stick games read ID_335 / ID_334 in game (the run6 log: survivor and
+    /// twinshooter alike), so that pair is fed from the first frame, before any read is seen.
     pub fn default_stick(self) -> (usize, usize) {
-        match self {
-            Game::Survivor => (0x335, 0x334),
-            _ => (AIM_X, AIM_Y),
-        }
+        STICK_PAIRS[0]
     }
 }
 
@@ -176,6 +175,12 @@ const FRAME_MS: f32 = 1000.0 / 60.0;
 /// moves at one speed instead of stepping; the window is short enough that a stop or a turn
 /// is felt within a couple of frames (see the empty-frame rule in [`Aim::step`]).
 const WINDOW: usize = 4;
+/// The most frames [`Shape::Position`]'s `smoothing` may average.
+pub const MAX_SMOOTHING: usize = 8;
+/// Position: a cross-axis component under this share of the main one is hand wobble, taken off
+/// (softly, back to whole at twice the share), so a sideways sweep stays level and an up / down
+/// one stays upright; a real diagonal (more than ~10 degrees) keeps its direction.
+const STRAIGHTEN: f32 = 0.18;
 /// Counts stored per frame are capped here, so one huge flick doesn't keep deflecting from
 /// inside the window after the hand has stopped; the flick itself still saturates through
 /// the instant path in [`Aim::step`].
@@ -225,7 +230,7 @@ pub enum Shape {
     /// to move): the crosshair's speed follows the hand's speed one to one, so how far it goes
     /// follows how far the mouse goes, as a pointer does. Steadier and more precise when the
     /// dead zone is right; with one too small, slow moves stall, too large, they jump.
-    Position { deadzone: f32 },
+    Position { deadzone: f32, smoothing: usize },
 }
 
 /// Counts per 60 fps frame worth full deflection in [`Shape::Position`] at sensitivity 1.
@@ -245,9 +250,36 @@ impl Shape {
     fn apply(self, per_frame: f32, sensitivity: f32) -> f32 {
         match self {
             Shape::Speed => curve(per_frame, sensitivity),
-            Shape::Position { deadzone } => linear(per_frame, sensitivity, deadzone),
+            Shape::Position { deadzone, .. } => linear(per_frame, sensitivity, deadzone),
         }
     }
+}
+
+/// [`Shape::Position`] on both axes at once: the window's average counts per frame (y already
+/// scaled by the vertical sensitivity). The move is taken as one vector, so the dead zone is
+/// added along its direction and not to each axis (a sideways sweep with a count of wobble up
+/// or down would otherwise get the dead zone on its vertical too and drift diagonally), and a
+/// cross-axis component that small is taken off first ([`STRAIGHTEN`]). No vertical lift here:
+/// the dead zone is added on every direction already.
+fn position((mut x, mut y): (f32, f32), sensitivity: f32, deadzone: f32) -> (f32, f32) {
+    // The minor component: 0 up to STRAIGHTEN of the major, back to itself at twice that,
+    // linear between (continuous, and a diagonal past ~20 degrees is untouched).
+    let straighten = |minor: f32, major: f32| {
+        let (m, k) = (minor.abs(), STRAIGHTEN * major);
+        if m >= 2.0 * k { minor } else { minor.signum() * (2.0 * (m - k)).max(0.0) }
+    };
+    let (ax, ay) = (x.abs(), y.abs());
+    if ax >= ay {
+        y = straighten(y, ax);
+    } else {
+        x = straighten(x, ay);
+    }
+    let mag = sqrt(x * x + y * y);
+    if mag == 0.0 {
+        return (0.0, 0.0);
+    }
+    let out = linear(mag, sensitivity, deadzone);
+    (x / mag * out, y / mag * out)
 }
 
 /// The mouse as the hunter minigame's aim: the last [`WINDOW`] frames of counts (and their
@@ -256,7 +288,7 @@ impl Shape {
 #[derive(Clone, Copy, Default)]
 pub struct Aim {
     /// (dx, dy, dt_ms), oldest first; only the first `n` are filled.
-    hist: [(i32, i32, u64); WINDOW],
+    hist: [(i32, i32, u64); MAX_SMOOTHING],
     n: usize,
     /// Frames in a row with no counts on either axis.
     empty: u32,
@@ -293,7 +325,11 @@ impl Aim {
                 }
                 let avg = |sum: i32| (sum as f32 * FRAME_MS / st as f32).abs();
                 let peak = avg(sx).max(avg(sy));
-                if peak >= 8.0 || (self.empty >= 2 && peak >= 2.0) {
+                // Position adds the dead zone to any count left in the window, so a slow move's
+                // tail would still push the crosshair on: three empty frames (a slow steady hand
+                // gaps two at most) are a stop there, whatever the window still holds.
+                let position = matches!(shape, Shape::Position { .. });
+                if peak >= 8.0 || (self.empty >= 2 && peak >= 2.0) || (position && self.empty >= 3) {
                     self.n = 0;
                     return (0.0, 0.0);
                 }
@@ -301,7 +337,11 @@ impl Aim {
         } else {
             self.empty = 0;
         }
-        if self.n == WINDOW {
+        let window = match shape {
+            Shape::Position { smoothing, .. } => smoothing.clamp(1, MAX_SMOOTHING),
+            Shape::Speed => WINDOW,
+        };
+        while self.n >= window {
             self.hist.copy_within(1.., 0);
             self.n -= 1;
         }
@@ -316,6 +356,9 @@ impl Aim {
             st += ht;
         }
         let avg = |sum: i32| sum as f32 * FRAME_MS / st as f32;
+        if let Shape::Position { deadzone, .. } = shape {
+            return position((avg(sx), avg(sy) * vertical), sensitivity, deadzone);
+        }
         let axis = |counts: i32, sum: i32, gain: f32| {
             let now = counts as f32 * FRAME_MS / dt as f32;
             // A sweep or hard turn attacks at once; anything slower takes the window's
@@ -576,7 +619,7 @@ mod tests {
             }
             v.0
         };
-        let p = Shape::Position { deadzone: 0.12 };
+        let p = Shape::Position { deadzone: 0.12, smoothing: 4 };
         // Still is exactly zero, any move starts at the dead zone, then the speed past it is
         // proportional to the counts (twice the counts, twice the crosshair speed).
         assert_eq!(steady(0, p), 0.0);
@@ -622,7 +665,7 @@ mod tests {
     fn the_stick_targets_follow_what_the_game_reads() {
         // Nothing read: the game's default pair.
         assert_eq!(stick_targets(Game::Survivor, |_| false), alloc::vec![(0x335, 0x334)]);
-        assert_eq!(stick_targets(Game::Twinshooter, |_| false), alloc::vec![(AIM_X, AIM_Y)]);
+        assert_eq!(stick_targets(Game::Twinshooter, |_| false), alloc::vec![(0x335, 0x334)]);
         // A dedicated right stick read: that one, not the both-sticks pair.
         assert_eq!(stick_targets(Game::Twinshooter, |id| id == 0x32F || id == AIM_X), alloc::vec![(0x32E, 0x32F)]);
         assert_eq!(reads_line(|id| id == 0x334 || id == 0x337), "ID_334 ID_337");
@@ -657,5 +700,61 @@ mod tests {
         assert_eq!(Game::Twinshooter.aim(true), AimKind::Crosshair);
         assert_eq!(Game::Hunter.aim(true), AimKind::Crosshair);
         assert_eq!(Game::BeatEmUp.aim(false), AimKind::None);
+    }
+
+    #[test]
+    fn position_keeps_a_sweep_straight_and_a_diagonal_diagonal() {
+        let p = Shape::Position { deadzone: 0.12, smoothing: 6 };
+        // A sideways sweep with a count of wobble up and down: the vertical stays exactly 0.
+        let mut a = Aim::default();
+        for i in 0..30 {
+            let wobble = [1, 0, -1, 0, 1, 1, 0, -1][i % 8];
+            let (x, y) = a.step_with((6, wobble), 0.5, 1.0, 16, p);
+            if i >= 6 {
+                assert!(x > 0.12 && y == 0.0, "{i} {x} {y}");
+            }
+        }
+        // The same up and down.
+        let mut b = Aim::default();
+        for i in 0..30 {
+            let (x, y) = b.step_with(([1, -1, 0, 1][i % 4], -6), 0.5, 1.0, 16, p);
+            if i >= 6 {
+                assert!(x == 0.0 && y < -0.12, "{i} {x} {y}");
+            }
+        }
+        // A real diagonal keeps its direction and its speed is the vector's, not each axis's.
+        let mut c = Aim::default();
+        let mut v = (0.0, 0.0);
+        for _ in 0..12 {
+            v = c.step_with((5, 5), 0.5, 1.0, 16, p);
+        }
+        assert!((v.0 - v.1).abs() < 1e-4 && v.0 > 0.0, "{v:?}");
+        let len = sqrt(v.0 * v.0 + v.1 * v.1);
+        let per_frame = sqrt(50.0) * FRAME_MS / 16.0;
+        assert!((len - linear(per_frame, 0.5, 0.12)).abs() < 1e-3, "{len}");
+        // A steady uneven hand: the speed barely varies once the window is full.
+        let mut d = Aim::default();
+        let mut outs = Vec::new();
+        for i in 0..24 {
+            outs.push(d.step_with(([3, 1, 4, 2, 3, 1][i % 6], 0), 1.0, 1.0, 16, p).0);
+        }
+        let tail = &outs[12..];
+        let (lo, hi) = tail.iter().fold((f32::MAX, f32::MIN), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+        assert!(hi - lo < 0.02, "{tail:?}");
+        // It still stops dry, within three frames, and stays stopped.
+        let _ = d.step_with((0, 0), 1.0, 1.0, 16, p);
+        let _ = d.step_with((0, 0), 1.0, 1.0, 16, p);
+        assert_eq!(d.step_with((0, 0), 1.0, 1.0, 16, p), (0.0, 0.0));
+        assert_eq!(d.step_with((0, 0), 1.0, 1.0, 16, p), (0.0, 0.0));
+        // A slow sparse hand (a count every other frame, or two gaps) never stalls.
+        for pattern in [[0, 1, 0, 1, 0, 1], [0, 0, 1, 0, 0, 1]] {
+            let mut e = Aim::default();
+            for i in 0..36 {
+                let x = e.step_with((pattern[i % 6], 0), 1.0, 1.0, 16, p).0;
+                if i >= 12 {
+                    assert!(x > 0.12, "{pattern:?} {i} {x}");
+                }
+            }
+        }
     }
 }

@@ -174,6 +174,8 @@ pub struct Mouse {
     pub arcade_aim_position: bool,
     /// The deflection where the arcade crosshair starts to move (position mode).
     pub arcade_aim_deadzone: f32,
+    /// Frames of mouse counts the position crosshair averages (1..8).
+    pub arcade_aim_smoothing: usize,
     /// The twinshooter's aim: false the twin-stick right stick, true the hunter's crosshair
     /// (`arcade_twinshooter = stick | crosshair`).
     pub arcade_twinshooter_crosshair: bool,
@@ -209,6 +211,7 @@ impl Default for Mouse {
             arcade_aim_sensitivity: 1.0,
             arcade_aim_position: false,
             arcade_aim_deadzone: 0.12,
+            arcade_aim_smoothing: 6,
             arcade_twinshooter_crosshair: false,
             arcade_fire_key: Some(0x01),
             arcade_aim_log: false,
@@ -836,6 +839,7 @@ impl Config {
                 }
             }
             "arcade_aim_deadzone" => m.arcade_aim_deadzone = num(0.0, 0.5)?,
+            "arcade_aim_smoothing" => m.arcade_aim_smoothing = num(1.0, 8.0)? as usize,
             "arcade_twinshooter" => {
                 m.arcade_twinshooter_crosshair = match value.to_ascii_lowercase().as_str() {
                     "stick" => false,
@@ -1556,7 +1560,10 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
         assert!(notes.is_empty(), "{notes:?}");
         assert!(c.mouse.arcade_aim_position && c.mouse.arcade_twinshooter_crosshair && c.mouse.arcade_aim_log);
         assert_eq!(c.mouse.arcade_aim_deadzone, 0.2);
+        assert_eq!(c.mouse.arcade_aim_smoothing, 6);
         assert_eq!(c.mouse.arcade_fire_key, None);
+        let (c, _) = Config::parse("[mouse]\narcade_aim_smoothing = 3\n");
+        assert_eq!(c.mouse.arcade_aim_smoothing, 3);
         let (c, _) = Config::parse("[mouse]\narcade_fire_key = Mouse2\n");
         assert_eq!(c.mouse.arcade_fire_key, Some(0x02));
         let (_, notes) = Config::parse("[mouse]\narcade_aim_mode = fast\n");
