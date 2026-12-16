@@ -2129,6 +2129,14 @@ mod game {
         }
         let arcade = arcade_game.is_some();
         let twinshooter_crosshair = k.cfg.mouse.arcade_twinshooter_crosshair;
+        // In a twin-stick game the fire key only pushes the stick: its own [native] actions
+        // (Mouse1: ATTACK) don't reach the game. Street Trasher reads ATTACK and, with it held,
+        // shot once and stopped; with the fire key on Mouse2 (no ATTACK) it kept shooting
+        // (confirmed in game), as the other twin-stick games do.
+        let arcade_fire_shut = arcade_game
+            .filter(|g| g.aim(twinshooter_crosshair) == crate::arcade::AimKind::Stick)
+            .and(k.cfg.mouse.arcade_fire_key)
+            .filter(|&c| config::is_mouse_button(c));
         hooks::learn::set_tracking(hooks::learn::ARCADE_READS, arcade);
         if arcade_game != k.arcade_game {
             k.arcade = arcade;
@@ -2708,7 +2716,7 @@ mod game {
         let mut let_go = false;
         for &c in &held {
             if config::is_mouse_button(c) && k.cfg.keybind.iter().any(|(_, kc)| *kc == c) && !layer_binds(c)
-                && !(phone_here && phone_mouse(c)) {
+                && !(phone_here && phone_mouse(c)) && arcade_fire_shut != Some(c) {
                 if at_zero(c) {
                     let_go = true;
                     continue;
