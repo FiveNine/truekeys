@@ -162,7 +162,7 @@ pub struct Mouse {
     /// The plug-in's own menu pointer (when the host hides the cursor): share of the window per
     /// mouse count, x 1920.
     pub menu_pointer_speed: f32,
-    /// Relative phone navigation. 0 leaves the phone's input alone.
+    /// Relative phone navigation. 0 keeps keyboard/wheel navigation only (clicks and wheel still use `[menu]`).
     pub phone_navigation_sensitivity: f32,
     /// Vehicles: the follow camera's auto-center (camera.rs): 0 on (the game's), 1 off, 2 auto
     /// (held for a moment after the mouse moves).
