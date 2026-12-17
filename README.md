@@ -217,11 +217,25 @@ these copies on Uninstall.
   won't move, raise the meter. For a rev prompt, set the level the engine should hold, then hold W. Q
   opens and closes the vehicle / radio menu, which the mouse works. Motorbike and bicycle lean still
   use the pad's left stick (`Num8` / `Num5`): the game leans only from the stick, a known gap.
+- **Aircraft:** W / S are the throttle. A helicopter yaws on A / D; a plane rolls on A / D, with the
+  rudder on `Num4` / `Num6`. With `[mouse] plane_steer = on` the mouse is a plane's stick (up / down
+  pitch, sideways the rudder, `plane_sensitivity`; the arcade crosshair's position shape) and the
+  camera stays behind it; hold `plane_look_key` (the middle button) to look around.
 - **Minigames:** while a lockpick minigame is open (slim jim, hotwire) the mouse is the right
   stick and W A S D the left one; a `[minigame]` section goes in front for other keys. The snap gun
   has one stick, on the mouse: move it to find the direction the lock wants, left click pulls the
   trigger. Guiding the camera cable at the safe: W / S push and pull, the mouse sideways bends it
-  (`wheel_sensitivity`).
+  (`wheel_sensitivity`). In the JoySystem arcade games: Bang for Buck (hunter), the mouse moves
+  the crosshair (left click shoots, right click reloads, Q / Tab change weapon); with
+  `arcade_aim_mode = position` (the default) the crosshair goes as far as the mouse went, catching
+  up in about `arcade_aim_smoothing` ms. Street Trash 3 (survivor), Time Jackers (twinshooter) and
+  Tenebrae Lux are twin-stick shooters: the mouse points the right stick, which stays where it was
+  left, and holding `arcade_fire_key` (left click) shoots (Street Trash 3: Shift sprints, C uses
+  the medkit, Space picks up). `arcade_aim_sensitivity` tunes the aim if it doesn't feel right
+  (`vertical_sensitivity` scales its vertical axis).
+- **The phone:** browsed, the clicks and the wheel are the phone's (`[menu]`), whatever
+  `phone_navigation_sensitivity` is; on a page that scrolls the wheel scrolls it
+  (`phone_scroll_strength`), elsewhere it steps up and down.
 - **Menus with the mouse:** the item under the mouse gets the focus, a click picks it (only over
   an item), and the wheel moves up and down. On the map, a click sets a waypoint, a drag moves the
   map, the middle button adds a marker and the side buttons switch tabs. The cursor stays in the
