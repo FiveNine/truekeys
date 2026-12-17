@@ -1022,7 +1022,7 @@ mod game {
     /// keypad opens (binding ids as above). They go to W / S / A / D instead of the arrows: the
     /// player can't walk while a keypad is open, and Space presses the digit. Its left (0x2014A)
     /// would otherwise go with the other D-pad-left-only mappings to the radio menu's key (F15).
-    const KEYPAD_BY_BINDING: [(u32, u16); 4] = [(0x201F6, 0x57), (0x2010E, 0x53), (0x2014A, 0x41), (0x20269, 0x44)];
+    const KEYPAD_BY_BINDING: [u32; 4] = [0x201F6, 0x2010E, 0x2014A, 0x20269];
 
     /// Slow jobs, a few times a second: bindings file, field of view, log.
     /// The slow work (settings reload, caught mappings, scans, reports), a few times a second.
@@ -1046,6 +1046,7 @@ mod game {
             // and holds it with the left arrow (key:F15), without the arrow's indicator.
             let left_key = Some(0x7Eu16);
             if !caught.is_empty() {
+                let keypad_keys = k.cfg.keypad_keys();
                 let base = host::hooks::game_base();
                 for m in caught {
                     // SAFETY: a live mapping object the game's own walk just passed (0x60 bytes),
@@ -1087,11 +1088,11 @@ mod game {
                         // action it belongs with (when that action has one), before the
                         // by-source rules below.
                         let by_binding = HIDDEN_BY_BINDING.iter().find(|&&(b, _)| b == binding).and_then(|&(_, a)| key_of(a));
-                        let keypad = KEYPAD_BY_BINDING.iter().find(|&&(b, _)| b == binding).map(|&(_, vk)| vk);
+                        let keypad = KEYPAD_BY_BINDING.iter().position(|&id| id == binding);
                         let (tag, key) = if by_binding.is_some() {
                             ("DPADMAP", by_binding)
-                        } else if keypad.is_some() {
-                            ("KEYPADMAP", keypad)
+                        } else if let Some(direction) = keypad {
+                            ("KEYPADMAP", keypad_keys[direction])
                         } else if only_lb {
                             ("WHEELMAP", wheel_key)
                         } else if focus {
