@@ -51,6 +51,8 @@ mod radiomenu;
 mod cable;
 #[cfg_attr(test, allow(dead_code))]
 mod arcade;
+#[cfg_attr(test, allow(dead_code))]
+mod plane;
 mod confine;
 mod device;
 mod native_host;
@@ -519,6 +521,11 @@ mod game {
         pool_stick: crate::pool::Cue,
         pool_ms: u64,
         pool_watch_ms: u64,
+        /// plane.rs: the mouse is the plane's stick (`[mouse] plane_steer`, the look key not held);
+        /// the last tick.
+        plane: bool,
+        plane_stick: crate::plane::Steer,
+        plane_ms: u64,
         /// arcade.rs: which arcade shooting game is open, the mouse as its aim, the last
         /// tick, and until when a sighting of its actions keeps it open (the grace).
         arcade: bool,
@@ -2357,6 +2364,14 @@ mod game {
             }
         }
         let aim = k.cfg.aim_key.is_some_and(|a| held.contains(&a)) && !phone_here;
+        // A plane with the mouse as its stick (plane.rs), unless the look key is held.
+        let plane = state == "plane" && k.cfg.mouse.plane_steer && !k.cfg.plane_look_key.is_some_and(|l| held.contains(&l));
+        let plane_dt = now.saturating_sub(core::mem::replace(&mut k.plane_ms, now));
+        if plane != k.plane {
+            k.plane = plane;
+            k.plane_stick = Default::default();
+            k.log.line(if plane { "PLANE the mouse is the stick: up / down pitch, sideways the rudder" } else { "PLANE the mouse looks around" });
+        }
         // A car shop uses the same navigation as on foot, including the stick axes on WASD.
         let car_shop = state == "car" && (shop_tabs || shop_accept);
         let binding_state = if car_shop { "foot" } else { state };
@@ -2809,7 +2824,8 @@ mod game {
         camera::NO_COAST.store(k.cfg.mouse.no_coast && !pad_mode, Ordering::Relaxed);
         camera::BYPASS_ON.store(native, Ordering::Relaxed);
         camera::IN_VEHICLE.store(in_vehicle && !pad_mode, Ordering::Relaxed);
-        camera::AUTO_CENTER_MODE.store(k.cfg.mouse.vehicle_auto_center, Ordering::Relaxed);
+        // Steering a plane, the camera swings back behind it (the game's): the mouse doesn't move it.
+        camera::AUTO_CENTER_MODE.store(if plane { 0 } else { k.cfg.mouse.vehicle_auto_center }, Ordering::Relaxed);
         crate::worldmap::DRAG_INVERT.store(k.cfg.map_drag_invert, Ordering::Relaxed);
         let mut rec_mouse = (0, 0);
         let mut want_out = false;
@@ -2996,6 +3012,14 @@ mod game {
                         *values.entry(id).or_insert(0.0) += v;
                     }
                 }
+            }
+            k.cam_pending = None;
+        } else if plane && live && !wheel_now && !menu_blocks_look {
+            // A plane steered by the mouse (plane.rs): the camera stays behind it.
+            camera::NATIVE_ON.store(false, Ordering::Release);
+            let m = k.cfg.mouse;
+            for (id, v) in k.plane_stick.step(camera::take(), m.plane_sensitivity, m.vertical_sensitivity, plane_dt, m.invert_y) {
+                *values.entry(id).or_insert(0.0) += v;
             }
             k.cam_pending = None;
         } else if native && live && !wheel_now && !menu_blocks_look {
@@ -3955,6 +3979,9 @@ mod game {
                 pool_stick: Default::default(),
                 pool_ms: 0,
                 pool_watch_ms: 0,
+                plane: false,
+                plane_stick: Default::default(),
+                plane_ms: 0,
                 arcade: false,
                 arcade_game: None,
                 arcade_aim: Default::default(),

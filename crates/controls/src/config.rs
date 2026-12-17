@@ -192,6 +192,9 @@ pub struct Mouse {
     /// Vehicles: the follow camera's auto-center (camera.rs): 0 on (the game's), 1 off, 2 auto
     /// (held for a moment after the mouse moves).
     pub vehicle_auto_center: u8,
+    /// Planes: the mouse is the stick, pitch and rudder (plane.rs).
+    pub plane_steer: bool,
+    pub plane_sensitivity: f32,
 }
 
 impl Default for Mouse {
@@ -222,6 +225,8 @@ impl Default for Mouse {
             arcade_fire_key: Some(0x01),
             arcade_aim_log: false,
             vehicle_auto_center: 1,
+            plane_steer: false,
+            plane_sensitivity: 1.0,
         }
     }
 }
@@ -230,6 +235,8 @@ impl Default for Mouse {
 pub struct Config {
     pub sections: Vec<Section>,
     pub aim_key: Option<u16>,
+    /// While held in a plane steered by the mouse (`[mouse] plane_steer`), the mouse looks around.
+    pub plane_look_key: Option<u16>,
     pub tap_ms: u64,
     pub hold_ms: u64,
     pub wheel_ms: u64,
@@ -294,7 +301,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { sections: Vec::new(), aim_key: None, tap_ms: 120, hold_ms: 220, wheel_ms: 120, wheel_gap_ms: 130, host_pad: HostPad::Auto, log_reads: false, pressure_key: Some(0xA4), pressure_counts: 500.0, pressure_note: true, vodka: false, pressure_actions: Vec::new(), map_pan_speed: 600.0, map_cursor_speed: 1.0, map_click_slop: 30, write_watch: false, map_drag_invert: false, map_wheel_invert: false, write_actions: Vec::new(), snap_action: None, caller_action: None, watch_action: None, scan_action: None, rebind: Vec::new(), memscan_action: None, rebind_copy: Vec::new(), native_actions: Vec::new(), keybind: Vec::new(), kinds: Vec::new(), mouse: Mouse::default() }
+        Config { sections: Vec::new(), aim_key: None, plane_look_key: None, tap_ms: 120, hold_ms: 220, wheel_ms: 120, wheel_gap_ms: 130, host_pad: HostPad::Auto, log_reads: false, pressure_key: Some(0xA4), pressure_counts: 500.0, pressure_note: true, vodka: false, pressure_actions: Vec::new(), map_pan_speed: 600.0, map_cursor_speed: 1.0, map_click_slop: 30, write_watch: false, map_drag_invert: false, map_wheel_invert: false, write_actions: Vec::new(), snap_action: None, caller_action: None, watch_action: None, scan_action: None, rebind: Vec::new(), memscan_action: None, rebind_copy: Vec::new(), native_actions: Vec::new(), keybind: Vec::new(), kinds: Vec::new(), mouse: Mouse::default() }
     }
 }
 
@@ -668,6 +675,8 @@ impl Config {
         match key {
             "aim_key" if value.is_empty() => self.aim_key = None,
             "aim_key" => self.aim_key = Some(key_code(value).ok_or_else(|| alloc::format!("unknown key {value}"))?),
+            "plane_look_key" if value.is_empty() => self.plane_look_key = None,
+            "plane_look_key" => self.plane_look_key = Some(key_code(value).ok_or_else(|| alloc::format!("unknown key {value}"))?),
             "tap_ms" => self.tap_ms = ms()?,
             "hold_ms" => self.hold_ms = ms()?,
             "wheel_ms" => self.wheel_ms = ms()?,
@@ -861,6 +870,8 @@ impl Config {
             "arcade_fire_key" => m.arcade_fire_key = Some(key_code(value).ok_or_else(|| alloc::format!("unknown key {value}"))?),
             "arcade_aim_log" => m.arcade_aim_log = flag()?,
             "zoom_scale" => m.zoom_scale = flag()?,
+            "plane_steer" => m.plane_steer = flag()?,
+            "plane_sensitivity" => m.plane_sensitivity = num(0.05, 10.0)?,
             "vehicle_auto_center" => {
                 m.vehicle_auto_center = match value.to_ascii_lowercase().as_str() {
                     "on" | "true" | "1" | "yes" => 0,
@@ -1096,6 +1107,9 @@ impl Config {
         if let Some(a) = self.aim_key {
             v.push(a);
         }
+        if let Some(l) = self.plane_look_key {
+            v.push(l);
+        }
         if let Some(p) = self.pressure_key {
             v.push(p);
         }
@@ -1179,6 +1193,31 @@ Space = VEH_HANDBRAKE
 [aim : -]
 WheelUp = SNIPER_ZOOM_IN_SECONDARY
 "#;
+
+    #[test]
+    fn plane_steering_options() {
+        let (c, notes) = Config::parse("");
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(!c.mouse.plane_steer, "off unless the file says otherwise");
+        assert_eq!(c.plane_look_key, None, "no key in the code");
+        let (c, notes) = Config::parse("[options]
+plane_look_key = Mouse3
+[mouse]
+plane_steer = on
+plane_sensitivity = 1.5
+");
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(c.mouse.plane_steer);
+        assert_eq!(c.mouse.plane_sensitivity, 1.5);
+        assert_eq!(c.plane_look_key, Some(0x04));
+        assert!(c.keys().contains(&0x04), "the look key is polled");
+        assert_eq!(Config::parse("[options]
+plane_look_key =
+").0.plane_look_key, None);
+        assert_eq!(Config::parse("[mouse]
+plane_sensitivity = 0
+").1.len(), 1);
+    }
 
     #[test]
     fn pressure_options() {
