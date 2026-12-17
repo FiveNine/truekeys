@@ -47,6 +47,8 @@ mod pool;
 #[cfg_attr(test, allow(dead_code))]
 mod scope;
 #[cfg_attr(test, allow(dead_code))]
+mod grate;
+#[cfg_attr(test, allow(dead_code))]
 mod radiomenu;
 #[cfg_attr(test, allow(dead_code))]
 mod cable;
@@ -331,6 +333,11 @@ mod game {
     /// A key or mouse-button event put into the game's own input queue (0x041C94D0): source =
     /// the key code (keyboard category), on the keyboard device's id.
     unsafe fn push_key(base: usize, dev: u8, code: u16, down: bool) {
+        push_value(base, dev, code, if down { 1.0 } else { 0.0 });
+    }
+
+    unsafe fn push_value(base: usize, dev: u8, code: u16, value: f32) {
+        let down = value != 0.0;
         #[repr(C)]
         struct RawEvent {
             packed: u32,
@@ -338,7 +345,7 @@ mod game {
             zero: u32,
             value: f32,
         }
-        let ev = RawEvent { packed: (u32::from(code) << 8) | u32::from(dev), flags: if down { 7 } else { 11 }, zero: 0, value: if down { 1.0 } else { 0.0 } };
+        let ev = RawEvent { packed: (u32::from(code) << 8) | u32::from(dev), flags: if down { 7 } else { 11 }, zero: 0, value };
         let push: unsafe extern "system" fn(usize, *const RawEvent) = core::mem::transmute(base + 0x041C_94D0);
         push(base + 0x0AB7_7B90, &ev);
     }
@@ -421,6 +428,7 @@ mod game {
         mg_ptr: (f32, f32),
         /// The keyboard device's id (0xFF: not attached).
         kb_dev: u8,
+        grate: crate::grate::Grate,
         /// Keys the mod holds down in the game's input queue (key: targets, native mouse buttons).
         virt_down: Vec<u16>,
         /// Held keys that don't open [talk] until they are let go: a mouse button it binds was already
@@ -902,6 +910,7 @@ mod game {
             self.status = status_text(self.status_loads, &notes);
             self.write_status();
             self.keys = cfg.keys();
+            self.grate.available = crate::grate::available(&cfg, &self.keys);
             self.tap_hold.clear();
             self.map_pan_keys = cfg.map_pan_keys();
             self.shop_prev_key = cfg.shop_prev_tab_key();
@@ -1357,6 +1366,13 @@ mod game {
                     }
                 }
             }
+            // A single signed native source, bound with the other keys up front.
+            // Replacing a list while cutting can invalidate the mission's listeners.
+            let cut = crate::grate::MOVE;
+            let use_spare = k.grate.available && !want.is_empty() && !want.contains_key(&cut) && !want_axis.contains_key(&cut);
+            if use_spare {
+                want.insert(cut, crate::grate::SOURCE);
+            }
             // Not while the game has a full rebind pending (it would replace the mappings).
             // SAFETY: a flag byte in the mapped image.
             let rebind_pending = unsafe { ((base_now + MAPPER + 0x2788) as *const u8).read_volatile() } != 0;
@@ -1560,6 +1576,9 @@ mod game {
                         }
                     }
                 }
+                k.grate.mapped = use_spare && !rebind_pending && !k.lists_pad
+                    && k.kb_dev < 32 && mapper_has_device(base_now + MAPPER, k.kb_dev)
+                    && k.keybound.get(&cut).is_some_and(|(key, lists)| *key == crate::grate::SOURCE && !lists.is_empty());
                 // Once per load: every action's bindings as the game set them up (the game's own
                 // lists, not the mod's), to truekeys-bindings-dump.tsv: id, name, then per mapping
                 // `kind:binding=source[+second][/third] ...` (kind = the descriptor's vtable RVA).
@@ -3329,6 +3348,30 @@ mod game {
                 }
             }
         }
+        let cut_eligible = live && world && !pad_mode && state == "foot" && !in_vehicle && !on_map
+            && !minigame && !menu_blocks_look && !wheel_now && !pressure_down && !k.fishing_active
+            && !cable && !pool_shot && !pool_ball && !pool_cue && !aim && !radio
+            && (!k.grate.watching || !crate::menu::system_paused(base));
+        let dx = next_last.get(&crate::grate::MOVE).copied().unwrap_or(0.0);
+        let before = k.grate.active;
+        let watching = k.grate.step(frame, runtime::grate_pair(), cut_eligible, dx, hooks::learn::read_within);
+        hooks::learn::set_tracking(hooks::learn::GRATE_READS, watching);
+        if before != k.grate.active {
+            k.log.line(&alloc::format!("GRATE active={}", k.grate.active));
+        }
+        if k.grate.active && k.grate.mapped {
+            // Do not publish a second copy of the same direction over the queued event.
+            drive.retain(|d| d.id != crate::grate::MOVE);
+        }
+        if let Some(value) = k.grate.transition(k.kb_dev < 32) {
+            if k.kb_dev < 32 {
+                // SAFETY: same registered device and queue as push_key above.
+                unsafe { push_value(base, k.kb_dev, crate::grate::SOURCE, value); }
+                if k.cfg.log_reads {
+                    k.log.line(&alloc::format!("GRATE axis={value}"));
+                }
+            }
+        }
         hooks::publish(&drive);
         if k.installed.pad {
             hooks::set_pad(buttons, lt, rt, stick);
@@ -3840,6 +3883,7 @@ mod game {
                 meditation: false,
                 mg_ptr: (0.0, 0.0),
                 kb_dev: 0xFF,
+                grate: Default::default(),
                 virt_down: Vec::new(),
                 talk_shut: Vec::new(),
                 picker_open: false,
@@ -4005,7 +4049,21 @@ mod game {
     // Started by the runtime; the slow work runs from the per-frame step.
     pub mod runtime {
         use super::*;
-        use core::sync::atomic::{AtomicBool, AtomicU64};
+        use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
+
+        static CUT_HINT: AtomicU32 = AtomicU32::new(0);
+        static HORIZONTAL_HINT: AtomicU32 = AtomicU32::new(0);
+        pub fn note_grate_prompt(action: &str) {
+            let at = match action {
+                "ATTACK" => &CUT_HINT,
+                "MOVE_LR" => &HORIZONTAL_HINT,
+                _ => return,
+            };
+            at.store(hooks::learn::frame(), Ordering::Relaxed);
+        }
+        pub(super) fn grate_pair() -> (u32, u32) {
+            (CUT_HINT.load(Ordering::Relaxed), HORIZONTAL_HINT.load(Ordering::Relaxed))
+        }
 
         static SHOP_HINTS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
