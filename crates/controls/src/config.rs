@@ -1533,19 +1533,21 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
 
     #[test]
     fn left_click_punches_only_without_a_gun() {
-        // The native left button only shoots / draws; [melee] (no firearm in hand) adds the punches
-        // to it (native, on F23), aiming or not. With a gun out nothing else is on left click, so it never melees.
+        // The native left button only shoots / draws; [foot] adds F23 for hip-fire melee,
+        // [aim] clears it so aiming with a gun only shoots, and [melee] (unarmed) keeps F23 even while locked on.
         let (c, _) = Config::parse(include_str!("../../../config/truekeys.ini"));
         let m1 = key_code("Mouse1").unwrap();
+        let f23 = key_code("F23").unwrap();
         let native: Vec<&str> = c.keybind.iter().filter(|(_, kc)| *kc == m1).map(|(n, _)| n.as_str()).collect();
         assert!(native.contains(&"ATTACK") && !native.iter().any(|n| n.starts_with("MELEE_ATTACK") || n.starts_with("MELEE_GRAPPLE_ATTACK")), "{native:?}");
+        let hip = c.lookup(&c.chain("foot", false), m1).expect("[foot] left click");
+        assert!(hip.iter().any(|t| matches!(t.what, What::Key(k) if k == f23)));
+        let aim = c.lookup(&c.chain("foot", true), m1).expect("[aim] left click");
+        assert!(aim.is_empty());
         for aim in [false, true] {
-            assert!(c.lookup(&c.chain("foot", aim), m1).is_none());
-            // Unarmed the game reads the punches only from a native key: left click presses F23.
             let t = c.lookup(&c.with_layer(c.chain("foot", aim), "melee"), m1).expect("[melee] left click");
-            assert!(t.iter().any(|t| matches!(t.what, What::Key(k) if k == key_code("F23").unwrap())));
+            assert!(t.iter().any(|t| matches!(t.what, What::Key(k) if k == f23)));
         }
-        let f23 = key_code("F23").unwrap();
         for a in ["MELEE_ATTACK", "MELEE_ATTACK_HOLD_ON", "MELEE_GRAPPLE_ATTACK"] {
             assert!(c.keybind.iter().any(|(n, kc)| *kc == f23 && n == a), "{a}");
         }
