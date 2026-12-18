@@ -90,6 +90,93 @@ pub fn spec(level: f32, key: &str, both: bool) -> String {
     s
 }
 
+/// Option 2 — Motorsport Telemetry + Live Slope CarThrottle HUD.
+pub fn spec_car_throttle(
+    enabled: bool,
+    start: f32,
+    end: f32,
+    ramp_ms: u64,
+    current: f32,
+    progress: f32,
+    toggle_key: &str,
+) -> String {
+    let start = if start.is_finite() { start.clamp(0.0, 1.0) } else { 0.20 };
+    let end = if end.is_finite() { end.clamp(0.0, 1.0) } else { 1.00 };
+    let current = if current.is_finite() { current.clamp(0.0, 1.0) } else { start };
+    let progress = if progress.is_finite() { progress.clamp(0.0, 1.0) } else { 0.0 };
+    let cur_pct = (current * 100.0 + 0.5) as u32;
+
+    let accent = if enabled { 0x38BD_F8 } else { 0x6474_8B };
+    let pill_bg = if enabled { 0x0284_C7 } else { 0x3341_55 };
+    let (cx, cy, cw, ch) = (670.0f32, 104.0f32, 580.0f32, 176.0f32);
+    let mut s = String::new();
+
+    poly(&mut s, 0x0C10_17, 0.94, &[(cx + 16.0, cy), (cx + cw, cy), (cx + cw - 16.0, cy + ch), (cx, cy + ch)]);
+    poly(&mut s, accent, 1.0, &[(cx + 16.0, cy), (cx + 26.0, cy), (cx + 10.0, cy + ch), (cx, cy + ch)]);
+
+    text(&mut s, 0xF8FA_FC, 1.0, "CAR THROTTLE", cx + 40.0, cy + 36.0, 18.0, Align::Left);
+    poly(&mut s, pill_bg, 1.0, &[(cx + 236.0, cy + 16.0), (cx + 354.0, cy + 16.0), (cx + 349.0, cy + 40.0), (cx + 231.0, cy + 40.0)]);
+    let mut status = String::from(if enabled { "ACTIVE [" } else { "OFF [" });
+    status.push_str(&key_label(toggle_key));
+    status.push(']');
+    let sw = width(&status, 13.0);
+    text(&mut s, 0xF8FA_FC, 1.0, &status, cx + 292.5 - sw * 0.5, cy + 33.0, 13.0, Align::Left);
+
+    let mut start_str = String::new();
+    let _ = write!(start_str, "START {}%", (start * 100.0 + 0.5) as u32);
+    let mut end_str = String::new();
+    let _ = write!(end_str, "END {}%", (end * 100.0 + 0.5) as u32);
+    let tenths = (ramp_ms + 50) / 100;
+    let mut time_str = String::new();
+    let _ = write!(time_str, "TIME {}.{}S", tenths / 10, tenths % 10);
+    text(&mut s, 0x94A3_B8, 1.0, &start_str, cx + 40.0, cy + 66.0, 14.0, Align::Left);
+    text(&mut s, accent, 1.0, &end_str, cx + 162.0, cy + 66.0, 14.0, Align::Left);
+    text(&mut s, 0xF8FA_FC, 1.0, &time_str, cx + 276.0, cy + 66.0, 14.0, Align::Left);
+
+    let (bars, bx, by, bw, bh, gap, skew) = (18usize, cx + 36.0, cy + 80.0, 15.0f32, 42.0f32, 4.0f32, 6.0f32);
+    let lo = start.min(end);
+    let hi = start.max(end);
+    for i in 0..bars {
+        let f = i as f32 / (bars - 1) as f32;
+        let x = bx + i as f32 * (bw + gap);
+        let lit = enabled && f <= current + 0.01;
+        let in_range = f >= lo - 0.02 && f <= hi + 0.02;
+        let (col, alpha) = if lit {
+            let c = if f > 0.78 { 0xEF44_44 } else if f > 0.45 { 0xF59E_0B } else { 0x22D3_EE };
+            (c, 1.0)
+        } else if in_range {
+            (accent, 0.25)
+        } else {
+            (0x1E26_34, 1.0)
+        };
+        poly(&mut s, col, alpha, &[(x + skew, by), (x + bw + skew, by), (x + bw, by + bh), (x, by + bh)]);
+    }
+
+    let (gx, gy, gw, gh) = (cx + 408.0, cy + 20.0, 142.0f32, 102.0f32);
+    rect(&mut s, 0x131A_26, 1.0, gx, gy, gx + gw, gy + gh);
+    let (x_l, x_r) = (gx + 12.0, gx + gw - 12.0);
+    let (y_bot, y_top) = (gy + gh - 10.0, gy + 30.0);
+    let y_start = y_bot - start * (y_bot - y_top);
+    let y_end = y_bot - end * (y_bot - y_top);
+    poly(&mut s, accent, 0.18, &[(x_l, y_bot), (x_l, y_start), (x_r, y_end), (x_r, y_bot)]);
+    line_quad(&mut s, accent, 1.0, (x_l, y_start), (x_r, y_end), 1.6);
+
+    let dot_x = x_l + progress * (x_r - x_l);
+    let dot_y = y_start + progress * (y_end - y_start);
+    poly(&mut s, accent, 1.0, &[(dot_x, dot_y - 6.0), (dot_x + 6.0, dot_y), (dot_x, dot_y + 6.0), (dot_x - 6.0, dot_y)]);
+    poly(&mut s, 0xF8FA_FC, 1.0, &[(dot_x, dot_y - 3.5), (dot_x + 3.5, dot_y), (dot_x, dot_y + 3.5), (dot_x - 3.5, dot_y)]);
+
+    let mut pct_str = String::new();
+    let _ = write!(pct_str, "{cur_pct}%");
+    let pw = width(&pct_str, 15.0);
+    text(&mut s, if enabled { 0xF8FA_FC } else { 0x94A3_B8 }, 1.0, &pct_str, gx + gw * 0.5 - pw * 0.5, gy + 20.0, 15.0, Align::Left);
+
+    text(&mut s, 0x94A3_B8, 1.0, CAR_THROTTLE_HINT, cx + 26.0, cy + 154.0, 12.5, Align::Left);
+    s
+}
+
+const CAR_THROTTLE_HINT: &str = "RMB START  /  LMB END  /  SCROLL TIME";
+
 // --- The safe drill's rings --------------------------------------------------------------------
 
 /// When the drill's rings are up: the game asked for a trigger's button while the drill is on
@@ -152,11 +239,29 @@ fn point(s: &mut String, x: f32, y: f32) {
 }
 
 fn rect(s: &mut String, colour: u32, alpha: f32, x0: f32, y0: f32, x1: f32, y1: f32) {
+    poly(s, colour, alpha, &[(x0, y0), (x1, y0), (x1, y1), (x0, y1)]);
+}
+
+fn poly(s: &mut String, colour: u32, alpha: f32, pts: &[(f32, f32)]) {
     start(s, colour, alpha);
     s.push_str(",M");
-    for (x, y) in [(x0, y0), (x1, y0), (x1, y1), (x0, y1)] {
+    for &(x, y) in pts {
         point(s, x, y);
     }
+}
+
+fn line_quad(s: &mut String, colour: u32, alpha: f32, a: (f32, f32), b: (f32, f32), half_w: f32) {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len2 = dx * dx + dy * dy;
+    let (nx, ny) = if len2 > 1e-4 {
+        let mut x = f32::from_bits(0x5F37_59DF - (len2.to_bits() >> 1));
+        x *= 1.5 - 0.5 * len2 * x * x;
+        x *= 1.5 - 0.5 * len2 * x * x;
+        (-dy * x * half_w, dx * x * half_w)
+    } else {
+        (0.0, half_w)
+    };
+    poly(s, colour, alpha, &[(a.0 + nx, a.1 + ny), (b.0 + nx, b.1 + ny), (b.0 - nx, b.1 - ny), (a.0 - nx, a.1 - ny)]);
 }
 
 #[derive(Clone, Copy)]
@@ -425,7 +530,7 @@ mod tests {
 
     #[test]
     fn letters_are_all_there() {
-        for c in "TRIGGER PRESSURE MOUSE UP / DOWN - TAP ALT TO OPEN / CLOSE 0123456789% LEFT RIGHT BOTH TRIGGERS - MOVE SIDEWAYS TO SPLIT".chars().filter(|&c| c != ' ') {
+        for c in "TRIGGER PRESSURE MOUSE UP / DOWN - TAP ALT TO OPEN / CLOSE 0123456789% LEFT RIGHT BOTH TRIGGERS - MOVE SIDEWAYS TO SPLIT CAR THROTTLE ACTIVE OFF [R] START END TIME . RMB LMB SCROLL".chars().filter(|&c| c != ' ') {
             let (adv, contours) = glyph(c).unwrap_or_else(|| panic!("no letter {c}"));
             assert!(adv > 0 && !contours.is_empty(), "{c}");
         }
@@ -711,6 +816,18 @@ mod tests {
         for (name, how) in SIDES {
             assert!(width(name, 24.0) + width("100%", 30.0) + 12.0 < each && width(how, 15.0) < each);
         }
+        assert!(width(CAR_THROTTLE_HINT, 12.5) < 530.0);
+        assert!(width("CAR THROTTLE", 18.0) < 180.0);
+        assert!(width("ACTIVE [R]", 13.0) < 110.0);
+    }
+
+    #[test]
+    fn car_throttle_picture_renders() {
+        let s = spec_car_throttle(true, 0.20, 1.00, 4_000, 0.60, 0.50, "R");
+        assert!(s.lines().count() >= 25);
+        assert!(s.len() < 40_000);
+        let s0 = spec_car_throttle(false, 0.0, 0.0, 0, 1.0, 0.0, "R");
+        assert!(s0.lines().count() >= 25);
     }
 }
 
