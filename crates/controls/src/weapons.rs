@@ -42,6 +42,34 @@ pub const UNARMED: u32 = 0xA271_9263;
 const BINOCULARS: u32 = 0x316C_3F7E;
 const FLASHLIGHT: u32 = 0x44E7_75A3;
 const FISHING_ROD: u32 = 0x6260_CDB7;
+// The research notes and the user's inventory dump identify this as the knife.
+// Its projectile fire type is genuine; it can also perform the native melee actions.
+const DUAL_USE_KNIFE: u32 = 0x7155_CD2C;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseRange {
+    Other,
+    Melee,
+    ThrowableMelee,
+}
+
+impl CloseRange {
+    // Ordinary melee retains the original layer behavior even when aiming.
+    // The dual-use knife gets the melee layer only outside aim so ATTACK throws it while aimed.
+    pub fn melee_layer(self, gun: bool, aim: bool) -> bool {
+        match self {
+            Self::ThrowableMelee => !aim,
+            Self::Melee => true,
+            Self::Other => !gun,
+        }
+    }
+
+    // For unaimed close-range weapons, consume the native mouse ATTACK rather than adding it to
+    // the native F23 melee actions. Unarmed, gadgets and other layers keep their original behavior.
+    pub fn exclusive(self, aim: bool) -> bool {
+        self != Self::Other && !aim
+    }
+}
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
@@ -285,7 +313,9 @@ fn item_info(at: usize) -> Option<(usize, Item)> {
 /// The key an item goes on.
 pub fn classify(i: &Item) -> u8 {
     let slots = &i.slots[..i.nslots];
-    if matches!(i.weapon, BINOCULARS | FLASHLIGHT | FISHING_ROD) {
+    if i.weapon == DUAL_USE_KNIFE {
+        2
+    } else if matches!(i.weapon, BINOCULARS | FLASHLIGHT | FISHING_ROD) {
         4
     } else if slots.iter().any(|&s| s >= 4) {
         5
@@ -385,6 +415,20 @@ impl Slots {
     /// far).
     pub fn firearm(&self, guid: (u64, u64)) -> Option<bool> {
         self.buckets.iter().flatten().find(|i| i.guid == guid).map(|i| i.firearm)
+    }
+
+    /// Close-range weapons use the existing melee slot classification, with a specific dual-use
+    /// exception for the identified knife. Never classify all projectiles or all firearms as melee.
+    pub fn close_range(&self, guid: (u64, u64)) -> CloseRange {
+        self.buckets.iter().flatten().find(|i| i.guid == guid).map_or(CloseRange::Other, |i| {
+            if i.weapon == DUAL_USE_KNIFE {
+                CloseRange::ThrowableMelee
+            } else if i.key == 2 && !i.firearm {
+                CloseRange::Melee
+            } else {
+                CloseRange::Other
+            }
+        })
     }
 
     /// The item `guid` for the log: weapon hash, whether it shoots, ammo type and key.
@@ -595,6 +639,48 @@ mod tests {
         loadout.0[5] = Some(rifle.guid);
         s.replace(selectable(&loadout));
         assert_eq!(s.pick(5), Some(Some(rifle)));
+    }
+
+    #[test]
+    fn close_range_knife_and_standard_melee_preserve_aimed_throw_and_gun_input() {
+        let mut knife = item(0, DUAL_USE_KNIFE);
+        knife.firearm = true;
+        knife.slots = [0, 1, 0, 0, 0, 0];
+        knife.nslots = 2;
+        knife.key = classify(&knife);
+        assert_eq!(knife.key, 2);
+        let mut bat = item(0, 0x5a1f4c6e);
+        bat.slots = [0, 1, 0, 0, 0, 0];
+        bat.nslots = 2;
+        bat.key = classify(&bat);
+        assert_eq!(bat.key, 2);
+        let mut firearm = item(0, 0x32e2eb0a);
+        firearm.firearm = true;
+        firearm.slots = [0, 1, 2, 3, 0, 0];
+        firearm.nslots = 4;
+        firearm.key = classify(&firearm);
+        let gadget = item(4, FLASHLIGHT);
+
+        let mut s = Slots::new();
+        s.replace(alloc::vec![knife, bat, firearm, gadget]);
+        let k = s.close_range(knife.guid);
+        assert_eq!(k, CloseRange::ThrowableMelee);
+        assert!(k.melee_layer(true, false) && k.exclusive(false));
+        assert!(!k.melee_layer(true, true) && !k.exclusive(true));
+        // Keep the intended behavior even if a future game build reports a different fire type.
+        assert!(!k.melee_layer(false, true));
+        let b = s.close_range(bat.guid);
+        assert_eq!(b, CloseRange::Melee);
+        assert!(b.melee_layer(false, false) && b.exclusive(false));
+        assert!(b.melee_layer(false, true) && !b.exclusive(true));
+        let f = s.close_range(firearm.guid);
+        assert_eq!(f, CloseRange::Other);
+        assert!(!f.melee_layer(true, false) && !f.melee_layer(true, true));
+        assert!(!f.exclusive(false));
+        let g = s.close_range(gadget.guid);
+        assert_eq!(g, CloseRange::Other);
+        assert!(g.melee_layer(false, false) && !g.exclusive(false));
+        assert_eq!(s.close_range((999, 999)), CloseRange::Other);
     }
 
     #[test]
