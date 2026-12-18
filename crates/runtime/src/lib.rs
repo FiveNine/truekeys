@@ -63,7 +63,9 @@ pub extern "system" fn truekeys_start(image_base: usize) {
             return;
         }
         if prompts {
-            log::line(format_args!("PengVIn draws its own key prompts too: put key_prompts = false under [dev.rico] in ~/.config/PengVIn/config.toml"));
+            // SAFETY: the mapped supported image; only 14-byte `jmp [rip+0]` patches are restored.
+            let n = unsafe { restore_host_prompts(image_base) };
+            log::line(format_args!("PengVIn's own key prompt hooks were active ({n} site(s) restored for truekeys)"));
         }
         log::line(format_args!("native host (PengVIn): no Windows underneath; the mouse comes from the display server"));
     }
@@ -80,6 +82,26 @@ unsafe fn host_keyboard_mode(base: usize) -> (bool, bool) {
     const BUTTON_ICON: (usize, [u8; 8]) = (0x01B4_E7C0, [0x41, 0x89, 0xC9, 0xB8, 0xFF, 0xFF, 0xFF, 0xFF]);
     let changed = |(at, stock): (usize, [u8; 8])| ((base + at) as *const [u8; 8]).read_unaligned() != stock;
     (changed(BIND_ACTION), changed(BUTTON_ICON))
+}
+
+/// Restores the three prompt-icon functions that PengVIn's RICO patches even when `keyboard_mouse`
+/// is off (`dev.rico.key_prompts` is always on in newer PengVIn builds). Each site is restored
+/// only if it starts with PengVIn's 14-byte `jmp [rip+0]` (`FF 25 00 00 00 00`).
+unsafe fn restore_host_prompts(base: usize) -> usize {
+    const JUMP: [u8; 6] = [0xFF, 0x25, 0x00, 0x00, 0x00, 0x00];
+    const SITES: [(usize, [u8; 14]); 3] = [
+        (0x01B4_E7C0, [0x41, 0x89, 0xC9, 0xB8, 0xFF, 0xFF, 0xFF, 0xFF, 0x41, 0x81, 0xE1, 0x00, 0xF0, 0x00]),
+        (0x022D_7000, [0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x89, 0xC8, 0x25, 0x00, 0xF0, 0x00, 0x00, 0x3D]),
+        (0x058F_2B90, [0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x60, 0x8B, 0x84, 0x24, 0xA0, 0x00, 0x00, 0x00]),
+    ];
+    let mut restored = 0;
+    for &(at, stock) in &SITES {
+        let p = base + at;
+        if (p as *const [u8; 6]).read_unaligned() == JUMP && hook::write(p, &stock) {
+            restored += 1;
+        }
+    }
+    restored
 }
 
 /// Starts the controls (once; from the glyph hooks, on a game thread).

@@ -1859,13 +1859,16 @@ mod game {
             }
         }
         let mut table = host::keys::read_game_keyboard();
-        if host::native::on() {
+        let native_forwarded = if host::native::on() {
             for (code, down) in table.0.iter_mut().enumerate() {
                 if crate::native_host::mouse_key(code as u32) {
                     *down = 0;
                 }
             }
-        }
+            crate::native_host::merge_native_keys(&mut table.0, focus.is_some(), host::os::native_key_down)
+        } else {
+            Vec::new()
+        };
         // Clicks shorter than the time between two steps: down for this step all the same.
         let presses = host::os::take_presses();
         let mut held: Vec<u16> = Vec::new();
@@ -2684,6 +2687,10 @@ mod game {
                 virt.push(c);
             }
         }
+        // On a native host whose GameInput drops keyboard keys (PengVIn with keyboard_mouse = false),
+        // forward keys polled from the host into the game's input queue so `[native]` and hidden
+        // bindings receive them too.
+        virt.extend(native_forwarded);
         // Not while a layer that is on binds the button itself (the radio menu's clicks don't
         // also shoot or aim).
         // Nor while the weapon wheel is open (and a moment after its key is let go): its clicks
