@@ -16,13 +16,15 @@
 
 use alloc::boxed::Box;
 use core::ffi::{c_void, CStr};
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicUsize, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 use super::os::{self, Library, WRITE};
 
 static FOCUS: AtomicBool = AtomicBool::new(false);
 /// Held buttons: bit 0 left, 1 right, 2 middle, 3 back, 4 forward.
 static BUTTONS: AtomicU32 = AtomicU32::new(0);
+/// Held keyboard keys, by Windows virtual-key code (256 bits).
+static KEYS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 /// Wheel units (120 a notch, + away from the user), as WM_MOUSEWHEEL counts them.
 static WHEEL: AtomicI32 = AtomicI32::new(0);
 /// Movement not taken yet, in 1/256 count.
@@ -95,9 +97,126 @@ fn wheel(units: i32) {
     }
 }
 
+/// Whether keyboard key `vk` is held (from the display server).
+pub fn key_down(vk: u8) -> bool {
+    FOCUS.load(Relaxed) && (KEYS[usize::from(vk >> 6)].load(Relaxed) >> (vk & 63)) & 1 != 0
+}
+
+fn set_key(vk: u8, down: bool) {
+    let word = usize::from(vk >> 6);
+    let bit = 1u64 << (vk & 63);
+    if down {
+        KEYS[word].fetch_or(bit, Relaxed);
+    } else {
+        KEYS[word].fetch_and(!bit, Relaxed);
+    }
+}
+
+fn clear_keys() {
+    for w in &KEYS {
+        w.store(0, Relaxed);
+    }
+}
+
+/// Linux evdev keycode (as `wl_keyboard::key` delivers) to Windows virtual-key code.
+fn evdev_to_vk(evdev: u32) -> Option<u8> {
+    Some(match evdev {
+        1 => 0x1B,                               // Esc
+        2..=10 => b'1' + (evdev as u8 - 2),      // 1-9
+        11 => b'0',
+        12 => 0xBD,                              // -
+        13 => 0xBB,                              // =
+        14 => 0x08,                              // Backspace
+        15 => 0x09,                              // Tab
+        16 => b'Q',
+        17 => b'W',
+        18 => b'E',
+        19 => b'R',
+        20 => b'T',
+        21 => b'Y',
+        22 => b'U',
+        23 => b'I',
+        24 => b'O',
+        25 => b'P',
+        26 => 0xDB,                              // [
+        27 => 0xDD,                              // ]
+        28 => 0x0D,                              // Enter
+        29 => 0xA2,                              // LCtrl
+        30 => b'A',
+        31 => b'S',
+        32 => b'D',
+        33 => b'F',
+        34 => b'G',
+        35 => b'H',
+        36 => b'J',
+        37 => b'K',
+        38 => b'L',
+        39 => 0xBA,                              // ;
+        40 => 0xDE,                              // '
+        41 => 0xC0,                              // `
+        42 => 0xA0,                              // LShift
+        43 => 0xDC,                              // \
+        44 => b'Z',
+        45 => b'X',
+        46 => b'C',
+        47 => b'V',
+        48 => b'B',
+        49 => b'N',
+        50 => b'M',
+        51 => 0xBC,                              // ,
+        52 => 0xBE,                              // .
+        53 => 0xBF,                              // /
+        54 => 0xA1,                              // RShift
+        55 => 0x6A,                              // Num *
+        56 => 0xA4,                              // LAlt
+        57 => 0x20,                              // Space
+        58 => 0x14,                              // CapsLock
+        59..=68 => 0x70 + (evdev as u8 - 59),    // F1-F10
+        69 => 0x90,                              // NumLock
+        70 => 0x91,                              // ScrollLock
+        71 => 0x67,                              // Num 7
+        72 => 0x68,                              // Num 8
+        73 => 0x69,                              // Num 9
+        74 => 0x6D,                              // Num -
+        75 => 0x64,                              // Num 4
+        76 => 0x65,                              // Num 5
+        77 => 0x66,                              // Num 6
+        78 => 0x6B,                              // Num +
+        79 => 0x61,                              // Num 1
+        80 => 0x62,                              // Num 2
+        81 => 0x63,                              // Num 3
+        82 => 0x60,                              // Num 0
+        83 => 0x6E,                              // Num .
+        86 => 0xE2,                              // ISO <>
+        87 => 0x7A,                              // F11
+        88 => 0x7B,                              // F12
+        96 => 0x0D,                              // Num Enter
+        97 => 0xA3,                              // RCtrl
+        98 => 0x6F,                              // Num /
+        99 => 0x2C,                              // PrintScreen
+        100 => 0xA5,                             // RAlt
+        102 => 0x24,                             // Home
+        103 => 0x26,                             // Up
+        104 => 0x21,                             // PageUp
+        105 => 0x25,                             // Left
+        106 => 0x27,                             // Right
+        107 => 0x23,                             // End
+        108 => 0x28,                             // Down
+        109 => 0x22,                             // PageDown
+        110 => 0x2D,                             // Insert
+        111 => 0x2E,                             // Delete
+        119 => 0x13,                             // Pause
+        125 => 0x5B,                             // LWin
+        126 => 0x5C,                             // RWin
+        127 => 0x5D,                             // Menu
+        _ => return None,
+    })
+}
+
 fn set_focus(on: bool) {
     if FOCUS.swap(on, Relaxed) && !on {
         BUTTONS.store(0, Relaxed);
+        clear_keys();
     }
 }
 
@@ -197,6 +316,8 @@ struct Api {
     seat: *const Interface,
     pointer: *const Interface,
     keyboard: *const Interface,
+    surface: *const Interface,
+    region: *const Interface,
 }
 
 impl Api {
@@ -215,11 +336,17 @@ struct Wayland {
     queue: *mut c_void,
     relative_manager_interface: *const Interface,
     relative_interface: *const Interface,
+    constraints_interface: *const Interface,
+    locked_interface: *const Interface,
     seat: Proxy,
     manager: Proxy,
+    constraints: Proxy,
     pointer: Proxy,
     keyboard: Proxy,
     relative: Proxy,
+    surface: Proxy,
+    locked_pointer: Proxy,
+    locked_surface: Proxy,
     mouse: Mouse,
 }
 
@@ -272,6 +399,67 @@ unsafe fn relative_interfaces(pointer: *const Interface) -> (*const Interface, *
         events: core::ptr::null(),
     }));
     (manager, relative)
+}
+
+/// `zwp_pointer_constraints_v1` and `zwp_locked_pointer_v1` (the protocol's XML): not in
+/// libwayland itself. Used only when the host leaves the pointer unlocked on Wayland.
+unsafe fn constraints_interfaces(
+    surface: *const Interface,
+    pointer: *const Interface,
+    region: *const Interface,
+) -> (*const Interface, *const Interface) {
+    let none: &'static [*const Interface; 6] = Box::leak(Box::new([core::ptr::null(); 6]));
+    let msg = |name: &'static CStr, signature: &'static CStr, types: *const *const Interface| Message { name: name.as_ptr().cast(), signature: signature.as_ptr().cast(), types };
+    let region_types: &'static [*const Interface; 1] = Box::leak(Box::new([region]));
+    let locked_methods = Box::leak(Box::new([
+        msg(c"destroy", c"", none.as_ptr()),
+        msg(c"set_cursor_position_hint", c"ff", none.as_ptr()),
+        msg(c"set_region", c"?o", region_types.as_ptr()),
+    ]));
+    let locked_events = Box::leak(Box::new([
+        msg(c"locked", c"", none.as_ptr()),
+        msg(c"unlocked", c"", none.as_ptr()),
+    ]));
+    let locked: &'static Interface = Box::leak(Box::new(Interface {
+        name: c"zwp_locked_pointer_v1".as_ptr().cast(),
+        version: 1,
+        method_count: 3,
+        methods: locked_methods.as_ptr(),
+        event_count: 2,
+        events: locked_events.as_ptr(),
+    }));
+    let confined_methods = Box::leak(Box::new([
+        msg(c"destroy", c"", none.as_ptr()),
+        msg(c"set_region", c"?o", region_types.as_ptr()),
+    ]));
+    let confined_events = Box::leak(Box::new([
+        msg(c"confined", c"", none.as_ptr()),
+        msg(c"unconfined", c"", none.as_ptr()),
+    ]));
+    let confined: &'static Interface = Box::leak(Box::new(Interface {
+        name: c"zwp_confined_pointer_v1".as_ptr().cast(),
+        version: 1,
+        method_count: 2,
+        methods: confined_methods.as_ptr(),
+        event_count: 2,
+        events: confined_events.as_ptr(),
+    }));
+    let lock_types: &'static [*const Interface; 5] = Box::leak(Box::new([locked as *const Interface, surface, pointer, region, core::ptr::null()]));
+    let confine_types: &'static [*const Interface; 5] = Box::leak(Box::new([confined as *const Interface, surface, pointer, region, core::ptr::null()]));
+    let methods = Box::leak(Box::new([
+        msg(c"destroy", c"", none.as_ptr()),
+        msg(c"lock_pointer", c"noo?ou", lock_types.as_ptr()),
+        msg(c"confine_pointer", c"noo?ou", confine_types.as_ptr()),
+    ]));
+    let constraints: &'static Interface = Box::leak(Box::new(Interface {
+        name: c"zwp_pointer_constraints_v1".as_ptr().cast(),
+        version: 1,
+        method_count: 3,
+        methods: methods.as_ptr(),
+        event_count: 0,
+        events: core::ptr::null(),
+    }));
+    (constraints, locked)
 }
 
 /// Whether `p` points at a connection: a `wl_display`, whose first fields are its interface (the
@@ -361,8 +549,11 @@ impl Wayland {
             seat = c"wl_seat_interface",
             pointer = c"wl_pointer_interface",
             keyboard = c"wl_keyboard_interface",
+            surface = c"wl_surface_interface",
+            region = c"wl_region_interface",
         });
         let (manager, relative) = relative_interfaces(api.pointer);
+        let (constraints, locked) = constraints_interfaces(api.surface, api.pointer, api.region);
         let null = core::ptr::null_mut();
         let mut w = Box::new(Wayland {
             api,
@@ -370,11 +561,17 @@ impl Wayland {
             queue: null,
             relative_manager_interface: manager,
             relative_interface: relative,
+            constraints_interface: constraints,
+            locked_interface: locked,
             seat: null,
             manager: null,
+            constraints: null,
             pointer: null,
             keyboard: null,
             relative: null,
+            surface: null,
+            locked_pointer: null,
+            locked_surface: null,
             mouse: Mouse::default(),
         });
         LISTENER.store(&mut *w as *mut Wayland as usize, Relaxed);
@@ -423,6 +620,8 @@ impl Wayland {
             (self.api.seat, 8, SEAT)
         } else if self.manager.is_null() && is(c"zwp_relative_pointer_manager_v1") {
             (self.relative_manager_interface, 1, 0)
+        } else if self.constraints.is_null() && is(c"zwp_pointer_constraints_v1") {
+            (self.constraints_interface, 1, 6)
         } else {
             return;
         };
@@ -436,6 +635,8 @@ impl Wayland {
         if slot == SEAT {
             self.seat = bound;
             self.listen(bound, SEAT);
+        } else if slot == 6 {
+            self.constraints = bound;
         } else {
             self.manager = bound;
             self.relative_pointer();
@@ -453,6 +654,48 @@ impl Wayland {
         }
     }
 
+    unsafe fn lock_pointer(&mut self) {
+        const LOCK_POINTER: u32 = 1;
+        const LIFETIME_PERSISTENT: u64 = 2;
+        if self.constraints.is_null() || self.surface.is_null() || self.pointer.is_null() || !self.locked_pointer.is_null() {
+            return;
+        }
+        let mut a = [0u64, self.surface as u64, self.pointer as u64, 0, LIFETIME_PERSISTENT];
+        self.locked_pointer = (self.api.marshal)(self.constraints, LOCK_POINTER, self.locked_interface, 1, 0, a.as_mut_ptr());
+        if !self.locked_pointer.is_null() {
+            self.locked_surface = self.surface;
+            (self.api.flush)(self.display);
+        }
+    }
+
+    unsafe fn on_pointer(&mut self, event: u32, args: &[Arg]) {
+        const ENTER: u32 = 0;
+        const LEAVE: u32 = 1;
+        const MOTION: u32 = 2;
+        const LOCKED_DESTROY: u32 = 0;
+        match event {
+            ENTER => {
+                let surface = args[1] as Proxy;
+                if !self.locked_pointer.is_null() && surface != self.locked_surface {
+                    self.api.destroy(core::mem::replace(&mut self.locked_pointer, core::ptr::null_mut()), LOCKED_DESTROY);
+                    self.locked_surface = core::ptr::null_mut();
+                }
+                self.surface = surface;
+            }
+            LEAVE => {
+                self.surface = core::ptr::null_mut();
+            }
+            // A locked pointer never emits wl_pointer::motion, only zwp_relative_pointer_v1::relative_motion.
+            // Receiving motion while focused means the host did not lock the pointer (e.g. PengVIn with
+            // keyboard_mouse = false), so it is safe to lock it ourselves without risking already_constrained.
+            MOTION if FOCUS.load(Relaxed) && self.locked_pointer.is_null() => {
+                self.lock_pointer();
+            }
+            _ => {}
+        }
+        self.mouse.on_pointer(event, args);
+    }
+
     unsafe fn on_seat(&mut self, event: u32, args: &[Arg]) {
         const CAPABILITIES: u32 = 0;
         const GET_POINTER: u32 = 0;
@@ -463,8 +706,12 @@ impl Wayland {
         let (caps, version) = (args[0] as u32, (self.api.version)(self.seat));
         // Unplugged: the objects go too, or a mouse plugged back in would be heard twice.
         if caps & 1 == 0 {
+            const LOCKED_DESTROY: u32 = 0;
             const RELATIVE_DESTROY: u32 = 0;
             const POINTER_RELEASE: u32 = 1;
+            self.api.destroy(core::mem::replace(&mut self.locked_pointer, core::ptr::null_mut()), LOCKED_DESTROY);
+            self.locked_surface = core::ptr::null_mut();
+            self.surface = core::ptr::null_mut();
             self.api.destroy(core::mem::replace(&mut self.relative, core::ptr::null_mut()), RELATIVE_DESTROY);
             self.api.destroy(core::mem::replace(&mut self.pointer, core::ptr::null_mut()), POINTER_RELEASE);
             self.mouse.over = false;
@@ -480,6 +727,7 @@ impl Wayland {
             const KEYBOARD_RELEASE: u32 = 0;
             self.api.destroy(core::mem::replace(&mut self.keyboard, core::ptr::null_mut()), KEYBOARD_RELEASE);
             self.mouse.keyboard = false;
+            clear_keys();
             set_focus(self.mouse.over);
         } else if self.keyboard.is_null() {
             self.keyboard = (self.api.marshal)(self.seat, GET_KEYBOARD, self.api.keyboard, version, 0, [0].as_mut_ptr());
@@ -567,11 +815,36 @@ unsafe extern "sysv64" fn dispatch(what: *const c_void, proxy: Proxy, event: u32
     match what as usize {
         REGISTRY => w.on_registry(proxy, event, args),
         SEAT => w.on_seat(event, args),
-        POINTER => w.mouse.on_pointer(event, args),
+        POINTER => w.on_pointer(event, args),
         KEYBOARD => match event {
             0 => os::close(args[1] as u32 as i32), // The keymap: not needed.
-            1 => set_focus(true),
+            1 => {
+                // enter(serial, surface, keys: wl_array of u32 evdev codes)
+                clear_keys();
+                #[repr(C)]
+                struct WlArray {
+                    size: usize,
+                    alloc: usize,
+                    data: *const u32,
+                }
+                let arr = args[2] as *const WlArray;
+                if !arr.is_null() && !(*arr).data.is_null() {
+                    let count = (*arr).size / core::mem::size_of::<u32>();
+                    for i in 0..count {
+                        if let Some(vk) = evdev_to_vk((*arr).data.add(i).read()) {
+                            set_key(vk, true);
+                        }
+                    }
+                }
+                set_focus(true);
+            }
             2 => set_focus(false),
+            3 => {
+                // key(serial, time, key: u32 evdev, state: 0=released 1=pressed)
+                if let Some(vk) = evdev_to_vk(args[2] as u32) {
+                    set_key(vk, args[3] as u32 == 1);
+                }
+            }
             _ => {}
         },
         // dx, dy as the mouse sent them (unaccelerated), in 1/256: what Windows calls raw input.
@@ -801,11 +1074,33 @@ mod tests {
             m.on_pointer(5, &[]);
         }
         assert_eq!(take_wheel(), -120);
-        // Losing the focus lets the buttons go.
+        // Keyboard keys: reported only while focused, cleared on focus loss.
+        set_key(b'W', true);
+        set_key(0xA0, true);
+        assert!(key_down(b'W') && key_down(0xA0) && !key_down(b'S'));
+        set_key(b'W', false);
+        assert!(!key_down(b'W') && key_down(0xA0));
+        // Losing the focus lets the buttons and keys go.
         set_focus(false);
         set_focus(true);
         assert_eq!(button_down(6), Some(false));
+        assert!(!key_down(0xA0));
         set_focus(false);
+    }
+
+    #[test]
+    fn evdev_keycodes_map_to_virtual_keys() {
+        assert_eq!(evdev_to_vk(1), Some(0x1B));
+        assert_eq!(evdev_to_vk(17), Some(b'W'));
+        assert_eq!(evdev_to_vk(30), Some(b'A'));
+        assert_eq!(evdev_to_vk(31), Some(b'S'));
+        assert_eq!(evdev_to_vk(32), Some(b'D'));
+        assert_eq!(evdev_to_vk(42), Some(0xA0));
+        assert_eq!(evdev_to_vk(29), Some(0xA2));
+        assert_eq!(evdev_to_vk(56), Some(0xA4));
+        assert_eq!(evdev_to_vk(57), Some(0x20));
+        assert_eq!(evdev_to_vk(103), Some(0x26));
+        assert_eq!(evdev_to_vk(999), None);
     }
 
     #[test]
