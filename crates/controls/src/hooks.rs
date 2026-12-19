@@ -420,6 +420,7 @@ pub mod learn {
     pub const RADIO_READS: u32 = 16;
     pub const POOL_READS: u32 = 32;
     pub const PHONE_READS: u32 = 64;
+    pub const DRONE_READS: u32 = 128;
     pub const BINOCULAR_READS: u32 = 256;
 
     pub fn set_tracking(mask: u32, enabled: bool) {
@@ -447,7 +448,7 @@ pub mod learn {
     pub fn read(state: usize, tracking: u32) {
         if let Some(id) = id_of(state) {
             let binoculars = tracking & BINOCULAR_READS != 0 && crate::scope::watches_action(id);
-            if binoculars || tracking & LOG_READS != 0 || crate::fishing::watches_action(id) || crate::meter::watches_action(id) || crate::cable::watches_action(id) || crate::radiomenu::watches_action(id) || crate::pool::watches_action(id) || crate::phone_call::watches_action(id) {
+            if binoculars || tracking & LOG_READS != 0 || crate::fishing::watches_action(id) || crate::meter::watches_action(id) || crate::cable::watches_action(id) || crate::drone::watches_action(id) || crate::radiomenu::watches_action(id) || crate::pool::watches_action(id) || crate::phone_call::watches_action(id) {
                 READ[id].store(frame(), Ordering::Relaxed);
             }
         }
@@ -982,6 +983,9 @@ pub static CABLE_FRAME: AtomicU32 = AtomicU32::new(0);
 /// pool.rs: the same for the pool table's modes.
 pub static POOL_STATE: AtomicUsize = AtomicUsize::new(0);
 pub static POOL_FRAME: AtomicU32 = AtomicU32::new(0);
+/// drone.rs: the same for the helicopter's right stick.
+pub static DRONE_STATE: AtomicUsize = AtomicUsize::new(0);
+pub static DRONE_FRAME: AtomicU32 = AtomicU32::new(0);
 
 #[inline(always)]
 fn minigame_seen(state: usize) {
@@ -990,6 +994,9 @@ fn minigame_seen(state: usize) {
     }
     if POOL_STATE.load(Ordering::Relaxed) == state {
         POOL_FRAME.store(learn::frame(), Ordering::Relaxed);
+    }
+    if DRONE_STATE.load(Ordering::Relaxed) == state {
+        DRONE_FRAME.store(learn::frame(), Ordering::Relaxed);
     }
     if MEDITATION_STATES.iter().any(|s| s.load(Ordering::Relaxed) == state) {
         MEDITATION_FRAME.store(learn::frame(), Ordering::Relaxed);
