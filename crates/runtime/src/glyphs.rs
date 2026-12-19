@@ -421,10 +421,14 @@ fn action_hash(id: usize) -> Option<u32> {
     })
 }
 
+fn token_name(text: &str) -> &str {
+    let name = text.trim_start_matches('~');
+    &name[..name.find(['~', '|', ',']).unwrap_or(name.len())]
+}
+
 /// The action of a prompt token (`INPUT_X`, `INPUTHC_0x<hash>`, with `~` and `|...` around).
 fn token_action(text: &str) -> Option<String> {
-    let name = text.trim_start_matches('~');
-    let name = &name[..name.find(['~', '|', ',']).unwrap_or(name.len())];
+    let name = token_name(text);
     if let Some(h) = name.strip_prefix("INPUTHC_0x") {
         return u32::from_str_radix(h, 16).ok().and_then(action_by_hash);
     }
@@ -678,6 +682,10 @@ unsafe fn icon_resolve_keys(this: usize, token: *const u8, list: *mut u32) -> u8
     };
     if icons::is_script_trigger(&action) {
         truekeys_controls::runtime::note_trigger_hint();
+    }
+    // The prompt builder can run before the first visible widget update.
+    if action == "ID_2B1" && truekeys_controls::runtime::layer_on("melee") {
+        truekeys_controls::runtime::note_bin_hint();
     }
     let count_at = list.cast::<u8>().add(0x18).cast::<u32>();
     let kind_at = list.cast::<u8>().add(0x1C).cast::<u32>();
@@ -1043,6 +1051,18 @@ fn refresh_confirmation_hint(widget: usize, token: &str, fingerprint: u64, now: 
     true
 }
 
+fn visible_hint(flags: u32, visible: u8, icons: i32) -> bool {
+    visible == 1 && flags & 0x400 == 0 && icons > 0
+}
+
+// This runs on cached icons every frame. Avoid searching the whole action
+// table or allocating a string just to recognize the disposal prompt.
+fn bin_hint(text: &str) -> bool {
+    let name = token_name(text);
+    name == "INPUT_ID_2B1" || name.strip_prefix("INPUTHC_0x")
+        .and_then(|h| u32::from_str_radix(h, 16).ok()) == Some(0x0d1cac3e)
+}
+
 unsafe extern "system" fn hint_pre_update(w: usize, b: usize) -> u64 {
     let base = game_base();
     let orig: unsafe extern "system" fn(usize, usize) -> u64 = core::mem::transmute(base + HINT_PRE_UPDATE as usize);
@@ -1053,6 +1073,21 @@ unsafe extern "system" fn hint_pre_update(w: usize, b: usize) -> u64 {
     // Widget: token C string at +0x160, flags +0x14C, icon count +0x1C8.
     let flags = (w as *const u8).add(0x14C).cast::<u32>().read_unaligned();
     let count = (w as *const u8).add(0x1C8).cast::<i32>().read_unaligned();
+    // As in controls/menu.rs::visible. The icon can remain cached for
+    // the whole interaction. Only renew the hint from a visible widget,
+    // before the early return for already populated hints below.
+    let visibility = (w as *const u8).add(0x148).cast::<u32>().read_unaligned();
+    let enabled = (w as *const u8).add(0x155).read();
+    if visible_hint(visibility, enabled, count) && truekeys_controls::runtime::layer_on("melee") {
+        let token = (w as *const u8).add(0x160).cast::<usize>().read_unaligned();
+        let mut bytes = [0; 48];
+        if truekeys_host::os::read_memory(token, &mut bytes) {
+            let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+            if core::str::from_utf8(&bytes[..end]).is_ok_and(bin_hint) {
+                truekeys_controls::runtime::note_bin_hint();
+            }
+        }
+    }
     let now = win::now_ms();
     let last = CONFIRM_HINTS_LAST_ACTIVE.load(Ordering::Relaxed);
     let atm = truekeys_controls::runtime::atm_hints();
@@ -1107,6 +1142,27 @@ unsafe extern "system" fn hint_pre_update(w: usize, b: usize) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_disposal_hint_matches_the_resolver_and_excludes_other_attacks() {
+        for token in ["INPUTHC_0x0d1cac3e", "~INPUTHC_0x0D1CAC3E~", "INPUT_ID_2B1|0"] {
+            assert_eq!(token_action(token).as_deref(), Some("ID_2B1"));
+            assert!(bin_hint(token));
+        }
+        for token in ["", "INPUT_ATTACK", "INPUT_CONTEXT_RT", "INPUT_SCRIPT_RT",
+            "INPUT_MELEE_ATTACK", "INPUTHC_0x07ce1e61", "INPUT_ID_2B10", "INPUTHC_0x0d1cac3eZ"] {
+            assert!(!bin_hint(token), "{token}");
+        }
+    }
+
+    #[test]
+    fn only_a_populated_visible_hint_refreshes_the_click_context() {
+        assert!(visible_hint(0, 1, 1));
+        assert!(!visible_hint(0x400, 1, 1));
+        assert!(!visible_hint(0, 0, 1));
+        assert!(!visible_hint(0, 1, 0));
+        assert!(!visible_hint(0, 1, -1));
+    }
 
     #[test]
     fn the_snap_guns_actions_by_hash() {

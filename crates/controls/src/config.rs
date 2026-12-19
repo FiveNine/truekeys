@@ -963,9 +963,13 @@ impl Config {
 
     /// What `key` does with the sections in `chain` (None: no section names it).
     pub fn lookup<'a>(&'a self, chain: &[usize], key: u16) -> Option<&'a [Target]> {
+        self.lookup_with_source(chain, key).map(|(_, targets)| targets)
+    }
+
+    pub fn lookup_with_source(&self, chain: &[usize], key: u16) -> Option<(&str, &[Target])> {
         for &i in chain {
             if let Some((_, t)) = self.sections[i].binds.iter().find(|(c, _)| *c == key) {
-                return Some(t);
+                return Some((&self.sections[i].name, t));
             }
         }
         None

@@ -52,6 +52,7 @@ mod radiomenu;
 mod cable;
 mod confine;
 mod device;
+mod interaction;
 mod native_host;
 mod phone_call;
 #[cfg(not(test))]
@@ -551,6 +552,7 @@ mod game {
         hand_raw: Option<Option<(u64, u64)>>,
         hand_dumped: Vec<(u64, u64)>,
         melee: bool,
+        bin_prompt: crate::interaction::BinPrompt,
         pool_shot: bool,
         pool_cue: bool,
         pool_stick: crate::pool::Cue,
@@ -903,6 +905,7 @@ mod game {
             self.write_status();
             self.keys = cfg.keys();
             self.tap_hold.clear();
+            self.bin_prompt.reload(&cfg);
             self.map_pan_keys = cfg.map_pan_keys();
             self.shop_prev_key = cfg.shop_prev_tab_key();
             self.atm_amount_keys = cfg.atm_amount_keys();
@@ -2550,11 +2553,16 @@ mod game {
             k.scope_zoom = Default::default();
         }
         k.scope_zooming = zooming;
+        if !melee || pad_mode || focus.is_none() {
+            runtime::BIN_HINT_MS.store(0, Ordering::Relaxed);
+        }
+        k.bin_prompt.update(&held, |c| k.down.get(&c).copied().unwrap_or(false),
+            now, runtime::BIN_HINT_MS.load(Ordering::Relaxed));
         for &code in &held {
             if phone_here && phone_mouse(code) {
                 continue;
             }
-            let Some(targets) = k.cfg.lookup(&chain, code) else { continue };
+            let Some(targets) = k.bin_prompt.lookup(&k.cfg, &chain, code) else { continue };
             let pressed = !k.down.get(&code).copied().unwrap_or(false);
             if pressed {
                 new_presses.push((code, targets.to_vec()));
@@ -2613,7 +2621,7 @@ mod game {
             focus.is_some(),
             &tap_hold_held,
             |c| k.down.get(&c).copied().unwrap_or(false),
-            |c| k.cfg.lookup(&chain, c),
+            |c| k.bin_prompt.lookup(&k.cfg, &chain, c),
         );
         for t in &tap_hold_step.held {
             match &t.what {
@@ -3901,6 +3909,7 @@ mod game {
                 hand_raw: None,
                 hand_dumped: Vec::new(),
                 melee: false,
+                bin_prompt: Default::default(),
                 pool_shot: false,
                 pool_cue: false,
                 pool_stick: Default::default(),
@@ -4009,6 +4018,12 @@ mod game {
         use core::sync::atomic::{AtomicBool, AtomicU64};
 
         static SHOP_HINTS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+        pub(super) static BIN_HINT_MS: AtomicU64 = AtomicU64::new(0);
+
+        pub fn note_bin_hint() {
+            BIN_HINT_MS.store(sys::now_ms(), Ordering::Relaxed);
+        }
 
         pub(crate) fn set_shop_hints(tabs: bool, accept: bool, throttle: Option<u16>) {
             SHOP_HINTS.store(u32::from(tabs) | (u32::from(accept) << 1) | (u32::from(throttle.unwrap_or(0)) << 2), Ordering::Relaxed);
