@@ -21,6 +21,10 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64,
 use super::os::{self, Library, WRITE};
 
 static FOCUS: AtomicBool = AtomicBool::new(false);
+/// Whether gameplay wants the pointer locked and hidden (false in menus/map/pause).
+static WANT_LOCK: AtomicBool = AtomicBool::new(true);
+/// Manual cursor release toggled by F2 (for navigating mod overlays while unpaused).
+static MANUAL_RELEASE: AtomicBool = AtomicBool::new(false);
 /// Held buttons: bit 0 left, 1 right, 2 middle, 3 back, 4 forward.
 static BUTTONS: AtomicU32 = AtomicU32::new(0);
 /// Held keyboard keys, by Windows virtual-key code (256 bits).
@@ -30,6 +34,11 @@ static WHEEL: AtomicI32 = AtomicI32::new(0);
 /// Movement not taken yet, in 1/256 count.
 static MOVED: [AtomicI64; 2] = [const { AtomicI64::new(0) }; 2];
 static EVENTS: AtomicU32 = AtomicU32::new(0);
+
+/// Whether gameplay wants the pointer locked and hidden (`true` in play, `false` in pause/menus/map).
+pub fn set_cursor_mode(lock: bool) {
+    WANT_LOCK.store(lock, Relaxed);
+}
 
 /// Whether the game's window has the keyboard focus.
 pub fn focused() -> bool {
@@ -71,7 +80,7 @@ pub fn events() -> u32 {
 
 fn moved(dx: i64, dy: i64) {
     EVENTS.fetch_add(1, Relaxed);
-    if FOCUS.load(Relaxed) {
+    if FOCUS.load(Relaxed) && !MANUAL_RELEASE.load(Relaxed) {
         MOVED[0].fetch_add(dx, Relaxed);
         MOVED[1].fetch_add(dy, Relaxed);
     }
@@ -338,15 +347,22 @@ struct Wayland {
     relative_interface: *const Interface,
     constraints_interface: *const Interface,
     locked_interface: *const Interface,
+    cursor_shape_manager_interface: *const Interface,
+    cursor_shape_device_interface: *const Interface,
     seat: Proxy,
     manager: Proxy,
     constraints: Proxy,
+    cursor_shape_manager: Proxy,
     pointer: Proxy,
     keyboard: Proxy,
     relative: Proxy,
+    cursor_shape_device: Proxy,
     surface: Proxy,
     locked_pointer: Proxy,
     locked_surface: Proxy,
+    enter_serial: u32,
+    host_unlocked: bool,
+    cursor_hidden: Option<bool>,
     mouse: Mouse,
 }
 
@@ -462,6 +478,41 @@ unsafe fn constraints_interfaces(
     (constraints, locked)
 }
 
+/// `wp_cursor_shape_manager_v1` and `wp_cursor_shape_device_v1` (the protocol's XML): shows the
+/// default arrow cursor in menus / pause / mod overlays when the host hid the cursor.
+unsafe fn cursor_shape_interfaces(pointer: *const Interface) -> (*const Interface, *const Interface) {
+    let none: &'static [*const Interface; 6] = Box::leak(Box::new([core::ptr::null(); 6]));
+    let msg = |name: &'static CStr, signature: &'static CStr, types: *const *const Interface| Message { name: name.as_ptr().cast(), signature: signature.as_ptr().cast(), types };
+    let device_methods = Box::leak(Box::new([
+        msg(c"destroy", c"", none.as_ptr()),
+        msg(c"set_shape", c"uu", none.as_ptr()),
+    ]));
+    let device: &'static Interface = Box::leak(Box::new(Interface {
+        name: c"wp_cursor_shape_device_v1".as_ptr().cast(),
+        version: 1,
+        method_count: 2,
+        methods: device_methods.as_ptr(),
+        event_count: 0,
+        events: core::ptr::null(),
+    }));
+    let ptr_types: &'static [*const Interface; 2] = Box::leak(Box::new([device as *const Interface, pointer]));
+    let tablet_types: &'static [*const Interface; 2] = Box::leak(Box::new([device as *const Interface, core::ptr::null()]));
+    let manager_methods = Box::leak(Box::new([
+        msg(c"destroy", c"", none.as_ptr()),
+        msg(c"get_pointer", c"no", ptr_types.as_ptr()),
+        msg(c"get_tablet_tool_v2", c"no", tablet_types.as_ptr()),
+    ]));
+    let manager: &'static Interface = Box::leak(Box::new(Interface {
+        name: c"wp_cursor_shape_manager_v1".as_ptr().cast(),
+        version: 1,
+        method_count: 3,
+        methods: manager_methods.as_ptr(),
+        event_count: 0,
+        events: core::ptr::null(),
+    }));
+    (manager, device)
+}
+
 /// Whether `p` points at a connection: a `wl_display`, whose first fields are its interface (the
 /// library's own, at `interface`), no implementation, object id 1, and itself.
 fn is_display(p: usize, interface: usize) -> bool {
@@ -554,6 +605,7 @@ impl Wayland {
         });
         let (manager, relative) = relative_interfaces(api.pointer);
         let (constraints, locked) = constraints_interfaces(api.surface, api.pointer, api.region);
+        let (cursor_shape_manager, cursor_shape_device) = cursor_shape_interfaces(api.pointer);
         let null = core::ptr::null_mut();
         let mut w = Box::new(Wayland {
             api,
@@ -563,15 +615,22 @@ impl Wayland {
             relative_interface: relative,
             constraints_interface: constraints,
             locked_interface: locked,
+            cursor_shape_manager_interface: cursor_shape_manager,
+            cursor_shape_device_interface: cursor_shape_device,
             seat: null,
             manager: null,
             constraints: null,
+            cursor_shape_manager: null,
             pointer: null,
             keyboard: null,
             relative: null,
+            cursor_shape_device: null,
             surface: null,
             locked_pointer: null,
             locked_surface: null,
+            enter_serial: 0,
+            host_unlocked: false,
+            cursor_hidden: None,
             mouse: Mouse::default(),
         });
         LISTENER.store(&mut *w as *mut Wayland as usize, Relaxed);
@@ -597,6 +656,7 @@ impl Wayland {
     unsafe fn poll(me: *mut Self) -> bool {
         let (dispatch_pending, flush, display, queue) = ((*me).api.dispatch_pending, (*me).api.flush, (*me).display, (*me).queue);
         let n = dispatch_pending(display, queue);
+        (*me).sync_cursor();
         if n > 0 {
             // Events may have made new objects.
             flush(display);
@@ -622,6 +682,8 @@ impl Wayland {
             (self.relative_manager_interface, 1, 0)
         } else if self.constraints.is_null() && is(c"zwp_pointer_constraints_v1") {
             (self.constraints_interface, 1, 6)
+        } else if self.cursor_shape_manager.is_null() && is(c"wp_cursor_shape_manager_v1") {
+            (self.cursor_shape_manager_interface, 1, 7)
         } else {
             return;
         };
@@ -637,6 +699,9 @@ impl Wayland {
             self.listen(bound, SEAT);
         } else if slot == 6 {
             self.constraints = bound;
+        } else if slot == 7 {
+            self.cursor_shape_manager = bound;
+            self.init_cursor_shape();
         } else {
             self.manager = bound;
             self.relative_pointer();
@@ -654,6 +719,21 @@ impl Wayland {
         }
     }
 
+    unsafe fn init_cursor_shape(&mut self) {
+        const GET_POINTER: u32 = 1;
+        if self.cursor_shape_manager.is_null() || self.pointer.is_null() || !self.cursor_shape_device.is_null() {
+            return;
+        }
+        self.cursor_shape_device = (self.api.marshal)(
+            self.cursor_shape_manager,
+            GET_POINTER,
+            self.cursor_shape_device_interface,
+            1,
+            0,
+            [0, self.pointer as u64].as_mut_ptr(),
+        );
+    }
+
     unsafe fn lock_pointer(&mut self) {
         const LOCK_POINTER: u32 = 1;
         const LIFETIME_PERSISTENT: u64 = 2;
@@ -664,6 +744,46 @@ impl Wayland {
         self.locked_pointer = (self.api.marshal)(self.constraints, LOCK_POINTER, self.locked_interface, 1, 0, a.as_mut_ptr());
         if !self.locked_pointer.is_null() {
             self.locked_surface = self.surface;
+        }
+    }
+
+    unsafe fn sync_cursor(&mut self) {
+        if !self.host_unlocked {
+            return;
+        }
+        let want_lock = WANT_LOCK.load(Relaxed) && !MANUAL_RELEASE.load(Relaxed);
+        let should_lock = want_lock && FOCUS.load(Relaxed) && !self.surface.is_null() && !self.pointer.is_null();
+        let mut changed = false;
+        if should_lock {
+            if self.locked_pointer.is_null() {
+                self.lock_pointer();
+                changed = true;
+            }
+            if self.cursor_hidden != Some(true) && self.enter_serial != 0 && !self.pointer.is_null() {
+                // wl_pointer::set_cursor(serial, null, 0, 0) hides the cursor during gameplay.
+                let mut a = [u64::from(self.enter_serial), 0, 0, 0];
+                (self.api.marshal)(self.pointer, 0, core::ptr::null(), (self.api.version)(self.pointer), 0, a.as_mut_ptr());
+                self.cursor_hidden = Some(true);
+                changed = true;
+            }
+        } else {
+            if !self.locked_pointer.is_null() {
+                const LOCKED_DESTROY: u32 = 0;
+                self.api.destroy(core::mem::replace(&mut self.locked_pointer, core::ptr::null_mut()), LOCKED_DESTROY);
+                self.locked_surface = core::ptr::null_mut();
+                changed = true;
+            }
+            if self.cursor_hidden != Some(false) && self.enter_serial != 0 && !self.cursor_shape_device.is_null() {
+                // wp_cursor_shape_device_v1::set_shape(serial, default = 1) shows the arrow cursor.
+                const SET_SHAPE: u32 = 1;
+                const SHAPE_DEFAULT: u64 = 1;
+                let mut a = [u64::from(self.enter_serial), SHAPE_DEFAULT];
+                (self.api.marshal)(self.cursor_shape_device, SET_SHAPE, core::ptr::null(), 1, 0, a.as_mut_ptr());
+                self.cursor_hidden = Some(false);
+                changed = true;
+            }
+        }
+        if changed {
             (self.api.flush)(self.display);
         }
     }
@@ -675,21 +795,26 @@ impl Wayland {
         const LOCKED_DESTROY: u32 = 0;
         match event {
             ENTER => {
+                self.enter_serial = args[0] as u32;
                 let surface = args[1] as Proxy;
                 if !self.locked_pointer.is_null() && surface != self.locked_surface {
                     self.api.destroy(core::mem::replace(&mut self.locked_pointer, core::ptr::null_mut()), LOCKED_DESTROY);
                     self.locked_surface = core::ptr::null_mut();
                 }
                 self.surface = surface;
+                self.cursor_hidden = None;
+                self.sync_cursor();
             }
             LEAVE => {
                 self.surface = core::ptr::null_mut();
+                self.cursor_hidden = None;
             }
             // A locked pointer never emits wl_pointer::motion, only zwp_relative_pointer_v1::relative_motion.
             // Receiving motion while focused means the host did not lock the pointer (e.g. PengVIn with
-            // keyboard_mouse = false), so it is safe to lock it ourselves without risking already_constrained.
-            MOTION if FOCUS.load(Relaxed) && self.locked_pointer.is_null() => {
-                self.lock_pointer();
+            // keyboard_mouse = false), so truekeys can safely manage pointer lock and cursor visibility.
+            MOTION if FOCUS.load(Relaxed) => {
+                self.host_unlocked = true;
+                self.sync_cursor();
             }
             _ => {}
         }
@@ -707,11 +832,14 @@ impl Wayland {
         // Unplugged: the objects go too, or a mouse plugged back in would be heard twice.
         if caps & 1 == 0 {
             const LOCKED_DESTROY: u32 = 0;
+            const CURSOR_SHAPE_DESTROY: u32 = 0;
             const RELATIVE_DESTROY: u32 = 0;
             const POINTER_RELEASE: u32 = 1;
             self.api.destroy(core::mem::replace(&mut self.locked_pointer, core::ptr::null_mut()), LOCKED_DESTROY);
+            self.api.destroy(core::mem::replace(&mut self.cursor_shape_device, core::ptr::null_mut()), CURSOR_SHAPE_DESTROY);
             self.locked_surface = core::ptr::null_mut();
             self.surface = core::ptr::null_mut();
+            self.cursor_hidden = None;
             self.api.destroy(core::mem::replace(&mut self.relative, core::ptr::null_mut()), RELATIVE_DESTROY);
             self.api.destroy(core::mem::replace(&mut self.pointer, core::ptr::null_mut()), POINTER_RELEASE);
             self.mouse.over = false;
@@ -721,6 +849,7 @@ impl Wayland {
             if !self.pointer.is_null() {
                 self.listen(self.pointer, POINTER);
                 self.relative_pointer();
+                self.init_cursor_shape();
             }
         }
         if caps & 2 == 0 {
@@ -841,8 +970,16 @@ unsafe extern "sysv64" fn dispatch(what: *const c_void, proxy: Proxy, event: u32
             2 => set_focus(false),
             3 => {
                 // key(serial, time, key: u32 evdev, state: 0=released 1=pressed)
-                if let Some(vk) = evdev_to_vk(args[2] as u32) {
-                    set_key(vk, args[3] as u32 == 1);
+                let evdev = args[2] as u32;
+                let down = args[3] as u32 == 1;
+                // F2 toggles releasing/showing the cursor (matching PengVIn's built-in F2 release)
+                // so mod overlays can be navigated with a visible cursor even while unpaused.
+                if evdev == 60 && down {
+                    MANUAL_RELEASE.fetch_xor(true, Relaxed);
+                    w.sync_cursor();
+                }
+                if let Some(vk) = evdev_to_vk(evdev) {
+                    set_key(vk, down);
                 }
             }
             _ => {}

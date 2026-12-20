@@ -212,6 +212,7 @@ mod window {
         let prev_play = PLAY.swap(play, Relaxed);
         let prev_want = WANT_OUT.swap(want_out, Relaxed);
         if host::native::on() {
+            host::native::pointer::set_cursor_mode(play && !want_out);
             return;
         }
         let Some(h) = hwnd else { return };
