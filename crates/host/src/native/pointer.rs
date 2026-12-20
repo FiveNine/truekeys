@@ -29,6 +29,12 @@ static MANUAL_RELEASE: AtomicBool = AtomicBool::new(false);
 static BUTTONS: AtomicU32 = AtomicU32::new(0);
 /// Held keyboard keys, by Windows virtual-key code (256 bits).
 static KEYS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+/// Last surface-local cursor position in 1/256 logical pixels (from wl_pointer::enter/motion).
+static CURSOR_POS: [AtomicI32; 2] = [const { AtomicI32::new(0) }; 2];
+/// Logical size of the active Wayland output in pixels (from wl_output::mode/scale).
+static SURFACE_SIZE: [AtomicI32; 2] = [const { AtomicI32::new(0) }; 2];
+static HAS_CURSOR_POS: AtomicBool = AtomicBool::new(false);
+static CURSOR_VISIBLE: AtomicBool = AtomicBool::new(false);
 /// Wheel units (120 a notch, + away from the user), as WM_MOUSEWHEEL counts them.
 static WHEEL: AtomicI32 = AtomicI32::new(0);
 /// Movement not taken yet, in 1/256 count.
@@ -38,6 +44,21 @@ static EVENTS: AtomicU32 = AtomicU32::new(0);
 /// Whether gameplay wants the pointer locked and hidden (`true` in play, `false` in pause/menus/map).
 pub fn set_cursor_mode(lock: bool) {
     WANT_LOCK.store(lock, Relaxed);
+}
+
+/// The Wayland cursor position inside the window as normalized (0..1, 0..1) and whether it is
+/// currently visible; None when hidden, unfocused, or the output size isn't known yet.
+pub fn cursor_in_client() -> Option<(f32, f32, bool)> {
+    if !FOCUS.load(Relaxed) || !HAS_CURSOR_POS.load(Relaxed) || !CURSOR_VISIBLE.load(Relaxed) {
+        return None;
+    }
+    let (w, h) = (SURFACE_SIZE[0].load(Relaxed), SURFACE_SIZE[1].load(Relaxed));
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let x = (CURSOR_POS[0].load(Relaxed) as f32 / 256.0 / w as f32).clamp(0.0, 1.0);
+    let y = (CURSOR_POS[1].load(Relaxed) as f32 / 256.0 / h as f32).clamp(0.0, 1.0);
+    Some((x, y, true))
 }
 
 /// Whether the game's window has the keyboard focus.
@@ -327,6 +348,7 @@ struct Api {
     keyboard: *const Interface,
     surface: *const Interface,
     region: *const Interface,
+    output: *const Interface,
 }
 
 impl Api {
@@ -363,6 +385,8 @@ struct Wayland {
     enter_serial: u32,
     host_unlocked: bool,
     cursor_hidden: Option<bool>,
+    outputs: [(Proxy, i32, i32, i32); 8],
+    output_count: usize,
     mouse: Mouse,
 }
 
@@ -388,6 +412,7 @@ const SEAT: usize = 2;
 const POINTER: usize = 3;
 const KEYBOARD: usize = 4;
 const RELATIVE: usize = 5;
+const OUTPUT: usize = 6;
 
 /// `zwp_relative_pointer_manager_v1` and `zwp_relative_pointer_v1` (the protocol's XML): not in
 /// libwayland itself. Never freed, like a library's own.
@@ -602,6 +627,7 @@ impl Wayland {
             keyboard = c"wl_keyboard_interface",
             surface = c"wl_surface_interface",
             region = c"wl_region_interface",
+            output = c"wl_output_interface",
         });
         let (manager, relative) = relative_interfaces(api.pointer);
         let (constraints, locked) = constraints_interfaces(api.surface, api.pointer, api.region);
@@ -631,6 +657,8 @@ impl Wayland {
             enter_serial: 0,
             host_unlocked: false,
             cursor_hidden: None,
+            outputs: [(null, 0, 0, 1); 8],
+            output_count: 0,
             mouse: Mouse::default(),
         });
         LISTENER.store(&mut *w as *mut Wayland as usize, Relaxed);
@@ -684,6 +712,8 @@ impl Wayland {
             (self.constraints_interface, 1, 6)
         } else if self.cursor_shape_manager.is_null() && is(c"wp_cursor_shape_manager_v1") {
             (self.cursor_shape_manager_interface, 1, 7)
+        } else if self.output_count < self.outputs.len() && is(c"wl_output") {
+            (self.api.output, 4, 8)
         } else {
             return;
         };
@@ -702,6 +732,11 @@ impl Wayland {
         } else if slot == 7 {
             self.cursor_shape_manager = bound;
             self.init_cursor_shape();
+        } else if slot == 8 {
+            let idx = self.output_count;
+            self.outputs[idx] = (bound, 0, 0, 1);
+            self.output_count += 1;
+            self.listen(bound, OUTPUT);
         } else {
             self.manager = bound;
             self.relative_pointer();
@@ -764,6 +799,7 @@ impl Wayland {
                 let mut a = [u64::from(self.enter_serial), 0, 0, 0];
                 (self.api.marshal)(self.pointer, 0, core::ptr::null(), (self.api.version)(self.pointer), 0, a.as_mut_ptr());
                 self.cursor_hidden = Some(true);
+                CURSOR_VISIBLE.store(false, Relaxed);
                 changed = true;
             }
         } else {
@@ -780,11 +816,53 @@ impl Wayland {
                 let mut a = [u64::from(self.enter_serial), SHAPE_DEFAULT];
                 (self.api.marshal)(self.cursor_shape_device, SET_SHAPE, core::ptr::null(), 1, 0, a.as_mut_ptr());
                 self.cursor_hidden = Some(false);
+                CURSOR_VISIBLE.store(true, Relaxed);
                 changed = true;
             }
         }
         if changed {
             (self.api.flush)(self.display);
+        }
+    }
+
+    fn update_surface_size(&self) {
+        let px = CURSOR_POS[0].load(Relaxed) / 256;
+        let py = CURSOR_POS[1].load(Relaxed) / 256;
+        let mut best = (0i32, 0i32);
+        for &(_, w, h, s) in &self.outputs[..self.output_count] {
+            if w <= 0 || h <= 0 {
+                continue;
+            }
+            let (lw, lh) = (w / s.max(1), h / s.max(1));
+            if best.0 == 0 || ((px >= best.0 || py >= best.1) && lw >= px && lh >= py) {
+                best = (lw, lh);
+            }
+        }
+        if best.0 > 0 && best.1 > 0 {
+            SURFACE_SIZE[0].store(best.0, Relaxed);
+            SURFACE_SIZE[1].store(best.1, Relaxed);
+        }
+    }
+
+    fn on_output(&mut self, proxy: Proxy, event: u32, args: &[Arg]) {
+        const MODE: u32 = 1;
+        const DONE: u32 = 2;
+        const SCALE: u32 = 3;
+        let Some(slot) = self.outputs[..self.output_count].iter_mut().find(|o| o.0 == proxy) else {
+            return;
+        };
+        match event {
+            MODE if (args[0] as u32) & 1 != 0 => {
+                slot.1 = args[1] as u32 as i32;
+                slot.2 = args[2] as u32 as i32;
+                self.update_surface_size();
+            }
+            SCALE => {
+                slot.3 = (args[0] as u32 as i32).max(1);
+                self.update_surface_size();
+            }
+            DONE => self.update_surface_size(),
+            _ => {}
         }
     }
 
@@ -797,6 +875,10 @@ impl Wayland {
             ENTER => {
                 self.enter_serial = args[0] as u32;
                 let surface = args[1] as Proxy;
+                CURSOR_POS[0].store(fixed(args[2]) as i32, Relaxed);
+                CURSOR_POS[1].store(fixed(args[3]) as i32, Relaxed);
+                HAS_CURSOR_POS.store(true, Relaxed);
+                self.update_surface_size();
                 if !self.locked_pointer.is_null() && surface != self.locked_surface {
                     self.api.destroy(core::mem::replace(&mut self.locked_pointer, core::ptr::null_mut()), LOCKED_DESTROY);
                     self.locked_surface = core::ptr::null_mut();
@@ -808,11 +890,16 @@ impl Wayland {
             LEAVE => {
                 self.surface = core::ptr::null_mut();
                 self.cursor_hidden = None;
+                CURSOR_VISIBLE.store(false, Relaxed);
             }
             // A locked pointer never emits wl_pointer::motion, only zwp_relative_pointer_v1::relative_motion.
             // Receiving motion while focused means the host did not lock the pointer (e.g. PengVIn with
             // keyboard_mouse = false), so truekeys can safely manage pointer lock and cursor visibility.
             MOTION if FOCUS.load(Relaxed) => {
+                CURSOR_POS[0].store(fixed(args[1]) as i32, Relaxed);
+                CURSOR_POS[1].store(fixed(args[2]) as i32, Relaxed);
+                HAS_CURSOR_POS.store(true, Relaxed);
+                self.update_surface_size();
                 self.host_unlocked = true;
                 self.sync_cursor();
             }
@@ -986,6 +1073,7 @@ unsafe extern "sysv64" fn dispatch(what: *const c_void, proxy: Proxy, event: u32
         },
         // dx, dy as the mouse sent them (unaccelerated), in 1/256: what Windows calls raw input.
         RELATIVE if event == 0 => moved(fixed(args[4]), fixed(args[5])),
+        OUTPUT => w.on_output(proxy, event, args),
         _ => {}
     }
     0

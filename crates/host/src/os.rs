@@ -289,6 +289,9 @@ pub fn cursor_showing() -> bool {
 /// The mouse cursor in `hwnd`'s client area as a share of its size (0..1 each way, clamped), and
 /// whether the cursor is showing; None when user32 can't tell.
 pub fn cursor_in_client(hwnd: Hwnd) -> Option<(f32, f32, bool)> {
+    if crate::native::on() {
+        return crate::native::pointer::cursor_in_client();
+    }
     let (p, r) = (cursor_pos()?, client_on_screen(hwnd)?);
     let showing = cursor_showing();
     let share = |i: usize| ((p[i] - r[i]) as f32 / (r[i + 2] - r[i]) as f32).clamp(0.0, 1.0);
