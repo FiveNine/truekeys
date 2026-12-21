@@ -70,6 +70,36 @@ static GET_MESSAGE_W: Lazy = Lazy::new("user32.dll", "GetMessageW");
 static GET_RAW_INPUT_DEVICE_LIST: Lazy = Lazy::new("user32.dll", "GetRawInputDeviceList");
 static GET_RAW_INPUT_DEVICE_INFO_W: Lazy = Lazy::new("user32.dll", "GetRawInputDeviceInfoW");
 static WINE_GET_VERSION: Lazy = Lazy::new("ntdll.dll", "wine_get_version");
+static WINE_GET_HOST_VERSION: Lazy = Lazy::new("ntdll.dll", "wine_get_host_version");
+
+/// Whether Wine is running on a Linux host. `wine_get_host_version` names the host OS
+/// ("Linux", "Darwin", ...), which matters because the `/sys` check below uses Linux system
+/// calls: on Wine for macOS those reach the macOS kernel and fault.
+fn wine_host_is_linux() -> bool {
+    let f = WINE_GET_HOST_VERSION.get();
+    if f == 0 {
+        return false;
+    }
+    let mut sysname: *const u8 = core::ptr::null();
+    let mut release: *const u8 = core::ptr::null();
+    // SAFETY: wine_get_host_version(const char **sysname, const char **release).
+    unsafe {
+        let get = core::mem::transmute::<usize, extern "system" fn(*mut *const u8, *mut *const u8)>(f);
+        get(&mut sysname, &mut release);
+    }
+    if sysname.is_null() {
+        return false;
+    }
+    // SAFETY: Wine returns static NUL-terminated strings.
+    let name = unsafe {
+        let mut len = 0usize;
+        while len < 32 && *sysname.add(len) != 0 {
+            len += 1;
+        }
+        core::slice::from_raw_parts(sysname, len)
+    };
+    name.eq_ignore_ascii_case(b"Linux")
+}
 
 /// Whether a PlayStation controller is connected: a gamepad of Sony's among Windows' raw input
 /// devices, or on Linux (PengVIn, Wine) among the kernel's HID devices. False where the host
@@ -80,7 +110,7 @@ pub fn sony_pad_connected() -> bool {
     }
     // PengVIn has no Windows device list; Wine's may show a mapped controller under another maker.
     // Both run on Linux, where the kernel's own list has it (system calls: never on Windows).
-    (crate::native::on() || WINE_GET_VERSION.get() != 0) && crate::native::os::sony_pad_in_sysfs()
+    (crate::native::on() || (WINE_GET_VERSION.get() != 0 && wine_host_is_linux())) && crate::native::os::sony_pad_in_sysfs()
 }
 
 fn sony_pad_in_windows_list() -> bool {
