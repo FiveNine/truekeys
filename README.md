@@ -107,6 +107,31 @@ two files look alike but mean different things, and VODKA stops with an error su
 
 Without the option, `truekeys-run<N>.log` says when VODKA's mode is on.
 
+### Florida Driving Sim (FDS)
+
+[Florida Driving Sim](https://codeberg.org/RobinWithoutBatman/florida-driving-sim) 0.4.0 and later
+load `.dll` mods itself, before the title's entry point, and set `FDS_GAME_IMAGE_BASE`. FDS keeps
+its own FidelityFX/MetalFX HLE, so truekeys does not take the place of any game DLL here: it is a
+plain plugin. Build it with:
+
+```sh
+cargo build --release -p truekeys-runtime --features fds --target-dir target/fds
+```
+
+Put the resulting `truekeys_runtime.dll` in FDS's mods folder as `truekeys.dll`, with
+`input_icons_truekeys.gfx` and `truekeys.ini` beside it, and enable the mod in FDS:
+
+```text
+~/Library/Application Support/Florida Driving Sim/data/mods/truekeys/
+  truekeys.dll
+  truekeys.ini
+  input_icons_truekeys.gfx
+```
+
+Set `FDS_MOUSE_PAD=0` for FDS (in the app on macOS, `LSEnvironment` in
+`Contents/Info.plist` works; FDS's launcher otherwise keeps its own mouse look and cursor capture)
+so truekeys reads the mouse itself.
+
 ### Antivirus warnings
 
 The installer isn't code-signed yet, and a plug-in that stands in for a game DLL, patches the game's
@@ -146,7 +171,8 @@ The runtime uses fixed code addresses of this build. The installer refuses any o
 - Your own copy of the supported `game.exe`.
 - A host that runs it on PC, loads the DLLs the game ships beside its exe (larp, larp-amd and
   whiplash do) and delivers raw mouse input (`WM_INPUT`) to the game's window; or
-  [PengVIn](#pengvin).
+  [PengVIn](#pengvin); or Florida Driving Sim 0.4.0+ with the `fds` plugin build
+  ([FDS](#florida-driving-sim-fds)).
 
 Nothing about the host needs changing. truekeys ignores the controller input the host makes from
 your keyboard and mouse, so keys only do what `truekeys.ini` says. A controller still works: use
@@ -162,6 +188,7 @@ from Linux [cargo-xwin](https://github.com/rust-cross/cargo-xwin).
 ```sh
 cargo build --release -p truekeys-runtime --features standin --target-dir target/standin   # the DLL the installer puts in
 cargo build --release -p truekeys-runtime --features pengvin --target-dir target/pengvin   # the one for PengVIn (Linux installer)
+cargo build --release -p truekeys-runtime --features fds --target-dir target/fds           # the plugin for Florida Driving Sim
 python3 tools/build_icon_library.py                                                        # out/input_icons_truekeys.gfx
 cd installer
 cargo build --release --target x86_64-unknown-linux-gnu                                    # the Linux installer

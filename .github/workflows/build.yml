@@ -27,6 +27,7 @@ jobs:
           cargo build --release
           cargo build --release -p truekeys-runtime --features standin --target-dir target/standin
           cargo build --release -p truekeys-runtime --features pengvin --target-dir target/pengvin
+          cargo build --release -p truekeys-runtime --features fds --target-dir target/fds
       - name: Icon library
         run: python3 tools/build_icon_library.py
       - name: Installer (Linux)
