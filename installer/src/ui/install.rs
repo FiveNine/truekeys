@@ -115,8 +115,8 @@ impl InstallTab {
 
         super::page(ui, 720.0, |ui| {
             super::logo::show(ui, super::logo::Kind::Install);
-            ui.label(RichText::new("Install truekeys").size(22.0).strong());
-            ui.label(theme::muted("Native keyboard and mouse controls. Pick the game folder (the one with the game's .exe), then install. Start the game the way you always do."));
+            ui.label(RichText::new("Instalar o TrueKeys").size(22.0).strong());
+            ui.label(theme::muted("Controles nativos de teclado e mouse. Selecione a pasta do jogo (aquela que contém o arquivo .exe) e clique em instalar. Depois, inicie o jogo normalmente."));
             ui.add_space(12.0);
 
             theme::card().show(ui, |ui| {
@@ -128,7 +128,7 @@ impl InstallTab {
                     if edit.lost_focus() && !self.folder.trim().is_empty() {
                         self.run(Job::Inspect, &ctx);
                     }
-                    if ui.add_enabled(!busy, egui::Button::new("Browse…").min_size(egui::vec2(92.0, 30.0))).clicked() {
+                    if ui.add_enabled(!busy, egui::Button::new("Procurar…").min_size(egui::vec2(92.0, 30.0))).clicked() {
                         if let Some(p) = rfd::FileDialog::new().set_title("The game folder").pick_folder() {
                             self.folder = p.display().to_string();
                             self.log.clear();
@@ -141,7 +141,7 @@ impl InstallTab {
                 if busy {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(theme::muted("Working…"));
+                        ui.label(theme::muted("Processando…"));
                     });
                 } else if let Some(s) = status {
                     match s {
@@ -197,7 +197,7 @@ impl InstallTab {
                 if ui.add_enabled(!busy && can_install, theme::primary(label).min_size(egui::vec2(140.0, 36.0))).clicked() {
                     self.run(Job::Install, &ctx);
                 }
-                if ui.add_enabled(!busy && installed, egui::Button::new("Uninstall").min_size(egui::vec2(110.0, 36.0))).clicked() {
+                if ui.add_enabled(!busy && installed, egui::Button::new("Desinstalar").min_size(egui::vec2(110.0, 36.0))).clicked() {
                     self.run(Job::Uninstall, &ctx);
                 }
             });
