@@ -24,13 +24,13 @@ impl Category {
 
     pub fn name(self) -> &'static str {
         match self {
-            Category::Move => "Movement",
-            Category::Action => "Actions",
-            Category::Combat => "Combat",
-            Category::Vehicle => "Vehicle",
-            Category::Camera => "Camera and HUD",
-            Category::Menu => "Menus and UI",
-            Category::Other => "Other",
+            Category::Move => "Movimento",
+            Category::Action => "Ações",
+            Category::Combat => "Combate",
+            Category::Vehicle => "Veículos",
+            Category::Camera => "Câmera e HUD",
+            Category::Menu => "Menus e interface",
+            Category::Other => "Outros",
         }
     }
 
