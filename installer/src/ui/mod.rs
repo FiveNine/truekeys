@@ -410,11 +410,11 @@ impl App {
                 }
                 let folder = !self.shared.settings.game_folder.trim().is_empty();
                 if self.shared.running {
-                    theme::pill(ui, "Game running", theme::GOOD).on_hover_text("Saved changes go live in the game within a second.");
+                    theme::pill(ui, "Jogo em execução", theme::GOOD).on_hover_text("As alterações salvas entram em vigor no jogo em menos de um segundo.");
                 } else if folder {
-                    theme::pill(ui, "Game closed", theme::FAINT);
+                    theme::pill(ui, "Jogo fechado", theme::FAINT);
                 } else {
-                    theme::pill(ui, "No game folder", theme::WARN);
+                    theme::pill(ui, "Nenhuma pasta de jogo", theme::WARN);
                 }
             });
         });
@@ -438,9 +438,9 @@ impl App {
         }
         egui::Modal::new(egui::Id::new("confirm-close")).show(ctx, |ui| {
             ui.set_width(380.0);
-            ui.label(RichText::new("Save your changes?").size(18.0).strong());
+            ui.label(RichText::new("Salvar suas alterações?").size(18.0).strong());
             ui.add_space(4.0);
-            ui.label(theme::muted("Your bindings have changes that aren't in truekeys.ini yet."));
+            ui.label(theme::muted("Suas configurações têm alterações que ainda não foram salvas em truekeys.ini."));
             ui.add_space(14.0);
             ui.horizontal(|ui| {
                 if ui.add(theme::primary("Save and close")).clicked() {
