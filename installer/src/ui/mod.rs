@@ -78,12 +78,12 @@ impl Shared {
     /// `profile`: the profile this applies, which becomes the active one.
     pub fn apply(&mut self, text: String, label: &str, profile: Option<String>) {
         if self.job.is_some() {
-            self.toast("Aguarde: o último salvamento ainda não terminou.", false);
+            self.toast("Wait a moment: the last save isn't finished.", false);
             return;
         }
         let folder = self.settings.game_folder.trim();
         if folder.is_empty() {
-            self.toast("Primeiro escolha a pasta do jogo (aba Instalar).", false);
+            self.toast("Choose the game folder first (Install tab).", false);
             return;
         }
         let req = Request {
@@ -167,7 +167,7 @@ impl Shared {
     pub fn hotkey_problem(&self, text: &str) -> Option<String> {
         let h = self.hotkeys.as_ref()?;
         if !h.available() && !text.is_empty() {
-            return Some("Os atalhos globais não estão disponíveis aqui (no Linux, precisam do X11 ou XWayland).".into());
+            return Some("Hotkeys aren't available here (Linux: they need X11 or XWayland).".into());
         }
         h.failed.get(text).cloned()
     }
@@ -181,7 +181,7 @@ impl Shared {
         let Some(p) = self.profiles.get(id).cloned() else { return };
         match self.profiles.text(id) {
             Some(text) => self.apply(text, &p.name, Some(p.id)),
-            None => self.toast(format!("Não foi possível ler a predefinição {}.", p.name), false),
+            None => self.toast(format!("Couldn't read the preset {}.", p.name), false),
         }
     }
 
@@ -198,10 +198,10 @@ impl Shared {
     pub fn restore_latest(&mut self) {
         match backups::list(&self.backups_dir()).first() {
             Some(b) => match files::read_text(&b.path) {
-                Some(text) => self.apply(text, "Último backup", None),
-                None => self.toast("Não foi possível ler o backup mais recente.", false),
+                Some(text) => self.apply(text, "Last backup", None),
+                None => self.toast("Couldn't read the newest backup.", false),
             },
-            None => self.toast("Ainda não há nenhum backup para restaurar.", false),
+            None => self.toast("There's no backup to go back to yet.", false),
         }
     }
 
@@ -212,7 +212,7 @@ impl Shared {
                 Action::Profile(id) => self.apply_profile(&id),
                 Action::Cycle => match self.profiles.next_after(&self.settings.active_profile).map(|p| p.id.clone()) {
                     Some(id) => self.apply_profile(&id),
-                    None => self.toast("Não há perfis disponíveis para alternar.", false),
+                    None => self.toast("There are no profiles to switch between.", false),
                 },
                 Action::Restore => self.restore_latest(),
             }
@@ -227,7 +227,7 @@ impl Shared {
         if self.was_running != Some(self.running) {
             let first = self.was_running.is_none();
             if !first {
-                self.toast(if self.running { "O jogo foi iniciado." } else { "O jogo foi fechado." }, true);
+                self.toast(if self.running { "The game started." } else { "The game closed." }, true);
             }
             self.was_running = Some(self.running);
             if !self.running {
@@ -238,7 +238,7 @@ impl Shared {
 
     pub fn save_settings(&mut self) {
         if let Err(e) = self.settings.save(&self.data_dir) {
-            self.toast(format!("Não foi possível salvar as configurações do aplicativo: {e}"), false);
+            self.toast(format!("Couldn't save the app's settings: {e}"), false);
         }
     }
 
@@ -397,7 +397,7 @@ impl App {
             ui.add_space(4.0);
             logo::show(ui, logo::Kind::Bar).on_hover_text(format!("truekeys {}", env!("CARGO_PKG_VERSION")));
             ui.add_space(16.0);
-            for (tab, name) in [(Tab::Install, "Instalar"), (Tab::Bindings, "Controles"), (Tab::Settings, "Configurações")] {
+            for (tab, name) in [(Tab::Install, "Install"), (Tab::Bindings, "Bindings"), (Tab::Settings, "Settings")] {
                 if tab_button(ui, name, self.tab == tab).clicked() {
                     self.tab = tab;
                 }
@@ -410,11 +410,11 @@ impl App {
                 }
                 let folder = !self.shared.settings.game_folder.trim().is_empty();
                 if self.shared.running {
-                    theme::pill(ui, "Jogo em execução", theme::GOOD).on_hover_text("As alterações salvas entram em vigor no jogo em até um segundo.");
+                    theme::pill(ui, "Game running", theme::GOOD).on_hover_text("Saved changes go live in the game within a second.");
                 } else if folder {
-                    theme::pill(ui, "Jogo fechado", theme::FAINT);
+                    theme::pill(ui, "Game closed", theme::FAINT);
                 } else {
-                    theme::pill(ui, "Nenhuma pasta de jogo", theme::WARN);
+                    theme::pill(ui, "No game folder", theme::WARN);
                 }
             });
         });
@@ -438,22 +438,22 @@ impl App {
         }
         egui::Modal::new(egui::Id::new("confirm-close")).show(ctx, |ui| {
             ui.set_width(380.0);
-            ui.label(RichText::new("Salvar suas alterações?").size(18.0).strong());
+            ui.label(RichText::new("Save your changes?").size(18.0).strong());
             ui.add_space(4.0);
-            ui.label(theme::muted("Seus controles têm alterações que ainda não foram salvas em truekeys.ini."));
+            ui.label(theme::muted("Your bindings have changes that aren't in truekeys.ini yet."));
             ui.add_space(14.0);
             ui.horizontal(|ui| {
-                if ui.add(theme::primary("Salvar e fechar")).clicked() {
+                if ui.add(theme::primary("Save and close")).clicked() {
                     self.bindings.save(&mut self.shared);
                     self.closing = true;
                     self.confirm_close = false;
                 }
-                if ui.button("Fechar sem salvar").clicked() {
+                if ui.button("Close without saving").clicked() {
                     self.closing = true;
                     self.confirm_close = false;
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
-                if ui.button("Continuar editando").clicked() {
+                if ui.button("Keep editing").clicked() {
                     self.confirm_close = false;
                 }
             });
