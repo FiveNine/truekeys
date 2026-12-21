@@ -34,7 +34,7 @@ pub fn describe(s: &Status) -> (String, bool) {
 enum Job {
     Inspect,
     Install,
-    Desinstalar,
+    Uninstall,
 }
 
 /// A finished job: the folder's status after it, and its log.
@@ -75,7 +75,7 @@ impl InstallTab {
             let error = match job {
                 Job::Inspect => None,
                 Job::Install => core::install(&dir, on_pengvin, on_vodka, config, &mut log).err(),
-                Job::Desinstalar => core::uninstall(&dir, config, &mut log).err(),
+                Job::Uninstall => core::uninstall(&dir, config, &mut log).err(),
             };
             let status = core::inspect(&dir).map_err(|e| format!("Can't read {}: {e}", dir.display()));
             let _ = tx.send(Done { status, log, error });
@@ -115,8 +115,8 @@ impl InstallTab {
 
         super::page(ui, 720.0, |ui| {
             super::logo::show(ui, super::logo::Kind::Install);
-            ui.label(RichText::new("Instalar o TrueKeys").size(22.0).strong());
-            ui.label(theme::muted("Controles nativos de teclado e mouse. Selecione a pasta do jogo (aquela que contém o arquivo .exe) e clique em instalar. Depois, inicie o jogo normalmente."));
+            ui.label(RichText::new("Install truekeys").size(22.0).strong());
+            ui.label(theme::muted("Native keyboard and mouse controls. Pick the game folder (the one with the game's .exe), then install. Start the game the way you always do."));
             ui.add_space(12.0);
 
             theme::card().show(ui, |ui| {
@@ -128,7 +128,7 @@ impl InstallTab {
                     if edit.lost_focus() && !self.folder.trim().is_empty() {
                         self.run(Job::Inspect, &ctx);
                     }
-                    if ui.add_enabled(!busy, egui::Button::new("Procurar…").min_size(egui::vec2(92.0, 30.0))).clicked() {
+                    if ui.add_enabled(!busy, egui::Button::new("Browse…").min_size(egui::vec2(92.0, 30.0))).clicked() {
                         if let Some(p) = rfd::FileDialog::new().set_title("The game folder").pick_folder() {
                             self.folder = p.display().to_string();
                             self.log.clear();
@@ -141,7 +141,7 @@ impl InstallTab {
                 if busy {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(theme::muted("Processando…"));
+                        ui.label(theme::muted("Working…"));
                     });
                 } else if let Some(s) = status {
                     match s {
@@ -149,7 +149,7 @@ impl InstallTab {
                             let (text, good) = describe(s);
                             status_line(ui, &text, if good { theme::GOOD } else { theme::WARN });
                             if !s.patched_copies.is_empty() {
-                                status_line(ui, "An older truekeys (a patched copy of the game) is here; it isn't needed any more. Desinstalar removes it.", theme::WARN);
+                                status_line(ui, "An older truekeys (a patched copy of the game) is here; it isn't needed any more. Uninstall removes it.", theme::WARN);
                             }
                         }
                         Err(e) => status_line(ui, e, theme::BAD),
@@ -197,14 +197,14 @@ impl InstallTab {
                 if ui.add_enabled(!busy && can_install, theme::primary(label).min_size(egui::vec2(140.0, 36.0))).clicked() {
                     self.run(Job::Install, &ctx);
                 }
-                if ui.add_enabled(!busy && installed, egui::Button::new("Desinstalar").min_size(egui::vec2(110.0, 36.0))).clicked() {
-                    self.run(Job::Desinstalar, &ctx);
+                if ui.add_enabled(!busy && installed, egui::Button::new("Uninstall").min_size(egui::vec2(110.0, 36.0))).clicked() {
+                    self.run(Job::Uninstall, &ctx);
                 }
             });
 
             if !self.log.is_empty() {
                 ui.add_space(16.0);
-                egui::CollapsingHeader::new(theme::muted("O que foi feito")).default_open(true).show(ui, |ui| {
+                egui::CollapsingHeader::new(theme::muted("What it did")).default_open(true).show(ui, |ui| {
                     egui::Frame::new().fill(theme::CAP_OFF).corner_radius(8).inner_margin(12).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         egui::ScrollArea::vertical().max_height(200.0).stick_to_bottom(true).show(ui, |ui| {
