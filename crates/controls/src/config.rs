@@ -221,6 +221,8 @@ pub struct Config {
     /// The game runs under VODKA (set by the installer's VODKA option): its own keyboard and
     /// mouse mode is switched off in the bindings file it uses (vodka.rs).
     pub vodka: bool,
+    /// Switches overlay mode (overlay.rs) on and off; None: no key.
+    pub overlay_key: Option<u16>,
     /// Actions whose analog value the meter scales whatever presses them (native keys too).
     /// `*level` targets use the meter as their value already.
     pub pressure_actions: Vec<String>,
@@ -263,7 +265,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { sections: Vec::new(), aim_key: None, tap_ms: 120, hold_ms: 220, wheel_ms: 120, wheel_gap_ms: 130, host_pad: HostPad::Auto, log: false, log_reads: false, pressure_key: Some(0xA4), pressure_counts: 500.0, pressure_note: true, vodka: false, pressure_actions: Vec::new(), map_pan_speed: 600.0, map_cursor_speed: 1.0, map_click_slop: 30, write_watch: false, map_drag_invert: false, map_wheel_invert: false, write_actions: Vec::new(), snap_action: None, caller_action: None, watch_action: None, scan_action: None, rebind: Vec::new(), memscan_action: None, rebind_copy: Vec::new(), native_actions: Vec::new(), keybind: Vec::new(), kinds: Vec::new(), mouse: Mouse::default() }
+        Config { sections: Vec::new(), aim_key: None, tap_ms: 120, hold_ms: 220, wheel_ms: 120, wheel_gap_ms: 130, host_pad: HostPad::Auto, log: false, log_reads: false, pressure_key: Some(0xA4), pressure_counts: 500.0, pressure_note: true, vodka: false, overlay_key: None, pressure_actions: Vec::new(), map_pan_speed: 600.0, map_cursor_speed: 1.0, map_click_slop: 30, write_watch: false, map_drag_invert: false, map_wheel_invert: false, write_actions: Vec::new(), snap_action: None, caller_action: None, watch_action: None, scan_action: None, rebind: Vec::new(), memscan_action: None, rebind_copy: Vec::new(), native_actions: Vec::new(), keybind: Vec::new(), kinds: Vec::new(), mouse: Mouse::default() }
     }
 }
 
@@ -672,6 +674,8 @@ impl Config {
             }
             "pressure_key" if value.is_empty() => self.pressure_key = None,
             "pressure_key" => self.pressure_key = Some(key_code(value).ok_or_else(|| alloc::format!("unknown key {value}"))?),
+            "overlay_key" if value.is_empty() => self.overlay_key = None,
+            "overlay_key" => self.overlay_key = Some(key_code(value).ok_or_else(|| alloc::format!("unknown key {value}"))?),
             "pressure_counts" => {
                 self.pressure_counts = value.parse::<f32>().ok().filter(|v| v.is_finite() && (20.0..=20_000.0).contains(v)).ok_or_else(|| alloc::format!("{key}: expected 20-20000 mouse counts"))?
             }
@@ -1164,6 +1168,8 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
         assert!(!Config::parse("[options]\npressure_note = off\n").0.pressure_note);
         assert!(!c.vodka, "off unless the installer's VODKA option set it");
         assert!(Config::parse("[options]\nvodka = on\n").0.vodka);
+        assert_eq!(Config::parse("[options]\noverlay_key = F6\n").0.overlay_key, Some(0x75));
+        assert_eq!(Config::parse("[options]\noverlay_key =\n").0.overlay_key, None);
         let (c, _) = Config::parse("[options]\npressure_key =\n");
         assert_eq!(c.pressure_key, None);
         let (_, notes) = Config::parse("[options]\npressure_counts = 0\n");

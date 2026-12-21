@@ -305,6 +305,24 @@ unsafe fn row(count: u32, rows: *const Row, index: u32, state: *const u8, counte
             learn::source(state as usize, src);
         }
     }
+    // Overlay mode: every action is let go, with nothing in its history.
+    if crate::overlay::on() {
+        let mut copy = original.read_unaligned();
+        copy[..4].fill(0);
+        let cell = &CELLS[CELL_AT.fetch_add(1, Ordering::Relaxed) % CELLS.len()];
+        let out = cell.0.get();
+        let ring = &mut (*out).ring;
+        ring[..3].fill(0);
+        let ptr = ring.as_ptr() as u64;
+        copy[6] = (RING + 1) as u32;
+        copy[7] = 1;
+        copy[8] = ptr as u32;
+        copy[9] = (ptr >> 32) as u32;
+        copy[10] = 0;
+        copy[11] = 0;
+        (*out).row = copy;
+        return out.cast::<Row>().cast_const();
+    }
     let pressure = pressure_for(state as usize);
     let Some(slot) = find_slot(state as usize) else {
         // A pressure action the mod doesn't drive (a native key): its values scaled, the rest
@@ -369,6 +387,9 @@ unsafe fn row(count: u32, rows: *const Row, index: u32, state: *const u8, counte
 // --- Pressed bit ---------------------------------------------------------------------------
 
 unsafe extern "system" fn digital_press(action: *const u8) -> bool {
+    if crate::overlay::on() {
+        return false;
+    }
     let base = BASE.load(Ordering::Relaxed);
     let native: unsafe extern "system" fn(*const u8) -> bool = core::mem::transmute(base + DIGITAL_PRESS as usize);
     if native(action) {
