@@ -397,7 +397,7 @@ impl App {
             ui.add_space(4.0);
             logo::show(ui, logo::Kind::Bar).on_hover_text(format!("truekeys {}", env!("CARGO_PKG_VERSION")));
             ui.add_space(16.0);
-            for (tab, name) in [(Tab::Install, "Install"), (Tab::Bindings, "Bindings"), (Tab::Settings, "Settings")] {
+            for (tab, name) in [(Tab::Install, "Instalar"), (Tab::Bindings, "Controles"), (Tab::Settings, "Configurações")] {
                 if tab_button(ui, name, self.tab == tab).clicked() {
                     self.tab = tab;
                 }
