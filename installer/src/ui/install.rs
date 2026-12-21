@@ -1,4 +1,4 @@
-//! The Install tab: pick the game folder, install, update or uninstall truekeys.
+//! The Instalar tab: pick the game folder, install, update or uninstall truekeys.
 
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -12,29 +12,29 @@ use crate::pengvin;
 /// A status in words, and whether it is good news.
 pub fn describe(s: &Status) -> (String, bool) {
     let Some(game) = &s.game else {
-        return ("No supported game exe in this folder. Pick the folder that has the game's .exe.".into(), false);
+        return ("Não foi encontrado um executável de jogo compatível nesta pasta. Escolha a pasta que contém o arquivo .exe do jogo.".into(), false);
     };
     let game = core::file_name(game);
     let pengvin = match (s.pengvin(), s.vodka) {
-        (true, true) => " It is set up for PengVIn and VODKA too.",
-        (true, false) => " It is set up for PengVIn too.",
-        (false, true) => " It is set up for VODKA too.",
+        (true, true) => " Também está configurado para PengVIn e VODKA.",
+        (true, false) => " Também está configurado para PengVIn.",
+        (false, true) => " Também está configurado para VODKA.",
         (false, false) => "",
     };
     match s.loader {
-        Loader::Truekeys { current: true } => (format!("truekeys is installed and up to date ({game}).{pengvin}"), true),
-        Loader::Truekeys { current: false } => (format!("An older truekeys is installed ({game}). Update to this version.{pengvin}"), true),
-        Loader::Original => (format!("Supported game found ({game}). Ready to install."), true),
-        Loader::Missing if s.original_kept => (format!("Supported game found ({game}). Ready to install."), true),
-        Loader::Missing => (format!("The game's {} is missing: restore the game's files first.", core::LOADER), false),
-        Loader::Unknown => (format!("{} here isn't the game's own (another mod?). Put the game's file back first.", core::LOADER), false),
+        Loader::Truekeys { current: true } => (format!("O truekeys está instalado e atualizado ({game}).{pengvin}"), true),
+        Loader::Truekeys { current: false } => (format!("Uma versão antiga do truekeys está instalada ({game}). Atualize para esta versão.{pengvin}"), true),
+        Loader::Original => (format!("Jogo compatível encontrado ({game}). Pronto para instalar."), true),
+        Loader::Missing if s.original_kept => (format!("Jogo compatível encontrado ({game}). Pronto para instalar."), true),
+        Loader::Missing => (format!("Está faltando o arquivo {} do jogo: restaure os arquivos originais primeiro.", core::LOADER), false),
+        Loader::Unknown => (format!("O arquivo {} encontrado aqui não é o original do jogo (talvez seja de outro mod?). Restaure o arquivo original primeiro.", core::LOADER), false),
     }
 }
 
 enum Job {
     Inspect,
-    Install,
-    Uninstall,
+    Instalar,
+    Desinstalar,
 }
 
 /// A finished job: the folder's status after it, and its log.
@@ -44,7 +44,7 @@ struct Done {
     error: Option<String>,
 }
 
-pub struct InstallTab {
+pub struct InstalarTab {
     folder: String,
     /// Set up for PengVIn too, once the user has picked (shown on Linux). Until then: as the folder
     /// has it.
@@ -57,9 +57,9 @@ pub struct InstallTab {
     started: bool,
 }
 
-impl InstallTab {
+impl InstalarTab {
     pub fn new() -> Self {
-        InstallTab { folder: String::new(), pengvin: None, vodka: None, status: None, log: Vec::new(), busy: None, started: false }
+        InstalarTab { folder: String::new(), pengvin: None, vodka: None, status: None, log: Vec::new(), busy: None, started: false }
     }
 
     fn run(&mut self, job: Job, ctx: &egui::Context) {
@@ -74,10 +74,10 @@ impl InstallTab {
             let config = config.as_deref();
             let error = match job {
                 Job::Inspect => None,
-                Job::Install => core::install(&dir, on_pengvin, on_vodka, config, &mut log).err(),
-                Job::Uninstall => core::uninstall(&dir, config, &mut log).err(),
+                Job::Instalar => core::install(&dir, on_pengvin, on_vodka, config, &mut log).err(),
+                Job::Desinstalar => core::uninstall(&dir, config, &mut log).err(),
             };
-            let status = core::inspect(&dir).map_err(|e| format!("Can't read {}: {e}", dir.display()));
+            let status = core::inspect(&dir).map_err(|e| format!("Não foi possível ler {}: {e}", dir.display()));
             let _ = tx.send(Done { status, log, error });
             ctx.request_repaint();
         });
@@ -105,8 +105,8 @@ impl InstallTab {
                 if !done.log.is_empty() || done.error.is_some() {
                     self.log = done.log;
                     if let Some(e) = done.error {
-                        shared.toast(format!("Stopped: {e}"), false);
-                        self.log.push(format!("Stopped: {e}"));
+                        shared.toast(format!("Interrompido: {e}"), false);
+                        self.log.push(format!("Interrompido: {e}"));
                     }
                 }
             }
@@ -114,22 +114,22 @@ impl InstallTab {
         let busy = self.busy.is_some();
 
         super::page(ui, 720.0, |ui| {
-            super::logo::show(ui, super::logo::Kind::Install);
-            ui.label(RichText::new("Install truekeys").size(22.0).strong());
-            ui.label(theme::muted("Native keyboard and mouse controls. Pick the game folder (the one with the game's .exe), then install. Start the game the way you always do."));
+            super::logo::show(ui, super::logo::Kind::Instalar);
+            ui.label(RichText::new("Instalar o truekeys").size(22.0).strong());
+            ui.label(theme::muted("Controles nativos de teclado e mouse. Escolha a pasta do jogo (a que contém o arquivo .exe) e instale. Depois, inicie o jogo normalmente."));
             ui.add_space(12.0);
 
             theme::card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                theme::title(ui, "Game folder", None);
+                theme::title(ui, "Pasta do jogo", None);
                 ui.horizontal(|ui| {
                     let w = ui.available_width() - 100.0;
-                    let edit = ui.add_enabled(!busy, egui::TextEdit::singleline(&mut self.folder).hint_text("The folder with the game's .exe").desired_width(w).margin(egui::vec2(8.0, 6.0)));
+                    let edit = ui.add_enabled(!busy, egui::TextEdit::singleline(&mut self.folder).hint_text("A pasta que contém o arquivo .exe do jogo").desired_width(w).margin(egui::vec2(8.0, 6.0)));
                     if edit.lost_focus() && !self.folder.trim().is_empty() {
                         self.run(Job::Inspect, &ctx);
                     }
-                    if ui.add_enabled(!busy, egui::Button::new("Browse…").min_size(egui::vec2(92.0, 30.0))).clicked() {
-                        if let Some(p) = rfd::FileDialog::new().set_title("The game folder").pick_folder() {
+                    if ui.add_enabled(!busy, egui::Button::new("Procurar…").min_size(egui::vec2(92.0, 30.0))).clicked() {
+                        if let Some(p) = rfd::FileDialog::new().set_title("Pasta do jogo").pick_folder() {
                             self.folder = p.display().to_string();
                             self.log.clear();
                             self.run(Job::Inspect, &ctx);
@@ -141,7 +141,7 @@ impl InstallTab {
                 if busy {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(theme::muted("Working…"));
+                        ui.label(theme::muted("Processando…"));
                     });
                 } else if let Some(s) = status {
                     match s {
@@ -149,7 +149,7 @@ impl InstallTab {
                             let (text, good) = describe(s);
                             status_line(ui, &text, if good { theme::GOOD } else { theme::WARN });
                             if !s.patched_copies.is_empty() {
-                                status_line(ui, "An older truekeys (a patched copy of the game) is here; it isn't needed any more. Uninstall removes it.", theme::WARN);
+                                status_line(ui, "Há uma versão antiga do truekeys (uma cópia modificada do jogo) aqui. Ela não é mais necessária; desinstalar irá removê-la.", theme::WARN);
                             }
                         }
                         Err(e) => status_line(ui, e, theme::BAD),
@@ -162,18 +162,18 @@ impl InstallTab {
             let can_install = st.is_some_and(|s| s.game.is_some() && describe(s).1);
             let installed = st.is_some_and(Status::anything);
             let label = match st {
-                Some(s) if s.up_to_date() => "Reinstall",
-                Some(s) if s.installed() => "Update",
-                _ => "Install",
+                Some(s) if s.up_to_date() => "Reinstalar",
+                Some(s) if s.installed() => "Atualizar",
+                _ => "Instalar",
             };
 
             theme::card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                theme::title(ui, "Your host", Some("Only if it applies to you: other hosts need nothing."));
+                theme::title(ui, "Seu ambiente", Some("Marque somente se isso se aplicar a você; outros ambientes não precisam de configuração."));
                 #[cfg(not(windows))]
                 {
                     let mut on = self.pengvin.unwrap_or(st.is_some_and(|s| s.pengvin()));
-                    theme::row(ui, "I use PengVIn (native Linux)", Some("Adds a second file and switches PengVIn's own keyboard and mouse mode off in its config.toml."), |ui| {
+                    theme::row(ui, "Eu uso PengVIn (Linux nativo)", Some("Adiciona um segundo arquivo e desativa o modo próprio de teclado e mouse do PengVIn no arquivo config.toml."), |ui| {
                         ui.add_enabled_ui(!busy, |ui| {
                             if theme::toggle(ui, &mut on).changed() {
                                 self.pengvin = Some(on);
@@ -183,7 +183,7 @@ impl InstallTab {
                     theme::divider(ui);
                 }
                 let mut on = self.vodka.unwrap_or(st.is_some_and(|s| s.vodka));
-                theme::row(ui, "I use VODKA", Some("Switches VODKA's own keyboard and mouse mode off, so truekeys' keys are the only ones."), |ui| {
+                theme::row(ui, "Eu uso VODKA", Some("Desativa o modo próprio de teclado e mouse do VODKA, para que somente as teclas do truekeys sejam usadas."), |ui| {
                     ui.add_enabled_ui(!busy, |ui| {
                         if theme::toggle(ui, &mut on).changed() {
                             self.vodka = Some(on);
@@ -195,16 +195,16 @@ impl InstallTab {
 
             ui.horizontal(|ui| {
                 if ui.add_enabled(!busy && can_install, theme::primary(label).min_size(egui::vec2(140.0, 36.0))).clicked() {
-                    self.run(Job::Install, &ctx);
+                    self.run(Job::Instalar, &ctx);
                 }
-                if ui.add_enabled(!busy && installed, egui::Button::new("Uninstall").min_size(egui::vec2(110.0, 36.0))).clicked() {
-                    self.run(Job::Uninstall, &ctx);
+                if ui.add_enabled(!busy && installed, egui::Button::new("Desinstalar").min_size(egui::vec2(110.0, 36.0))).clicked() {
+                    self.run(Job::Desinstalar, &ctx);
                 }
             });
 
             if !self.log.is_empty() {
                 ui.add_space(16.0);
-                egui::CollapsingHeader::new(theme::muted("What it did")).default_open(true).show(ui, |ui| {
+                egui::CollapsingHeader::new(theme::muted("O que foi feito")).default_open(true).show(ui, |ui| {
                     egui::Frame::new().fill(theme::CAP_OFF).corner_radius(8).inner_margin(12).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         egui::ScrollArea::vertical().max_height(200.0).stick_to_bottom(true).show(ui, |ui| {
