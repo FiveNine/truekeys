@@ -41,6 +41,7 @@ mod weapons;
 #[cfg(not(test))]
 mod srclookup;
 mod worldmap;
+mod pause_scroll;
 mod fishing;
 #[cfg_attr(test, allow(dead_code))]
 mod pool;
@@ -445,6 +446,7 @@ mod game {
         /// The world map (worldmap.rs): open last tick, when the last pan step was, the left
         /// button held on it, how far the mouse moved since (counts), whether that is a drag.
         map_open: bool,
+        pause_tab: bool,
         map_pan_run: Option<(i32, i32, u64)>,
         map_step_ms: u64,
         map_button: bool,
@@ -2010,7 +2012,22 @@ mod game {
         }
         // The world map (worldmap.rs): movement keys pan it, the wheel zooms it, a left-button drag pans
         // it; a left click without a drag does what [menu] says (accept: a waypoint).
-        let on_map = state == "menu" && k.installed_map && crate::worldmap::open(now, 300);
+        // The map camera may still be running behind the character page.
+        let watch_tabs = state == "menu" && focus.is_some() && !pad_mode;
+        hooks::learn::set_tracking(hooks::learn::PAUSE_READS, watch_tabs);
+        let pause_tab = watch_tabs && crate::pause_scroll::active(hooks::learn::read_within);
+        let on_map = state == "menu" && !pause_tab && k.installed_map && crate::worldmap::open(now, 300);
+        if pause_tab != k.pause_tab {
+            // A queued notch belongs to the old screen. Never let it select
+            // a weapon, or scroll the page just opened by the player.
+            if wheel == 0 {
+                k.wheel_until = [0; 2];
+                k.wheel_queue = 0;
+                k.wheel_next = 0;
+                held.retain(|&code| !matches!(code, config::WHEEL_UP | config::WHEEL_DOWN));
+            }
+            k.pause_tab = pause_tab;
+        }
         let mut map_click: Option<u16> = None;
         if on_map && !k.map_open {
             crate::worldmap::reset_cursor();
@@ -2454,6 +2471,11 @@ mod game {
 
         // Add up what the held keys drive.
         let mut values: BTreeMap<usize, f32> = BTreeMap::new();
+        if pause_tab && !minigame && !phone_here {
+            if let Some(value) = crate::pause_scroll::axis(&k.cfg, &chain, &held) {
+                values.insert(crate::pause_scroll::RIGHT_Y, value);
+            }
+        }
         if rev {
             values.insert(0x0A5, k.throttle); // VEH_ACCELERATE
             values.insert(0x125, k.throttle); // VEH_CAR_ACCELERATE
@@ -3854,6 +3876,7 @@ mod game {
                 toggled: Vec::new(),
                 tap_hold: crate::tap_hold::TapHold::default(),
                 map_open: false,
+                pause_tab: false,
                 map_pan_run: None,
                 map_step_ms: 0,
                 map_button: false,
