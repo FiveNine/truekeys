@@ -31,6 +31,7 @@ mod meter;
 #[cfg_attr(test, allow(dead_code))]
 mod meditation;
 mod meter_font;
+mod runfiles;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod toast;
 mod ui;
@@ -127,35 +128,66 @@ mod game {
     const INI: &str = "truekeys.ini";
     static DEFAULT_INI: &str = include_str!("../../../config/truekeys.ini");
 
+    /// The run log, `truekeys-run<N>.log`. Written only with `log = on` in truekeys.ini: until the
+    /// file has been read, lines wait in memory; `log = off` (the default) drops them and writes
+    /// nothing. With it on, each run makes a new file and only the newest [`RUN_LOGS_KEPT`] stay.
     struct Log {
         file: Option<File>,
         buf: String,
         t0: u64,
+        mode: LogMode,
     }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum LogMode {
+        /// truekeys.ini not read yet: lines are kept (up to [`LOG_WAIT_MAX`] bytes).
+        Waiting,
+        On,
+        Off,
+    }
+
+    use crate::runfiles::{next_run_log, status_text, LOG_WAIT_MAX};
 
     impl Log {
         fn open() -> Log {
-            let dir = sys::exe_dir();
-            let mut run = 1;
-            while run < 9999
-                && sys::file_attributes(&WidePath::join(&[&dir], &alloc::format!("truekeys-run{run}.log"))).is_some()
-            {
-                run += 1;
+            Log { file: None, buf: String::new(), t0: sys::now_ms(), mode: LogMode::Waiting }
+        }
+        /// `log = on` / `off` from truekeys.ini (read again on every change, so it can be switched
+        /// while the game runs).
+        fn set_enabled(&mut self, on: bool) {
+            match (on, self.mode) {
+                (true, LogMode::On) | (false, LogMode::Off) => {}
+                (true, _) => {
+                    let dir = sys::exe_dir();
+                    let (run, old) = next_run_log(&sys::file_names(&dir, "truekeys-run*.log"));
+                    for n in old {
+                        sys::delete_file(&WidePath::join(&[&dir], &alloc::format!("truekeys-run{n}.log")));
+                    }
+                    self.file = File::create(&WidePath::join(&[&dir], &alloc::format!("truekeys-run{run}.log")));
+                    self.mode = LogMode::On;
+                }
+                (false, _) => {
+                    self.file = None;
+                    self.buf.clear();
+                    self.mode = LogMode::Off;
+                }
             }
-            let file = File::create(&WidePath::join(&[&dir], &alloc::format!("truekeys-run{run}.log")));
-            Log { file, buf: String::new(), t0: sys::now_ms() }
         }
         fn line(&mut self, s: &str) {
+            if self.mode == LogMode::Off || (self.mode == LogMode::Waiting && self.buf.len() > LOG_WAIT_MAX) {
+                return;
+            }
             let t = sys::now_ms().saturating_sub(self.t0);
             let _ = write!(self.buf, "{:>8}.{:03} {}\n", t / 1000, t % 1000, s);
         }
         fn flush(&mut self) {
-            if self.buf.is_empty() {
+            if self.buf.is_empty() || self.mode == LogMode::Waiting {
                 return;
             }
+            // No FlushFileBuffers: the system keeps written data even if the game crashes, and
+            // forcing it to disk every frame is what made logging cost frame time.
             if let Some(f) = self.file.as_mut() {
                 f.write(self.buf.as_bytes());
-                f.flush();
             }
             self.buf.clear();
         }
@@ -488,6 +520,10 @@ mod game {
         hashes: Vec<u32>,
         cfg: Config,
         cfg_stamp: Option<(u64, u64)>,
+        /// truekeys-status.txt: its text, how many times the file was read, when it is next written.
+        status: String,
+        status_loads: u32,
+        status_at: u64,
         cfg_check_at: u64,
         keys: Vec<u16>,
         map_pan_keys: [Option<u16>; 4],
@@ -518,6 +554,11 @@ mod game {
         /// pool.rs: the cue ball is being placed; the shot's view; "adjust cue" in it and the mouse
         /// as its stick; the last tick; since when the reads are watched.
         pool_ball: bool,
+        /// weapons.rs: the right hand's item and whether it is a firearm; [melee] is in front.
+        hand: Option<((u64, u64), bool)>,
+        hand_raw: Option<Option<(u64, u64)>>,
+        hand_dumped: Vec<(u64, u64)>,
+        melee: bool,
         pool_shot: bool,
         pool_cue: bool,
         pool_stick: crate::pool::Cue,
@@ -796,7 +837,13 @@ mod game {
         WidePath::join(&[&sys::exe_dir()], INI)
     }
 
+    use crate::runfiles::{STATUS_EVERY_MS, STATUS_FILE};
+
     impl Controls {
+        fn write_status(&mut self) {
+            sys::write_file_atomic(&WidePath::join(&[&sys::exe_dir()], STATUS_FILE), self.status.as_bytes());
+        }
+
         fn action_id(&self, name: &str) -> Option<usize> {
             // `ID_<hex>`: an action by its index (the ones with no known name, #xxx in the dump).
             if let Some(hex) = name.strip_prefix("ID_") {
@@ -827,6 +874,7 @@ mod game {
                 }
             };
             let (mut cfg, notes) = Config::parse(&text);
+            self.log.set_enabled(cfg.log || cfg.log_reads);
             for n in &notes {
                 let l = alloc::format!("CONFIG {INI} {n}");
                 self.log.line(&l);
@@ -858,6 +906,9 @@ mod game {
                 cfg.summary()
             );
             self.log.line(&l);
+            self.status_loads += 1;
+            self.status = status_text(self.status_loads, &notes);
+            self.write_status();
             self.keys = cfg.keys();
             self.grate.available = crate::grate::available(&cfg, &self.keys);
             self.tap_hold.clear();
@@ -1197,6 +1248,10 @@ mod game {
             k.cfg_check_at = now + 1000;
             k.load_config(false);
         }
+        if now >= k.status_at {
+            k.status_at = now + STATUS_EVERY_MS;
+            k.write_status();
+        }
         k.zoom = if fov > 1.0 { (fov / 50.0).clamp(0.05, 1.0) } else { 1.0 };
 
         // REBIND: an action's binding source (action+0x28) set to another input, so the game's
@@ -1527,7 +1582,8 @@ mod game {
                 // Once per load: every action's bindings as the game set them up (the game's own
                 // lists, not the mod's), to truekeys-bindings-dump.tsv: id, name, then per mapping
                 // `kind:binding=source[+second][/third] ...` (kind = the descriptor's vtable RVA).
-                if !k.binds_dumped && !rebind_pending {
+                // Only with `log = on`, as the logs: no files of ours in the game's folder otherwise.
+                if !k.binds_dumped && !rebind_pending && k.cfg.log {
                     k.binds_dumped = true;
                     let mut out = String::from("id\tname\tmappings\n");
                     let mut bound = 0;
@@ -2103,6 +2159,48 @@ mod game {
             k.pool_stick = Default::default();
             k.log.line(if pool_cue { "POOL adjusting the cue: the mouse moves the point it hits ([pool_cue])" } else { "POOL no longer adjusting the cue" });
         }
+        // A firearm in the right hand (weapons.rs): read every tick on foot, so holstering and the
+        // game's own equips count. An item not among the carried weapons yet reads them again.
+        let mut gun = false;
+        if k.weapons_ok && state == "foot" && base != 0 {
+            let raw = crate::weapons::in_hand(base);
+            if raw != k.hand_raw {
+                k.hand_raw = raw;
+                let what = raw.flatten().map_or_else(|| String::from("empty"), |g| alloc::format!("{} (gun: {:?})", k.slots.describe(g), k.slots.firearm(g)));
+                let l = alloc::format!("HAND right hand: {} | loadout: {}", if raw.is_none() { String::from("unreadable") } else { what }, crate::weapons::loadout_line(base));
+                k.log.line(&l);
+                // Each weapon's memory once, for finding what marks a gun.
+                if let Some(g) = raw.flatten() {
+                    if k.cfg.log && !k.hand_dumped.contains(&g) {
+                        k.hand_dumped.push(g);
+                        let mut rows = Vec::new();
+                        crate::weapons::item_dump(base, g, &mut rows);
+                        for r in rows {
+                            k.log.line(&alloc::format!("HANDDUMP {r}"));
+                        }
+                    }
+                }
+            }
+            match raw {
+                Some(Some(g)) => {
+                    if k.hand.map(|h| h.0) != Some(g) {
+                        let mut f = k.slots.firearm(g);
+                        if f.is_none() && now.saturating_sub(k.slots.synced_ms) >= 250 {
+                            if let Some(l) = k.slots.sync(base, now) {
+                                k.log.line(&l);
+                            }
+                            f = k.slots.firearm(g);
+                        }
+                        if let Some(f) = f {
+                            k.hand = Some((g, f));
+                        }
+                    }
+                    gun = k.hand.is_some_and(|h| h.0 == g && h.1);
+                }
+                Some(None) => k.hand = None,
+                None => gun = k.hand.is_some_and(|h| h.1),
+            }
+        }
         if pool_shot != k.pool_shot {
             k.pool_shot = pool_shot;
             k.log.line(if pool_shot { "POOL shot: the mouse doesn't turn the camera" } else { "POOL shot over: the mouse turns the camera" });
@@ -2298,6 +2396,18 @@ mod game {
                     layers.push(n.clone());
                 }
             }
+        }
+        // [melee]: on foot while no firearm is in hand (unarmed, a melee weapon, a throwable), behind
+        // every other layer. Its left button adds the punches to the native one (which keeps
+        // pressing); with a gun out the native left button only shoots. Not while the wheel or the
+        // phone has the mouse.
+        let melee = state == "foot" && !gun && !wheel_key && !phone_here && k.cfg.has_section("melee");
+        if melee != k.melee {
+            k.melee = melee;
+            k.log.line(if melee { "MELEE no firearm in hand: [melee] in front (left click punches / swings)" } else { "MELEE firearm in hand: left click only shoots" });
+        }
+        if melee {
+            layers.insert(0, String::from("melee"));
         }
         // The world map, the lockpick minigames and the cue ball have sections of their own, as layers.
         for (on, n) in [(on_map, "map"), (lockpick, "minigame"), (pool_ball, "pool_ball"), (pool_cue, "pool_cue")] {
@@ -2598,7 +2708,8 @@ mod game {
         // Nor while the weapon wheel is open (and a moment after its key is let go): its clicks
         // pick items, they don't also shoot or aim behind it.
         let wheel_open = wheel_key || now.saturating_sub(k.wheel_key_ms) < 300;
-        let layer_binds = |c: u16| layers.iter().any(|n| k.cfg.binds_in(n, c)) || (wheel_open && k.cfg.binds_in("wheel", c));
+        // [melee] only adds to the native left button (its other actions: photos, minigames, the gym).
+        let layer_binds = |c: u16| layers.iter().any(|n| n != "melee" && k.cfg.binds_in(n, c)) || (wheel_open && k.cfg.binds_in("wheel", c));
         // The open pressure meter at zero: a held button that natively presses a pressure action is
         // let go for the game (a real release), and pressed again when the meter comes back up. The
         // same at the bottom of a rep (the meter came down and turns back up), briefly: the way up
@@ -3619,6 +3730,8 @@ mod game {
             log.line(&l);
             if hashes[0x33] != host::hash::joaat("INPUT_ATTACK") {
                 log.line("WARNING: action table does not match the supported build (INPUT_ATTACK not at 0x33); not starting");
+                // Nothing else will say why: this one is written whatever truekeys.ini says.
+                log.set_enabled(true);
                 log.flush();
                 return false;
             }
@@ -3733,6 +3846,9 @@ mod game {
                 hashes,
                 cfg: Config::default(),
                 cfg_stamp: None,
+                status: String::new(),
+                status_loads: 0,
+                status_at: 0,
                 cfg_check_at: 0,
                 keys: Vec::new(),
                 map_pan_keys: [None; 4],
@@ -3825,6 +3941,10 @@ mod game {
                 zoom_after: 0,
                 radio_was: false,
                 pool_ball: false,
+                hand: None,
+                hand_raw: None,
+                hand_dumped: Vec::new(),
+                melee: false,
                 pool_shot: false,
                 pool_cue: false,
                 pool_stick: Default::default(),

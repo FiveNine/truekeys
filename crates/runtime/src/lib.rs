@@ -43,11 +43,14 @@ pub extern "system" fn truekeys_start(image_base: usize) {
         let dir = core::ptr::read_volatile(&raw const TRUEKEYS_IMPORT_DIR);
         win::init(image_base, (dir[0], dir[1]));
     }
-    // The log needs no allocator: open it first, so a missing function shows up there.
+    // The log needs no allocator: start it first (lines wait in memory until truekeys.ini says
+    // whether to write them), so a missing function shows up there.
     log::open();
     log::line(format_args!("truekeys-runtime {} started, image at {image_base:#x}", env!("CARGO_PKG_VERSION")));
     if !win::report() {
         log::line(format_args!("windows functions missing; the runtime stays off"));
+        // It never reads truekeys.ini: the log is how anyone finds out why.
+        log::set_enabled(true);
         return;
     }
     if truekeys_host::native::on() {
@@ -56,6 +59,7 @@ pub extern "system" fn truekeys_start(image_base: usize) {
         if keyboard {
             log::line(format_args!("PengVIn's own keyboard and mouse mode is on and works on the same game code; truekeys stays off."));
             log::line(format_args!("To use truekeys, put keyboard_mouse = false under [input] in ~/.config/PengVIn/config.toml (the truekeys installer does it)"));
+            log::set_enabled(true);
             return;
         }
         if prompts {
@@ -89,6 +93,7 @@ pub(crate) fn start_controls() {
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
     log::line(format_args!("PANIC: {info}"));
+    log::set_enabled(true);
     loop {
         core::hint::spin_loop();
     }

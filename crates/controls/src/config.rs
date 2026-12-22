@@ -205,6 +205,9 @@ pub struct Config {
     /// as truekeys.ini says. `keep`: the host's pad counts too. `auto`: as `ignore` until a
     /// controller is used, which then has the game until a key or the mouse is.
     pub host_pad: HostPad,
+    /// `log = on`: truekeys writes a run log (`truekeys-run<N>.log`, the newest 10 kept). Off by
+    /// default: writing it costs a little every frame something happens, and old runs add up.
+    pub log: bool,
     /// `log_reads = on`: the run log says which actions the game starts / stops reading (finding
     /// what a new screen or minigame listens to).
     pub log_reads: bool,
@@ -260,7 +263,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { sections: Vec::new(), aim_key: None, tap_ms: 120, hold_ms: 220, wheel_ms: 120, wheel_gap_ms: 130, host_pad: HostPad::Auto, log_reads: false, pressure_key: Some(0xA4), pressure_counts: 500.0, pressure_note: true, vodka: false, pressure_actions: Vec::new(), map_pan_speed: 600.0, map_cursor_speed: 1.0, map_click_slop: 30, write_watch: false, map_drag_invert: false, map_wheel_invert: false, write_actions: Vec::new(), snap_action: None, caller_action: None, watch_action: None, scan_action: None, rebind: Vec::new(), memscan_action: None, rebind_copy: Vec::new(), native_actions: Vec::new(), keybind: Vec::new(), kinds: Vec::new(), mouse: Mouse::default() }
+        Config { sections: Vec::new(), aim_key: None, tap_ms: 120, hold_ms: 220, wheel_ms: 120, wheel_gap_ms: 130, host_pad: HostPad::Auto, log: false, log_reads: false, pressure_key: Some(0xA4), pressure_counts: 500.0, pressure_note: true, vodka: false, pressure_actions: Vec::new(), map_pan_speed: 600.0, map_cursor_speed: 1.0, map_click_slop: 30, write_watch: false, map_drag_invert: false, map_wheel_invert: false, write_actions: Vec::new(), snap_action: None, caller_action: None, watch_action: None, scan_action: None, rebind: Vec::new(), memscan_action: None, rebind_copy: Vec::new(), native_actions: Vec::new(), keybind: Vec::new(), kinds: Vec::new(), mouse: Mouse::default() }
     }
 }
 
@@ -486,8 +489,27 @@ fn parse_target(word: &str, groups: &[(String, Vec<Target>)], out: &mut Vec<Targ
     if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
         return Err(alloc::format!("bad action name {word}"));
     }
-    out.push(Target { what: What::Action(name.to_ascii_uppercase(), None, value), tap, short, hold, window, toggle: false });
+    out.push(Target { what: What::Action(canonical_action(name), None, value), tap, short, hold, window, toggle: false });
     Ok(())
+}
+
+/// The game's action table (index, name hash, INPUT_ name where known).
+const ACTION_TABLE: &str = include_str!("../../../data/actions.tsv");
+
+/// An action name as the code compares it, upper case: `ID_<hex>` (an action by its index) becomes
+/// the action's name when data/actions.tsv has one, so `ID_132` and `VEH_ARTICULATED_ARM_MOVE_UD`
+/// are the same action everywhere (files written before the name was known keep working).
+pub fn canonical_action(name: &str) -> String {
+    let up = name.trim_start_matches("INPUT_").to_ascii_uppercase();
+    let Some(index) = up.strip_prefix("ID_").and_then(|h| usize::from_str_radix(h, 16).ok()) else { return up };
+    ACTION_TABLE
+        .lines()
+        .find_map(|line| {
+            let mut f = line.split('\t');
+            let i = usize::from_str_radix(f.next()?.trim_start_matches("0x"), 16).ok()?;
+            (i == index).then(|| f.nth(1).map(str::trim).and_then(|n| n.strip_prefix("INPUT_")).filter(|n| !n.is_empty()).map(String::from))?
+        })
+        .unwrap_or(up)
 }
 
 fn words(s: &str) -> impl Iterator<Item = &str> {
@@ -586,7 +608,12 @@ impl Config {
                     "native" => match key_code(lhs) {
                         Some(code) => {
                             for w in rhs.split(|c: char| c.is_whitespace() || c == ',').filter(|w| !w.is_empty()) {
-                                cfg.keybind.push((w.trim_start_matches("INPUT_").to_uppercase(), code));
+                                // `ACTION-` / `ACTION+`: one half of an axis; the name is still canonical.
+                                let (bare, half) = match w.strip_suffix('-').or_else(|| w.strip_suffix('+')) {
+                                    Some(b) => (b, &w[b.len()..]),
+                                    None => (w, ""),
+                                };
+                                cfg.keybind.push((alloc::format!("{}{half}", canonical_action(bare)), code));
                             }
                             Ok(())
                         }
@@ -692,12 +719,13 @@ impl Config {
                 };
                 if key == "map_drag_invert" { self.map_drag_invert = on } else { self.map_wheel_invert = on }
             }
-            "log_reads" => {
-                self.log_reads = match value.to_ascii_lowercase().as_str() {
+            "log" | "log_reads" => {
+                let on = match value.to_ascii_lowercase().as_str() {
                     "on" | "true" | "1" => true,
                     "off" | "false" | "0" => false,
-                    _ => return Err(alloc::format!("log_reads: expected on or off, not {value}")),
-                }
+                    _ => return Err(alloc::format!("{key}: expected on or off, not {value}")),
+                };
+                if key == "log" { self.log = on } else { self.log_reads = on }
             }
             "host_pad" => {
                 self.host_pad = match value.to_ascii_lowercase().as_str() {
@@ -1430,15 +1458,35 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
 
     #[test]
     fn r_also_melees_on_foot() {
-        // Doors: left click's ATTACK stops the kick, so R sends the melee actions too (on foot and
-        // aiming, which falls through to [foot]); vehicles keep R as it was.
+        // Doors and objects: R presses the punches' native key F23 too (on foot and aiming, which
+        // falls through to [foot]); vehicles keep R as it was.
         let (c, _) = Config::parse(include_str!("../../../config/truekeys.ini"));
         let r = key_code("R").unwrap();
         for aim in [false, true] {
             let t = c.lookup(&c.chain("foot", aim), r).expect("R on foot");
-            assert!(t.iter().any(|t| matches!(&t.what, What::Action(n, _, _) if n == "MELEE_ATTACK_HOLD_ON")));
+            assert!(t.iter().any(|t| matches!(t.what, What::Key(k) if k == key_code("F23").unwrap())));
         }
         assert!(c.lookup(&c.chain("car", false), r).is_none());
+    }
+
+    #[test]
+    fn left_click_punches_only_without_a_gun() {
+        // The native left button only shoots / draws; [melee] (no firearm in hand) adds the punches
+        // to it (native, on F23), aiming or not. With a gun out nothing else is on left click, so it never melees.
+        let (c, _) = Config::parse(include_str!("../../../config/truekeys.ini"));
+        let m1 = key_code("Mouse1").unwrap();
+        let native: Vec<&str> = c.keybind.iter().filter(|(_, kc)| *kc == m1).map(|(n, _)| n.as_str()).collect();
+        assert!(native.contains(&"ATTACK") && !native.iter().any(|n| n.starts_with("MELEE_ATTACK") || n.starts_with("MELEE_GRAPPLE_ATTACK")), "{native:?}");
+        for aim in [false, true] {
+            assert!(c.lookup(&c.chain("foot", aim), m1).is_none());
+            // Unarmed the game reads the punches only from a native key: left click presses F23.
+            let t = c.lookup(&c.with_layer(c.chain("foot", aim), "melee"), m1).expect("[melee] left click");
+            assert!(t.iter().any(|t| matches!(t.what, What::Key(k) if k == key_code("F23").unwrap())));
+        }
+        let f23 = key_code("F23").unwrap();
+        for a in ["MELEE_ATTACK", "MELEE_ATTACK_HOLD_ON", "MELEE_GRAPPLE_ATTACK"] {
+            assert!(c.keybind.iter().any(|(n, kc)| *kc == f23 && n == a), "{a}");
+        }
     }
 
     #[test]
@@ -1464,11 +1512,23 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
             for key in ["W", "A", "S", "D"] {
                 let t = c.lookup(&chain, key_code(key).unwrap()).expect("bound");
                 assert_eq!(t.len(), 2, "{key}");
-                for ball in ["ID_2FE", "ID_2FF"] {
+                for ball in ["MINIGAME_POOL_REPOSITION_CUE_BALL_UD", "MINIGAME_POOL_REPOSITION_CUE_BALL_LR"] {
                     assert!(t.iter().any(|t| matches!(&t.what, What::Action(n, _, v) if n == ball && *v != 0.0)), "{key}: {ball}");
                 }
             }
         }
+    }
+
+    #[test]
+    fn unnamed_and_named_spellings_are_one_action() {
+        assert_eq!(canonical_action("ID_132"), "VEH_ARTICULATED_ARM_MOVE_UD");
+        assert_eq!(canonical_action("id_2fe"), "MINIGAME_POOL_REPOSITION_CUE_BALL_UD");
+        assert_eq!(canonical_action("INPUT_jump"), "JUMP");
+        assert_eq!(canonical_action("ID_34B"), "ID_34B"); // still unnamed
+        let (a, _) = Config::parse("[native]\nNum8 = ID_132-\n[car]\nNum5 = ID_132\n");
+        assert_eq!(a.keybind, [(String::from("VEH_ARTICULATED_ARM_MOVE_UD-"), key_code("Num8").unwrap())]);
+        let t = a.lookup(&a.chain("car", false), key_code("Num5").unwrap()).unwrap();
+        assert!(matches!(&t[0].what, What::Action(n, _, _) if n == "VEH_ARTICULATED_ARM_MOVE_UD"));
     }
 
     #[test]

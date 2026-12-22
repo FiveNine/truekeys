@@ -278,9 +278,9 @@ pub fn axis_keys(cfg: &Config, state: &str, action: &str) -> Option<[u16; 2]> {
 }
 
 /// Axes whose prompt names both keys (the stash's left / right, the claw vehicle's "MOVE ARM"
-/// up / down: ID_132, next to VEH_ARTICULATED_ARM_*), rather than keeping the stick picture.
+/// up / down: VEH_ARTICULATED_ARM_MOVE_UD, once ID_132), rather than keeping the stick picture.
 pub fn is_paired_axis(action: &str) -> bool {
-    matches!(action, "GAME_MENU_LEFT_AXIS_X" | "ID_132")
+    matches!(action, "GAME_MENU_LEFT_AXIS_X" | "VEH_ARTICULATED_ARM_MOVE_UD")
 }
 
 /// The shop's previous / next tab keys: [menu]'s previous-tab key (Q) and the [native] key of
@@ -373,24 +373,25 @@ pub fn is_script_trigger(action: &str) -> bool {
 }
 
 /// The action whose key a pool prompt shows instead of `action`'s. The cue is pulled back with a
-/// button (MINIGAME_POOL_SET_POWER) or, on a pad, the left stick down too: ID_300 in the ring,
+/// button (MINIGAME_POOL_SET_POWER) or, on a pad, the left stick down too: MINIGAME_POOL_SHOOT_UD
+/// (once ID_300) in the ring,
 /// MOVE_DOWN_ONLY in the help line. No key sends that one, so both show the button's key.
 pub fn pool_pull_action(action: &str, near_table: bool) -> Option<&'static str> {
-    (action == "ID_300" || (near_table && action == "MOVE_DOWN_ONLY")).then_some("MINIGAME_POOL_SET_POWER")
+    (action == "MINIGAME_POOL_SHOOT_UD" || (near_table && action == "MOVE_DOWN_ONLY")).then_some("MINIGAME_POOL_SET_POWER")
 }
 
 /// The two axes of the pool table's "adjust cue" (the mouse: pool.rs in the controls). Placing the
 /// ball is the same two, but its prompt asks for INPUTGROUP_MOVE.
 pub fn is_pool_cue_axis(action: &str) -> bool {
-    matches!(action, "ID_2FE" | "ID_2FF")
+    matches!(action, "MINIGAME_POOL_REPOSITION_CUE_BALL_UD" | "MINIGAME_POOL_REPOSITION_CUE_BALL_LR")
 }
 
 /// The fishing reel prompt names one or both of its right-stick axes.
 pub fn fishing_reel_hint(token: &str) -> bool {
     let is_axis = |name: &str| {
         let name = name.trim().trim_matches('~');
-        name.eq_ignore_ascii_case("INPUTHC_0x4fd4e558") // ID_292, horizontal
-            || name.eq_ignore_ascii_case("INPUTHC_0x95f2f193") // ID_293, vertical
+        name.eq_ignore_ascii_case("INPUTHC_0x4fd4e558") // MINIGAME_FISHING_RIGHT_AXIS_X (once ID_292), horizontal
+            || name.eq_ignore_ascii_case("INPUTHC_0x95f2f193") // MINIGAME_FISHING_RIGHT_AXIS_Y (once ID_293), vertical
     };
     let token = token.split('|').next().unwrap_or("");
     match token.split_once(',') {
@@ -470,22 +471,22 @@ mod tests {
     #[test]
     fn claw_arm_prompt_shows_the_numpad_keys() {
         let (c, _) = Config::parse(include_str!("../../../config/truekeys.ini"));
-        assert!(is_paired_axis("ID_132"));
-        assert_eq!(axis_keys(&c, "car", "ID_132"), Some([key_code("Num8").unwrap(), key_code("Num5").unwrap()]));
+        assert!(is_paired_axis("VEH_ARTICULATED_ARM_MOVE_UD"));
+        assert_eq!(axis_keys(&c, "car", "VEH_ARTICULATED_ARM_MOVE_UD"), Some([key_code("Num8").unwrap(), key_code("Num5").unwrap()]));
     }
 
     #[test]
     fn pulling_the_cue_back_shows_the_button() {
         let (c, _) = Config::parse(include_str!("../../../config/truekeys.ini"));
-        for (asked, near) in [("ID_300", false), ("ID_300", true), ("MOVE_DOWN_ONLY", true)] {
+        for (asked, near) in [("MINIGAME_POOL_SHOOT_UD", false), ("MINIGAME_POOL_SHOOT_UD", true), ("MOVE_DOWN_ONLY", true)] {
             let action = pool_pull_action(asked, near).expect("a pool prompt");
             assert_eq!(key_for_action(&c, "foot", action), key_code("Mouse1"), "{asked}");
         }
         assert_eq!(pool_pull_action("MOVE_DOWN_ONLY", false), None);
         assert_eq!(pool_pull_action("MOVE_UP_ONLY", true), None);
-        // Nothing sends ID_300: if a key ever does, its prompts should show that key.
-        assert_eq!(key_for_action_anywhere(&c, "ID_300"), None);
-        assert!(is_pool_cue_axis("ID_2FE") && is_pool_cue_axis("ID_2FF") && !is_pool_cue_axis("ID_300"));
+        // Nothing sends MINIGAME_POOL_SHOOT_UD: if a key ever does, its prompts should show that key.
+        assert_eq!(key_for_action_anywhere(&c, "MINIGAME_POOL_SHOOT_UD"), None);
+        assert!(is_pool_cue_axis("MINIGAME_POOL_REPOSITION_CUE_BALL_UD") && is_pool_cue_axis("MINIGAME_POOL_REPOSITION_CUE_BALL_LR") && !is_pool_cue_axis("MINIGAME_POOL_SHOOT_UD"));
     }
 
     #[test]

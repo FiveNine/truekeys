@@ -14,7 +14,8 @@
 //!   power of two), `+0x68` the groups, 0x190 bytes each: 16 control bytes (bit 7 clear = used),
 //!   then 16 entries `{guid lo, guid hi, item}`.
 //! - item `+0x78` equippable part: `+0x28` definition (`+0x10` weapon info: `+0x20` weapon hash,
-//!   `+0x364` bit 1 firearm, `+0x110` / `+0x118` ammo types), `+0x30` (else definition `+0x100`) the
+//!   `+0x370` fire type: 1 melee / gadget, 2 bullets (pistol, rifle), 3-5 other shots, projectiles
+//!   and sprays; `+0x110` / `+0x118` ammo types, empty on the guns seen), `+0x30` (else definition `+0x100`) the
 //!   slot config: three slot tables at `+0x28 / +0x30 / +0x38`, each `+0x10 -> +0x14` count,
 //!   `+0x18` u32 slots. Slot 0 right hand, 1 left hand, 2-3 holsters, 4+ back / sling.
 //!
@@ -96,6 +97,63 @@ impl Loadout {
     fn selectable(&self, item: &Item) -> bool {
         // These three named tools can live in the inventory without occupying a weapon slot.
         matches!(item.weapon, BINOCULARS | FLASHLIGHT | FISHING_ROD) || self.0.contains(&Some(item.guid))
+    }
+}
+
+/// The item in the player's right hand now: Some(None) while the hand is empty (unarmed), None
+/// when the equipped-weapons component can't be read. Read straight from the component (as
+/// [`equip`] checks it), so holstering and the game's own equips count too.
+pub fn in_hand(base: usize) -> Option<Option<(u64, u64)>> {
+    Loadout::read(base).map(|l| l.0[0])
+}
+
+/// The inventory item `guid`'s memory for the log: the equippable part, its definition and the
+/// weapon info (for finding what marks a gun).
+pub fn item_dump(base: usize, guid: (u64, u64), out: &mut Vec<String>) {
+    let Some(inv) = component(base, 0x26) else { return };
+    let tab = r64(r64(inv + 0x18) + 0x10);
+    if !ptr(tab) {
+        return;
+    }
+    let groups = r32(tab + 0x60) as usize;
+    let table = r64(tab + 0x68);
+    if groups == 0 || groups > 1024 || !groups.is_power_of_two() || !ptr(table) {
+        return;
+    }
+    for g in 0..groups {
+        for i in 0..16 {
+            let grp = table + g * 0x190;
+            if r8(grp + i) & 0x80 != 0 {
+                continue;
+            }
+            let e = grp + 0x10 + i * 0x18;
+            if (r64(e) as u64, r64(e + 8) as u64) != guid {
+                continue;
+            }
+            let at = r64(e + 16);
+            let eq = r64(at + 0x78);
+            let def = if ptr(eq) { r64(eq + 0x28) } else { 0 };
+            let info = if ptr(def) { r64(def + 0x10) } else { 0 };
+            out.push(alloc::format!("item {at:#x} equippable {eq:#x} definition {def:#x} weapon info {info:#x}"));
+            for (name, p, len) in [("equippable", eq, 0x80), ("definition", def, 0x120), ("weapon info", info, 0x400)] {
+                if ptr(p) {
+                    out.push(alloc::format!(" {name}:"));
+                    crate::peek::rows(out, p, len, "  ");
+                }
+            }
+            return;
+        }
+    }
+}
+
+/// The six loadout places (hands, holsters, back) for the log: `-` when empty.
+pub fn loadout_line(base: usize) -> String {
+    match Loadout::read(base) {
+        None => String::from("unreadable"),
+        Some(l) => {
+            let parts: Vec<String> = l.0.iter().map(|g| g.map_or_else(|| String::from("-"), |(lo, _)| alloc::format!("{:08x}", lo as u32))).collect();
+            parts.join(" ")
+        }
     }
 }
 
@@ -208,7 +266,8 @@ fn item_info(at: usize) -> Option<(usize, Item)> {
         let info = r64(def + 0x10);
         if ptr(info) {
             weapon = r32(info + 0x20);
-            firearm = r8(info + 0x364) & 2 != 0;
+            // The fire type (+0x364 bit 1, noted before, is clear on the pistol and the rifle).
+            firearm = matches!(r32(info + 0x370), 2..=5);
             if r16(info + 0x118) != 0 {
                 let first = r64(r64(info + 0x110));
                 let sub = if ptr(first) { r64(first + 0x28) } else { 0 };
@@ -320,6 +379,20 @@ impl Slots {
             }
         }
         Some(l)
+    }
+
+    /// Whether the item `guid` shoots (its fire type; None: not among the carried weapons read so
+    /// far).
+    pub fn firearm(&self, guid: (u64, u64)) -> Option<bool> {
+        self.buckets.iter().flatten().find(|i| i.guid == guid).map(|i| i.firearm)
+    }
+
+    /// The item `guid` for the log: weapon hash, whether it shoots, ammo type and key.
+    pub fn describe(&self, guid: (u64, u64)) -> String {
+        match self.buckets.iter().flatten().find(|i| i.guid == guid) {
+            Some(i) => alloc::format!("weapon {:08x} shoots {} ammo {:08x} key {}", i.weapon, i.firearm, i.ammo, i.key),
+            None => String::from("not among the carried weapons"),
+        }
     }
 
     /// Takes an equip the game did by itself (the wheel, a pickup), so the keys and the wheel go on

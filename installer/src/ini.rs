@@ -96,6 +96,11 @@ fn common(a: &[Section], b: &[Section]) -> usize {
         .sum()
 }
 
+/// Whether two files bind the same (comments, spacing and order aside).
+pub fn same_bindings_text(a: &str, b: &str) -> bool {
+    same_bindings(&parse(a), &parse(b))
+}
+
 fn same_bindings(a: &[Section], b: &[Section]) -> bool {
     let names: BTreeSet<&str> = a.iter().chain(b).filter(|s| !s.entries().is_empty()).map(|s| s.name.as_str()).collect();
     names.into_iter().all(|n| match (find(a, n), find(b, n)) {

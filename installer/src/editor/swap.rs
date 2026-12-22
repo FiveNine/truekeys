@@ -1,0 +1,151 @@
+//! Hot-swap planning. truekeys reads truekeys.ini again within a second while the game runs,
+//! except the [native] lines: those are set up at start-up, and changing them mid-game can crash the
+//! game (README / CONTRIBUTING). So while the game runs a swap writes everything but [native] now
+//! and keeps the [native] in use; the new [native] waits until the game has closed.
+//!
+//! Ported from ClearW0lf's truekeys editor (GPL-3.0-or-later, used here under GPL-3.0).
+
+use std::collections::BTreeSet;
+
+use super::doc::{Doc, Info, Line};
+use super::keys::canon_key;
+use super::model::Model;
+
+/// The [native] section as "KEY|ACTION" pairs: order, comments and spacing don't matter.
+pub fn native_pairs(text: &str) -> BTreeSet<String> {
+    let doc = Doc::parse(text);
+    let mut pairs = BTreeSet::new();
+    for s in doc.sections().iter().filter(|s| s.name == "native") {
+        for l in &doc.lines[s.start..s.end] {
+            if let Info::Bind(b) = &l.info {
+                let key = canon_key(&b.key).unwrap_or_else(|| b.key.clone());
+                for w in &b.words {
+                    let a = if w.len() >= 6 && w[..6].eq_ignore_ascii_case("INPUT_") { &w[6..] } else { w.as_str() };
+                    pairs.insert(format!("{key}|{}", a.to_ascii_uppercase()));
+                }
+            }
+        }
+    }
+    pairs
+}
+
+pub fn same_native(a: &str, b: &str) -> bool {
+    native_pairs(a) == native_pairs(b)
+}
+
+/// What differs in [native]: (pairs only in `to`: added, pairs only in `from`: removed), sorted.
+pub fn native_diff(from: &str, to: &str) -> (Vec<String>, Vec<String>) {
+    let (a, b) = (native_pairs(from), native_pairs(to));
+    (b.difference(&a).cloned().collect(), a.difference(&b).cloned().collect())
+}
+
+/// `target` with its [native] section replaced, line for line, by the one in `current`; false
+/// when either has none (then `target` as it is).
+pub fn with_native_from(target: &str, current: &str) -> (String, bool) {
+    let t = Doc::parse(target);
+    let c = Doc::parse(current);
+    let ts: Vec<_> = t.sections().into_iter().filter(|s| s.name == "native").collect();
+    let cs: Vec<_> = c.sections().into_iter().filter(|s| s.name == "native").collect();
+    if ts.is_empty() || cs.is_empty() {
+        return (target.to_string(), false);
+    }
+    // the target's own line endings
+    let take: Vec<Line> = cs.iter().flat_map(|s| c.lines[s.start..s.end].iter().cloned()).map(|mut l| {
+        l.eol = t.eol.to_string();
+        l
+    }).collect();
+    let drop: BTreeSet<usize> = ts[1..].iter().flat_map(|s| s.header..s.end).collect();
+    let first = &ts[0];
+    let mut lines = Vec::with_capacity(t.lines.len() + take.len());
+    for (i, l) in t.lines.iter().enumerate() {
+        if drop.contains(&i) {
+            continue;
+        }
+        if i == first.start {
+            lines.extend(take.iter().cloned());
+        }
+        if i >= first.start && i < first.end {
+            continue;
+        }
+        lines.push(l.clone());
+    }
+    if first.start >= t.lines.len() {
+        lines.extend(take);
+    }
+    (Doc { lines, eol: t.eol }.text(), true)
+}
+
+/// What to write.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SwapPlan {
+    /// The text to put in truekeys.ini now.
+    pub write: String,
+    /// The whole target, to write once the game has closed (None: nothing waits).
+    pub staged: Option<String>,
+    pub native_same: bool,
+    /// [native] pairs (added, removed) by the target.
+    pub diff: (Vec<String>, Vec<String>),
+}
+
+/// Decides what to write: `current` is truekeys.ini now (None: there is none yet).
+pub fn plan_swap(current: Option<&str>, target: &str, game_running: bool) -> SwapPlan {
+    let Some(current) = current else {
+        return SwapPlan { write: target.to_string(), staged: None, native_same: true, diff: (Vec::new(), Vec::new()) };
+    };
+    let native_same = same_native(current, target);
+    let diff = if native_same { (Vec::new(), Vec::new()) } else { native_diff(current, target) };
+    if !game_running || native_same {
+        return SwapPlan { write: target.to_string(), staged: None, native_same, diff };
+    }
+    let (merged, _) = with_native_from(target, current);
+    SwapPlan { write: merged, staged: Some(target.to_string()), native_same, diff }
+}
+
+/// Keys that carry something in the ini (native lines, every section, and the keys truekeys
+/// watches itself: aim_key and pressure_key), canonical names. A global hotkey on one of these
+/// also reaches the game.
+pub fn bound_keys(text: &str) -> BTreeSet<String> {
+    let m = Model::build(&Doc::parse(text));
+    let mut keys: BTreeSet<String> = m.native.iter().map(|n| n.key.clone()).collect();
+    for s in &m.sections {
+        for b in s.binds.iter().filter(|b| !b.words.is_empty()) {
+            keys.insert(b.key.clone());
+        }
+    }
+    for opt in ["aim_key", "pressure_key"] {
+        if let Some(k) = m.option(opt).and_then(canon_key) {
+            keys.insert(k);
+        }
+    }
+    keys
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CUR: &str = "[options]\nx = 1\n[native]\nSpace = JUMP\nF = ENTER\n[foot]\nW = @LS_UP\n";
+
+    #[test]
+    fn native_changes_wait_while_the_game_runs() {
+        let target = "[options]\nx = 2\n[native]\nSpace = JUMP\nG = ENTER   # moved\n[foot]\nW = @LS_UP\n";
+        let p = plan_swap(Some(CUR), target, true);
+        assert!(!p.native_same);
+        assert_eq!(p.diff, (vec!["G|ENTER".to_string()], vec!["F|ENTER".to_string()]));
+        assert_eq!(p.write, "[options]\nx = 2\n[native]\nSpace = JUMP\nF = ENTER\n[foot]\nW = @LS_UP\n");
+        assert_eq!(p.staged.as_deref(), Some(target));
+        // closed: all at once
+        let p = plan_swap(Some(CUR), target, false);
+        assert_eq!((p.write.as_str(), p.staged), (target, None));
+        // only [native] order or comments differ: live
+        let p = plan_swap(Some(CUR), "[options]\nx = 3\n[native]\nF = input_enter  # c\nSpace = JUMP\n[foot]\n", true);
+        assert!(p.native_same && p.staged.is_none());
+        assert!(plan_swap(None, CUR, true).staged.is_none());
+    }
+
+    #[test]
+    fn bound_keys_include_watched_keys() {
+        let k = bound_keys("[options]\naim_key = Mouse2\npressure_key = lalt\n[native]\nSpace = JUMP\n[foot]\nW = @LS_UP\nQ =\n");
+        assert_eq!(k.into_iter().collect::<Vec<_>>(), ["LAlt", "Mouse2", "Space", "W"]);
+    }
+}

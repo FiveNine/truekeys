@@ -216,6 +216,8 @@ fn refresh(st: &mut State) {
         if let Some(bytes) = fs::read(INI, 1 << 20) {
             let (cfg, notes) = Config::parse(&String::from_utf8_lossy(&bytes));
             log::line(format_args!("settings: {INI} read ({} problem lines)", notes.len()));
+            // truekeys.log only with `log = on` (the run log follows the same setting).
+            log::set_enabled(cfg.log || cfg.log_reads);
             st.cfg = cfg;
             set_walk_stick_icons(st);
             changed = true;

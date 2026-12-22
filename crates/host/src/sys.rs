@@ -8,6 +8,9 @@ static MOVE_FILE_EX_W: Lazy = Lazy::new("kernel32.dll", "MoveFileExW");
 static DELETE_FILE_W: Lazy = Lazy::new("kernel32.dll", "DeleteFileW");
 static FLUSH_FILE_BUFFERS: Lazy = Lazy::new("kernel32.dll", "FlushFileBuffers");
 static GET_ENVIRONMENT_VARIABLE_W: Lazy = Lazy::new("kernel32.dll", "GetEnvironmentVariableW");
+static FIND_FIRST_FILE_W: Lazy = Lazy::new("kernel32.dll", "FindFirstFileW");
+static FIND_NEXT_FILE_W: Lazy = Lazy::new("kernel32.dll", "FindNextFileW");
+static FIND_CLOSE: Lazy = Lazy::new("kernel32.dll", "FindClose");
 
 const GENERIC_WRITE: u32 = 0x4000_0000;
 const FILE_SHARE_READ: u32 = 1;
@@ -396,6 +399,44 @@ pub fn write_file_atomic(path: &WidePath, data: &[u8]) -> bool {
         f.flush();
         ok
     })
+}
+
+/// Deletes the file; false when it couldn't.
+pub fn delete_file(path: &WidePath) -> bool {
+    let del = DELETE_FILE_W.get();
+    // SAFETY: DeleteFileW(path).
+    del != 0 && unsafe { core::mem::transmute::<usize, extern "system" fn(*const u16) -> i32>(del)(path.as_ptr()) } != 0
+}
+
+/// The names of the files in `dir` (with its separator) that match `pattern` (`*` / `?`).
+pub fn file_names(dir: &[u16], pattern: &str) -> Vec<alloc::string::String> {
+    let (first, next, close) = (FIND_FIRST_FILE_W.get(), FIND_NEXT_FILE_W.get(), FIND_CLOSE.get());
+    let mut out = Vec::new();
+    if first == 0 || next == 0 || close == 0 {
+        return out;
+    }
+    let path = WidePath::join(&[dir], pattern);
+    // WIN32_FIND_DATAW: attributes at 0, cFileName (260 units) at 44; 592 bytes.
+    let mut data = [0u8; 592];
+    // SAFETY: FindFirstFileW(pattern, &data), FindNextFileW(handle, &data), FindClose(handle).
+    unsafe {
+        let h = core::mem::transmute::<usize, extern "system" fn(*const u16, *mut u8) -> usize>(first)(path.as_ptr(), data.as_mut_ptr());
+        if h == INVALID || h == 0 {
+            return out;
+        }
+        loop {
+            const DIRECTORY: u32 = 0x10;
+            if u32::from_le_bytes([data[0], data[1], data[2], data[3]]) & DIRECTORY == 0 {
+                let units: Vec<u16> = data[44..44 + 520].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+                out.push(alloc::string::String::from_utf16_lossy(&units));
+            }
+            if core::mem::transmute::<usize, extern "system" fn(usize, *mut u8) -> i32>(next)(h, data.as_mut_ptr()) == 0 {
+                break;
+            }
+        }
+        core::mem::transmute::<usize, extern "system" fn(usize) -> i32>(close)(h);
+    }
+    out
 }
 
 /// GetFileAttributesExW's data: attributes, creation, access, write time, size (36 bytes).
