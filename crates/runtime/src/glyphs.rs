@@ -576,6 +576,9 @@ fn pad_icon(icon: u32) -> u32 {
 
 /// The keycap icon for `action` in the current state (None: no key, or no keycap for it).
 fn keycap_for(st: &mut State, action: &str, token: &str) -> Option<u32> {
+    if st.state == "foot" && !token.contains(',') {
+        truekeys_controls::runtime::note_door_hint(action);
+    }
     if icons::fishing_reel_hint(token) {
         log_once("fishing reel hint", format_args!("keycaps: fishing reel {token} -> scroll icon {SCROLL_ICON}"));
         return Some(SCROLL_ICON);
