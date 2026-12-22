@@ -2,9 +2,9 @@
 //! Only consult read stamps after the pair of prompts appears. Never infer
 //! the scene from physical A/D or a click (bindings may have been edited).
 pub const MOVE: usize = 0x041;
-// F23 is an internal keyboard event like the spare keys for E and V. The
-// player still only presses the two directions from the foot binding.
-pub const SOURCE: u16 = 0x86;
+// F23 drives unarmed melee. Use F24 only as an internal event, and only
+// when free. The player still uses the configured on-foot directions.
+pub const SOURCE: u16 = 0x87;
 pub fn available(cfg: &crate::config::Config, keys: &[u16]) -> bool {
     !keys.contains(&SOURCE) && !cfg.sections.iter().flat_map(|s| &s.binds).any(|(_, ts)| {
         ts.iter().any(|t| matches!(t.what, crate::config::What::Key(SOURCE)))
@@ -92,7 +92,9 @@ mod tests {
         let ini = include_str!("../../../config/truekeys.ini");
         let cfg = Config::parse(ini).0;
         assert!(available(&cfg, &cfg.keys()));
-        for changed in ["[native]\nF23 = ATTACK", "[foot]\nF23 = JUMP", "[car]\nZ = key:F23"] {
+        let melee = Config::parse("[native]\nF23 = MELEE_ATTACK\n[melee]\nMouse1 = key:F23").0;
+        assert!(available(&melee, &melee.keys()));
+        for changed in ["[native]\nF24 = ATTACK", "[foot]\nF24 = JUMP", "[car]\nZ = key:F24"] {
             let other = Config::parse(changed).0;
             assert!(!available(&other, &other.keys()), "{changed}");
         }
