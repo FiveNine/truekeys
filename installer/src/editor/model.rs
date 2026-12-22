@@ -61,6 +61,7 @@ pub static STATES: &[State] = &[
     st("radio_episodes", "Radio episodes", "Vehicles", &["radio_episodes", "radio"], &["wheel"], Some("The radio's On Demand episode list."), false),
     st("talk", "Talking", "Vehicles", &["talk", "car"], &["vehicle"], Some("While E is held in a vehicle next to someone: greet or taunt them."), false),
     st("menu", "Menus", "Menus", &["menu"], &["menu"], Some("Pause menu, cutscenes, shops. These keep the usual PC extras (Esc, Backspace, right click = back)."), true),
+    st("photo", "Photo Studio", "Menus", &["photo", "menu"], &["menu"], Some("Rotate the subject or adjust the lamp with the look keys. The secondary menu tab keys control zoom."), true),
     st("map", "Map", "Menus", &["map", "menu"], &["menu"], Some("While the world map is open; keys not set here fall through to the menus."), true),
 ];
 
@@ -74,7 +75,7 @@ fn section_default_class(name: &str, chain: &[String]) -> &'static str {
         "*"
     } else if chain.iter().any(|c| c == "vehicle") || name == "vehicle" {
         "vehicle"
-    } else if name == "menu" || name == "map" {
+    } else if matches!(name, "menu" | "map" | "photo") {
         "menu"
     } else if matches!(name, "wheel" | "radio" | "radio_episodes" | "radio_tabs" | "talk") {
         "wheel"
@@ -1189,6 +1190,11 @@ mod tests {
         assert_eq!(label(&radio, "Mouse2"), "Radio rail (hold)");
         let menu = state_view(&m, state("menu").unwrap());
         assert_eq!(label(&menu, "Space"), "Menu accept");
+        let photo = state_view(&m, state("photo").unwrap());
+        for k in ["I", "J", "K", "L"] {
+            assert!(photo.keys[k].controls.iter().any(|c| c.section.as_deref() == Some("photo")));
+            assert!(!menu.keys.get(k).is_some_and(|s| s.controls.iter().any(|c| c.section.as_deref() == Some("photo"))));
+        }
         // the F-keys the plug-in uses itself are internal, never on the board
         assert!(foot.keys.get("F22").is_some_and(|s| s.controls.iter().any(|c| c.label == "Context")));
         // what E really sends: one row per game action, with how it gets there
