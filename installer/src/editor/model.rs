@@ -474,13 +474,14 @@ pub enum Src {
 /// The [options] keys truekeys watches itself: (option, label, what it does, a state it counts in).
 pub static KEY_OPTIONS: &[(&str, &str, &str)] = &[
     ("aim_key", "Aim layer", "Held on foot, the Aiming keys come in front of the on-foot ones. Aiming itself is the game's AIM action (on right mouse by default)."),
+    ("aim_look_key", "Tool aim", "Hold together with aim to steer a scripted tool using look input. Use a free key or leave blank to disable."),
     ("pressure_key", "Pressure meter", "Tap it to open the trigger pressure meter, then move the mouse up / down (the throttle in vehicles, how hard minigame triggers press); tap again to close. Or hold it to adjust only while held."),
 ];
 
-/// Whether a key option counts in a state: the aim key on foot only, the meter everywhere but menus.
+/// Aim modifiers apply on foot, the pressure meter everywhere but menus.
 pub fn key_option_in(option: &str, state: &State) -> bool {
     match option {
-        "aim_key" => state.classes.contains(&"foot"),
+        "aim_key" | "aim_look_key" => state.classes.contains(&"foot"),
         _ => !state.classes.contains(&"menu"),
     }
 }

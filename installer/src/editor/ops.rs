@@ -778,6 +778,11 @@ mod tests {
         let (d2, _) = move_row(&d, "foot", "Mouse2", &aim, "Mouse4").unwrap();
         assert_eq!(Model::build(&d2).option("aim_key"), Some("Mouse4"));
         assert!(opt(&rows_of(&d2, "aim", "Mouse4"), "aim_key").is_some());
+        let tool = opt(&rows_of(&d, "foot", "U"), "aim_look_key").unwrap();
+        let (moved, _) = move_row(&d, "foot", "U", &tool, "Mouse5").unwrap();
+        assert_eq!(Model::build(&moved).option("aim_look_key"), Some("Mouse5"));
+        assert!(opt(&rows_of(&moved, "aim", "Mouse5"), "aim_look_key").is_some());
+        assert!(opt(&rows_of(&moved, "car", "Mouse5"), "aim_look_key").is_none());
         let meter = opt(&rows_of(&d, "foot", "LAlt"), "pressure_key").unwrap();
         let (d3, _) = remove_row(&d, "foot", "LAlt", &meter).unwrap();
         assert_eq!(Model::build(&d3).option("pressure_key"), Some(""));
