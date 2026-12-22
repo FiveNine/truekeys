@@ -64,6 +64,20 @@ impl Device {
     }
 }
 
+/// Registry check for the supported build (cmp byte [rip+..], 1).
+pub const LISTENERS_STALE_READ: [u8; 7] = [0x80, 0x3D, 0xCE, 0xED, 0x1F, 0x0A, 0x01];
+
+/// A changed routing can reassign active prompts even with host_pad = ignore.
+/// Return whether to notify the game now and arm the same bounded follow-up
+/// for a live remap as for a controller hand-off.
+pub fn begin_relisten(left: &mut u8, check: [u8; 7]) -> bool {
+    if check != LISTENERS_STALE_READ {
+        return false;
+    }
+    *left = 30;
+    true
+}
+
 /// After the binding lists changed their sources, the game is told to file its input listeners
 /// again (the controls' `LISTENERS_STALE`): frames left to tell it in. While the routing is still
 /// to be rebuilt the count only runs down (the listeners must be filed after it), then two more.
@@ -74,6 +88,33 @@ pub fn relisten_left(left: u8, routing_dirty: bool) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_remaps_rearm_listeners_without_a_pad_change() {
+        let mut left = 0;
+        assert!(begin_relisten(&mut left, LISTENERS_STALE_READ));
+        left = relisten_left(left, false);
+        assert_eq!(left, 1);
+        // Reload again during the grace frame, then let the routing settle.
+        assert!(begin_relisten(&mut left, LISTENERS_STALE_READ));
+        assert_eq!(left, 30);
+        for dirty in [true, true, false, false] {
+            assert!(left > 0);
+            left = relisten_left(left, dirty);
+        }
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn a_different_registry_check_never_requests_a_write() {
+        for i in 0..LISTENERS_STALE_READ.len() {
+            let mut check = LISTENERS_STALE_READ;
+            check[i] ^= 1;
+            let mut left = 0;
+            assert!(!begin_relisten(&mut left, check));
+            assert_eq!(left, 0);
+        }
+    }
 
     #[test]
     fn the_listeners_are_filed_again_until_the_routing_is_rebuilt() {

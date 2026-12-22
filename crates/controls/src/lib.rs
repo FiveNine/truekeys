@@ -1087,6 +1087,8 @@ mod game {
         // * L3 + R3 together: focus mode's combo in another context (aiming: focus dropped after
         //   about a second with only the action table's mapping on the key) -> SPECIAL_ABILITY's key.
         // Other L3 / R3 mappings are logged once and left alone.
+        // Batch hidden and action-table changes into the same routing and prompt refresh.
+        let mut changed = false;
         {
             let caught = crate::srclookup::take_lb_mappings();
             let key_of = |n: &str| k.cfg.keybind.iter().find(|(a, _)| a == n).map(|&(_, c)| c);
@@ -1176,8 +1178,7 @@ mod game {
                                     Some(i) => k.lbmaps[i] = (m, list, k.lbmaps[i].2),
                                     None => k.lbmaps.push((m, list, cur)),
                                 }
-                                let mark: unsafe extern "system" fn(usize) = core::mem::transmute(base + 0x01BA_5250);
-                                mark(base + 0x0AB7_7B90);
+                                changed = true;
                                 what = alloc::format!("rebound to {} (native)", config::key_name(key));
                             }
                         }
@@ -1376,7 +1377,6 @@ mod game {
             {
                 atm_amount = atm_amount_targets(k.atm_amount_keys).map(&mut remap_atm);
             }
-            let mut changed = false;
             let (mut fresh, mut again) = (0u32, 0u32);
             // SAFETY: game functions at their checked addresses, called with the game's own
             // objects; every pointer is checked before it is followed, and a mapping is only
@@ -1393,9 +1393,6 @@ mod game {
                     // lookup hook: it rests until the keys are back.
                     crate::srclookup::set_paused(k.lists_pad);
                     changed = true;
-                    // The game's listeners are filed by source: it files them again.
-                    ((base_now + LISTENERS_STALE) as *mut u8).write(1);
-                    k.relisten = RELISTEN_FRAMES;
                     let l = alloc::format!(
                         "DEVICE {} binding lists hold their {}",
                         k.own_lists.len(),
@@ -1622,6 +1619,13 @@ mod game {
                 if changed {
                     let mark: unsafe extern "system" fn(usize) = core::mem::transmute(base_now + MARK_ROUTING_DIRTY);
                     mark(base_now + MAPPER);
+                    // The registry also needs rebuilding when a live INI reload, ATM remap
+                    // or axis change replaces a source without a controller hand-off.
+                    // The routing-dirty mark alone leaves prompts on the previous source.
+                    if k.installed.input && crate::device::begin_relisten(&mut k.relisten, listener_check(base_now)) {
+                        ((base_now + LISTENERS_STALE) as *mut u8).write(1);
+                        k.log.line("KEYBIND refreshing input listeners after source change");
+                    }
                     let l = alloc::format!(
                         "KEYBIND {fresh} actions bound to keys, {again} bound again after the game rebuilt them; routing marked for rebuild"
                     );
@@ -1808,12 +1812,13 @@ mod game {
     /// sources without it leaves a listener under its old sources: it isn't found there when it
     /// goes, and the game walks a dead object (0x140613B56).
     const LISTENERS_STALE: usize = 0x0AB7_B151;
-    /// The registry's read of that byte (cmp byte [rip+..], 1): `host_pad = auto` needs it there.
-    const LISTENERS_STALE_READ: (usize, [u8; 7]) = (0x0097_C37C, [0x80, 0x3D, 0xCE, 0xED, 0x1F, 0x0A, 0x01]);
+    /// Read the registry's check from the mapped game image before using its dirty byte.
+    /// SAFETY: base must be the start of the mapped game image.
+    unsafe fn listener_check(base: usize) -> [u8; 7] {
+        unsafe { ((base + 0x0097_C37C) as *const [u8; 7]).read_unaligned() }
+    }
     /// The mapper's routing-dirty byte (MARK_ROUTING_DIRTY sets it, the rebuild clears it).
     const ROUTING_DIRTY: usize = 0x0AB7_7B90 + 0x2787;
-    /// Frames the byte is set for after a change of sources, at most.
-    const RELISTEN_FRAMES: u8 = 30;
 
     /// The per-frame step: keys, state, actions, mouse.
     fn tick(k: &mut Controls) {
@@ -1908,7 +1913,7 @@ mod game {
         let auto_ok = k.installed.pad
             && k.installed.input
             && auto
-            && unsafe { core::slice::from_raw_parts((base + LISTENERS_STALE_READ.0) as *const u8, 7) } == LISTENERS_STALE_READ.1;
+            && unsafe { listener_check(base) } == crate::device::LISTENERS_STALE_READ;
         if auto && !auto_ok && !k.auto_warned {
             k.auto_warned = true;
             k.log.line("DEVICE host_pad = auto needs the pad hooks, the input update hook and the supported build's listener registry, which are not all there: the host's pad is ignored");
