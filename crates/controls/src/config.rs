@@ -196,6 +196,8 @@ impl Default for Mouse {
 pub struct Config {
     pub sections: Vec<Section>,
     pub aim_key: Option<u16>,
+    /// Modifier held with on-foot aim to steer a scripted tool with the look actions.
+    pub aim_look_key: Option<u16>,
     pub tap_ms: u64,
     pub hold_ms: u64,
     pub wheel_ms: u64,
@@ -263,7 +265,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { sections: Vec::new(), aim_key: None, tap_ms: 120, hold_ms: 220, wheel_ms: 120, wheel_gap_ms: 130, host_pad: HostPad::Auto, log: false, log_reads: false, pressure_key: Some(0xA4), pressure_counts: 500.0, pressure_note: true, vodka: false, pressure_actions: Vec::new(), map_pan_speed: 600.0, map_cursor_speed: 1.0, map_click_slop: 30, write_watch: false, map_drag_invert: false, map_wheel_invert: false, write_actions: Vec::new(), snap_action: None, caller_action: None, watch_action: None, scan_action: None, rebind: Vec::new(), memscan_action: None, rebind_copy: Vec::new(), native_actions: Vec::new(), keybind: Vec::new(), kinds: Vec::new(), mouse: Mouse::default() }
+        Config { sections: Vec::new(), aim_key: None, aim_look_key: None, tap_ms: 120, hold_ms: 220, wheel_ms: 120, wheel_gap_ms: 130, host_pad: HostPad::Auto, log: false, log_reads: false, pressure_key: Some(0xA4), pressure_counts: 500.0, pressure_note: true, vodka: false, pressure_actions: Vec::new(), map_pan_speed: 600.0, map_cursor_speed: 1.0, map_click_slop: 30, write_watch: false, map_drag_invert: false, map_wheel_invert: false, write_actions: Vec::new(), snap_action: None, caller_action: None, watch_action: None, scan_action: None, rebind: Vec::new(), memscan_action: None, rebind_copy: Vec::new(), native_actions: Vec::new(), keybind: Vec::new(), kinds: Vec::new(), mouse: Mouse::default() }
     }
 }
 
@@ -653,7 +655,31 @@ impl Config {
                 }
             }
         }
+        // An older or customized file can already use the suggested modifier. Do not
+        // let holding a movement, grapple or pressure key switch camera modes.
+        if let Some(key) = cfg.aim_look_key.take() {
+            let used = cfg.keys().contains(&key) || cfg.sections.iter().flat_map(|s| &s.binds)
+                .flat_map(|(_, targets)| targets).any(|t| matches!(t.what, What::Key(k) if k == key));
+            if !used {
+                cfg.aim_look_key = Some(key);
+            } else {
+                notes.push(alloc::format!("aim_look_key: {} already bound, keeping its original function", key_name(key)));
+            }
+        }
         (cfg, notes)
+    }
+
+    /// A mission can read LOOK_LR / LOOK_UD directly even though it shows the
+    /// regular AIM prompt. Use the existing look path only on explicit request.
+    pub fn aim_camera(&self, state: &str, eligible: bool, held: &[u16]) -> CameraMode {
+        let base = self.mouse.camera;
+        if eligible && state == "foot" && matches!(base, CameraMode::Native | CameraMode::Direct)
+            && self.aim_look_key.is_some_and(|key| held.contains(&key))
+        {
+            CameraMode::Look
+        } else {
+            base
+        }
     }
 
     fn option(&mut self, key: &str, value: &str) -> Result<(), String> {
@@ -661,6 +687,11 @@ impl Config {
         match key {
             "aim_key" if value.is_empty() => self.aim_key = None,
             "aim_key" => self.aim_key = Some(key_code(value).ok_or_else(|| alloc::format!("unknown key {value}"))?),
+            "aim_look_key" if value.is_empty() => self.aim_look_key = None,
+            "aim_look_key" => {
+                self.aim_look_key = Some(key_code(value).filter(|&k| k < WHEEL_UP)
+                    .ok_or_else(|| alloc::format!("aim_look_key: expected a holdable key, got {value}"))?);
+            }
             "tap_ms" => self.tap_ms = ms()?,
             "hold_ms" => self.hold_ms = ms()?,
             "wheel_ms" => self.wheel_ms = ms()?,
@@ -1065,6 +1096,7 @@ impl Config {
         if let Some(a) = self.aim_key {
             v.push(a);
         }
+        v.extend(self.aim_look_key);
         if let Some(p) = self.pressure_key {
             v.push(p);
         }
@@ -1118,6 +1150,40 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_aim_is_held_and_follows_the_configured_key() {
+        let (cfg, notes) = Config::parse("[options]\naim_look_key = O\n[foot]\nZ = MOVE_UD*-1\n");
+        assert!(notes.is_empty());
+        let key = key_code("O").unwrap();
+        assert!(cfg.keys().contains(&key));
+        assert_eq!(cfg.aim_camera("foot", true, &[key]), CameraMode::Look);
+        assert_eq!(cfg.aim_camera("foot", true, &[]), CameraMode::Native);
+        assert_eq!(cfg.aim_camera("foot", true, &[key_code("Z").unwrap()]), CameraMode::Native);
+        assert_eq!(cfg.aim_camera("foot", false, &[key]), CameraMode::Native);
+        for state in ["menu", "car", "heli", "boat", "passenger"] {
+            assert_eq!(cfg.aim_camera(state, true, &[key]), CameraMode::Native);
+        }
+        for (mode, expected) in [("direct", CameraMode::Look), ("off", CameraMode::Off), ("look", CameraMode::Look)] {
+            let (cfg, notes) = Config::parse(&alloc::format!("[options]\naim_look_key = O\n[mouse]\ncamera = {mode}"));
+            assert!(notes.is_empty());
+            assert_eq!(cfg.aim_camera("foot", true, &[key]), expected);
+        }
+    }
+
+    #[test]
+    fn tool_aim_cannot_claim_a_bound_key_or_wheel() {
+        for other in ["pressure_key = O", "aim_key = O", "[foot]\nO = JUMP",
+                      "[native]\nO = AIM", "[menu]\nK = key:O"] {
+            let (cfg, _) = Config::parse(&alloc::format!("[options]\naim_look_key = O\n{other}"));
+            assert_eq!(cfg.aim_look_key, None);
+        }
+        for bad in ["WheelUp", "not_a_key"] {
+            let (cfg, notes) = Config::parse(&alloc::format!("[options]\naim_look_key = {bad}"));
+            assert!(cfg.aim_look_key.is_none() && !notes.is_empty());
+        }
+        assert_eq!(Config::parse("[options]\naim_look_key = ").0.aim_look_key, None);
+    }
 
     const SAMPLE: &str = r#"
 [options]
