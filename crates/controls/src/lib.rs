@@ -2399,9 +2399,8 @@ mod game {
         for n in &layers {
             chain = k.cfg.with_layer(chain, n);
         }
-        // E doesn't open [talk] while the game already has a mouse button that it binds: that would
-        // let go of the button. In a taxi, the right mouse button held shows the driver's options and
-        // E held with it skips the ride (#43).
+        // Don't open [talk] if it would let go of an already-held mouse button. Older and
+        // custom profiles may still share the lock-on and taxi skip key (#43).
         k.talk_shut.retain(|c| held.contains(c));
         for &c in &held {
             if k.down.get(&c).copied().unwrap_or(false) || k.talk_shut.contains(&c) {
