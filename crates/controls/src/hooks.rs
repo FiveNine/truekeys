@@ -201,7 +201,7 @@ pub fn set_pressure_states(states: &[(usize, usize)]) {
 }
 
 /// At or below this level a pressure action counts as not pressed.
-pub const RELEASED_AT: f32 = 0.02;
+pub use crate::meter::RELEASED_AT;
 
 /// A level as the actions get it: at or below RELEASED_AT, 0 (let go).
 #[inline]

@@ -2701,7 +2701,7 @@ mod game {
         // Split (meter.rs): each trigger's button goes by its own level, and there are no reps.
         let split = k.split.levels;
         if turned && k.pressure_held && split.is_none() {
-            let pct = (k.throttle * 100.0 + 0.5) as i32;
+            let pct = crate::meter::reported_percent(k.throttle);
             k.log.line(&alloc::format!("PRESSURE meter turned back up at {pct}%: a new press of the held trigger buttons"));
         }
         let pressure_button = |c: u16| k.cfg.keybind.iter().any(|(a, kc)| *kc == c && k.cfg.pressure_actions.iter().any(|p| p == a));
@@ -2854,11 +2854,11 @@ mod game {
         let pressure_down = k.pressure_toggle.step(pressure_key, pressure_live, now, pressure_dy);
         if pressure_down != k.pressure_held {
             k.pressure_held = pressure_down;
-            let pct = (k.throttle * 100.0 + 0.5) as i32;
+            let pct = crate::meter::reported_percent(k.throttle);
             let how = if k.pressure_toggle.latched { "tapped: open until the next tap" } else { "held" };
             let l = if let Some([left, right]) = k.split.levels {
                 let state = if pressure_down { "open" } else { "closed" };
-                alloc::format!("PRESSURE meter {state} ({how}), split: left {}% right {}%", (left * 100.0 + 0.5) as i32, (right * 100.0 + 0.5) as i32)
+                alloc::format!("PRESSURE meter {state} ({how}), split: left {}% right {}%", crate::meter::reported_percent(left), crate::meter::reported_percent(right))
             } else if pressure_down {
                 alloc::format!("PRESSURE meter open ({how}): the mouse sets it ({pct}%)")
             } else {
@@ -2880,7 +2880,7 @@ mod game {
         let split_changed = k.split.step(split_input);
         runtime::SPLIT_TRIGGERS.store(k.split.levels.is_some(), Ordering::Relaxed);
         if split_changed {
-            let pct = (k.throttle * 100.0 + 0.5) as i32;
+            let pct = crate::meter::reported_percent(k.throttle);
             k.log.line(&if k.split.levels.is_some() {
                 let why = if drill { "the safe drill" } else { "moved sideways" };
                 alloc::format!("PRESSURE triggers split ({why}): up / down sets the left one, sideways the right one")
