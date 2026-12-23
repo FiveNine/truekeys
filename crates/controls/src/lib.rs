@@ -57,6 +57,7 @@ mod phone_call;
 #[cfg(not(test))]
 mod phone_hud;
 mod phone_navigation;
+mod viewfinder;
 mod tap_hold;
 #[cfg_attr(test, allow(dead_code))]
 mod vodka;
@@ -612,6 +613,7 @@ mod game {
         phone_navigation: crate::phone_navigation::PhoneNavigation,
         /// When the weapon wheel's key was last held; a blocked wheel step was logged.
         wheel_key_ms: u64,
+        viewfinder: crate::viewfinder::Viewfinder,
         wheel_ui_noted: bool,
         /// Keys hold the right stick (`pad:RS_*`).
         rstick_keys: bool,
@@ -2358,8 +2360,27 @@ mod game {
         let car_shop = state == "car" && (shop_tabs || shop_accept);
         let binding_state = if car_shop { "foot" } else { state };
         let mut chain = k.cfg.chain(binding_state, aim);
+        // The viewfinder closes the phone HUD but still polls the flash binding.
+        // The physical key reaches the host directly, independently of the alias.
+        let camera_keys = focus.is_some() && world && own_pad && !in_vehicle && !pad_mode
+            && state == "foot" && !phone_here && !minigame;
+        // SAFETY: as for play_state. The hooks only compare these addresses.
+        let state_for = |id| unsafe { hooks::action_state(base, id) }.unwrap_or(0);
+        hooks::SHUTTER_STATE.store(if camera_keys { state_for(crate::viewfinder::TAKE) } else { 0 }, Ordering::Relaxed);
+        let watch_camera = camera_keys && crate::viewfinder::recent(
+            hooks::learn::frame(), hooks::SHUTTER_FRAME.load(Ordering::Relaxed),
+        );
+        hooks::learn::set_tracking(hooks::learn::VIEWFINDER_READS, watch_camera);
+        let viewfinder = watch_camera && crate::viewfinder::matches(hooks::learn::read_within);
+        let flash = k.viewfinder.step(camera_keys, viewfinder, &k.cfg, &chain, &held);
+        let blocked = if flash.is_some() { state_for(crate::viewfinder::HOLSTER) } else { 0 };
+        if hooks::MUTED_HOLSTER.load(Ordering::Relaxed) != blocked {
+            hooks::MUTED_HOLSTER.store(blocked, Ordering::Relaxed);
+            k.log.line(if blocked != 0 { "VIEWFINDER flash only" } else { "VIEWFINDER holster restored" });
+        }
         // A key holding the weapon wheel (Tab = pad:LB): the [wheel] section first, no aim layer.
         let wheel_key = held.iter().any(|&c| {
+            if flash == Some(c) { return false; }
             k.cfg.lookup(&chain, c).is_some_and(Config::holds_wheel)
                 || k.cfg.keybind.iter().any(|(n, kc)| *kc == c && n == "OPEN_WHEEL_MENU")
         });
@@ -3949,6 +3970,7 @@ mod game {
                 phone_accept_until: 0,
                 phone_navigation: Default::default(),
                 wheel_key_ms: 0,
+                viewfinder: Default::default(),
                 wheel_ui_noted: false,
                 rstick_keys: false,
                 dev: crate::devtools::Dev::new(),
