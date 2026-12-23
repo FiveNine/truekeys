@@ -17,7 +17,7 @@ pub struct State {
     pub label: &'static str,
     /// The sidebar group: "On foot", "Vehicles" or "Menus".
     pub group: &'static str,
-    /// The sections asked first to last (each followed by its parents).
+    /// Active overlays in priority order, then the base section (only its parents apply).
     pub sections: &'static [&'static str],
     /// Which kinds of [native] actions count as this state.
     pub classes: &'static [&'static str],
@@ -44,7 +44,7 @@ pub static STATES: &[State] = &[
     st("foot", "On foot", "On foot", &["foot"], &["foot"], Some("The base layer for aiming and parachuting too."), false),
     st("aim", "Aiming", "On foot", &["aim", "foot"], &["foot"], Some("While the aim key (right mouse) is held on foot. Keys not set here act as on foot."), false),
     st("melee", "No gun in hand", "On foot", &["melee", "foot"], &["foot"], Some("On foot while no firearm is in hand (unarmed, a melee weapon, a throwable): left click punches or swings. With a gun out it only shoots. Keys not set here act as on foot."), false),
-    st("wheel", "Weapon wheel", "On foot", &["wheel"], &["wheel"], Some("While the weapon wheel key is held."), false),
+    st("wheel", "Weapon wheel", "On foot", &["wheel", "foot"], &["wheel"], Some("While the weapon wheel key is held."), false),
     st("parachute", "Parachute", "On foot", &["foot"], &["parachute"], Some("Movement comes from the on-foot section; the parachute actions are native keys."), false),
     st("lockpick", "Lockpicking", "On foot", &["foot"], &["lockpick"], Some("Minigames: W A S D is the left stick and the mouse the right one."), false),
     st("pool_cue", "Pool: aiming the cue", "On foot", &["pool_cue", "foot"], &["foot"], Some("At the pool table while adjusting the cue: the mouse moves the point it hits."), false),
@@ -56,9 +56,9 @@ pub static STATES: &[State] = &[
     st("heli", "Helicopter", "Vehicles", &["heli"], &["vehicle", "air"], None, false),
     st("plane", "Plane", "Vehicles", &["plane"], &["vehicle", "air"], None, false),
     st("passenger", "Passenger", "Vehicles", &["passenger"], &["vehicle"], None, false),
-    st("radio", "Radio menu", "Vehicles", &["radio"], &["wheel"], Some("While the vehicle / radio menu is open; keys not set here keep driving."), false),
-    st("radio_tabs", "Radio rail", "Vehicles", &["radio_tabs", "radio"], &["wheel"], Some("In the radio menu with right mouse held: the wheel moves the left rail."), false),
-    st("radio_episodes", "Radio episodes", "Vehicles", &["radio_episodes", "radio"], &["wheel"], Some("The radio's On Demand episode list."), false),
+    st("radio", "Radio menu", "Vehicles", &["radio", "vehicle"], &["wheel"], Some("While the vehicle / radio menu is open; keys not set here keep driving."), false),
+    st("radio_tabs", "Radio rail", "Vehicles", &["radio_tabs", "radio", "vehicle"], &["wheel"], Some("In the radio menu with right mouse held: the wheel moves the left rail."), false),
+    st("radio_episodes", "Radio episodes", "Vehicles", &["radio_episodes", "radio", "vehicle"], &["wheel"], Some("The radio's On Demand episode list."), false),
     st("talk", "Talking", "Vehicles", &["talk", "car"], &["vehicle"], Some("While E is held in a vehicle next to someone: greet or taunt them."), false),
     st("menu", "Menus", "Menus", &["menu"], &["menu"], Some("Pause menu, cutscenes, shops. These keep the usual PC extras (Esc, Backspace, right click = back)."), true),
     st("map", "Map", "Menus", &["map", "menu"], &["menu"], Some("While the world map is open; keys not set here fall through to the menus."), true),
@@ -66,6 +66,43 @@ pub static STATES: &[State] = &[
 
 pub fn state(id: &str) -> Option<&'static State> {
     STATES.iter().find(|s| s.id == id)
+}
+
+impl State {
+    // The runtime inserts a real [minigame] layer in front of the base chain when lockpicking.
+    // The shipped file has no such layer; in that case edits belong in [foot].
+    pub fn edit_section(&self, m: &Model) -> &'static str {
+        if self.id == "lockpick" && m.section("minigame").is_some() { "minigame" } else { self.sections[0] }
+    }
+    /// The control parser prepends each overlay alone; only the base walks its parent chain.
+    /// The radio view has no single vehicle subtype: show the shared driving fallback.
+    pub fn section_order(&self, m: &Model) -> Vec<String> {
+        let (&base, layers) = self.sections.split_last().unwrap();
+        let mut order = Vec::new();
+        if self.id == "lockpick" && m.section("minigame").is_some() {
+            order.push("minigame".to_owned());
+        }
+        order.extend(layers.iter().filter(|s| m.section(s).is_some()).map(|s| (*s).to_owned()));
+        let base = m.section(base)
+            .or_else(|| if self.group == "Vehicles" { m.section("vehicle") } else { None })
+            .or_else(|| if base != "menu" { m.section("common") } else { None });
+        if let Some(base) = base {
+            for name in m.chain_of(&base.name) {
+                if m.section(&name).is_some() && !order.contains(&name) {
+                    order.push(name);
+                }
+            }
+        }
+        order
+    }
+
+    /// Lookup before filtering the editor display. Even an empty binding masks its parent.
+    pub fn effective_bind<'a>(&self, m: &'a Model, key: &str) -> Option<&'a SectionBind> {
+        self.section_order(m).iter().find_map(|name| {
+            m.section(name)?.binds.iter().rev().find(|b| b.key == key)
+        })
+    }
+
 }
 
 /// The kind a section's own lines count as, when their actions don't say.
@@ -912,15 +949,8 @@ pub fn state_view(model: &Model, state: &'static State) -> View {
         });
     }
     // sections, front to back
-    let mut order: Vec<String> = Vec::new();
-    for name in state.sections {
-        for n in model.chain_of(name) {
-            if !order.contains(&n) {
-                order.push(n);
-            }
-        }
-    }
-    let own = state.sections[0];
+    let own = state.edit_section(model);
+    let order = state.section_order(model);
     let mut seen: BTreeSet<String> = BTreeSet::new();
     for name in &order {
         let Some(sec) = model.section(name) else { continue };
@@ -941,16 +971,18 @@ pub fn state_view(model: &Model, state: &'static State) -> View {
             if b.words.is_empty() || has_plain || classes.is_empty() {
                 classes.insert(def);
             }
-            let applies = classes.contains("*") || def == "*" || state.classes.iter().any(|c| classes.contains(c));
-            if !applies {
+            // Config::lookup picks the first physical-key entry, even when it is empty.
+            // Whether an action belongs in a specialised editor view cannot unmask a parent.
+            if !seen.insert(b.key.clone()) {
+                if let Some(slot) = keys.get_mut(&b.key) {
+                    slot.overrides.push(Override { section: name.clone(), line: b.idx, words: b.words.clone() });
+                }
                 continue;
             }
+            let generic_route = b.words.is_empty() || expanded.iter().any(|w| action_of(w).is_none());
+            let applies = generic_route || classes.contains("*") || def == "*" || state.classes.iter().any(|c| classes.contains(c));
+            if !applies { continue; }
             let slot = keys.entry(b.key.clone()).or_default();
-            if seen.contains(&b.key) {
-                slot.overrides.push(Override { section: name.clone(), line: b.idx, words: b.words.clone() });
-                continue;
-            }
-            seen.insert(b.key.clone());
             let alias = !b.words.is_empty() && b.words.iter().all(|w| alias_target(w).is_some());
             let internal = alias && b.words.iter().all(|w| alias_target(w).is_some_and(|k| is_internal_key(&k)));
             let (label, cat) = describe_section(model, &b.words, Some(state));
@@ -973,6 +1005,26 @@ pub fn state_view(model: &Model, state: &'static State) -> View {
                     comment: b.comment.clone(),
                 },
             );
+        }
+    }
+    // Some native actions use two simultaneous sources: the physical key, plus a
+    // key:Fn route to the same action. Keep the physical half editable next to the
+    // hidden half even when its generic native class isn't shown on this page.
+    for (physical, slot) in &mut keys {
+        let paired: BTreeSet<String> = slot.controls.iter().filter(|c| c.src == Src::Section)
+            .flat_map(|c| c.words.iter().filter_map(|w| alias_target(w))).filter(|k| is_internal_key(k))
+            .flat_map(|k| model.native.iter().filter(move |n| !n.generated && n.key == k).flat_map(|n| n.words.iter().filter_map(|w| action_of(w))))
+            .collect();
+        if paired.is_empty() { continue; }
+        for n in model.native.iter().filter(|n| !n.generated && &n.key == physical) {
+            for w in &n.words {
+                let Some(a) = action_of(w) else { continue };
+                if !paired.contains(&a) || slot.controls.iter().any(|c| c.src == Src::Native && c.words.iter().any(|w| action_of(w).as_ref()==Some(&a))) { continue; }
+                slot.controls.push(Control { id: format!("paired:{a}"), label: prettify(&a),
+                    cat: category_of_word(&a), src: Src::Native, words: vec![w.clone()], lines: vec![n.idx],
+                    section: None, inherited: false, blocked: false, generated: false, alias: false,
+                    internal_alias: false, curated: true, comment: n.comment.clone() });
+            }
         }
     }
     View { state, keys, order }
