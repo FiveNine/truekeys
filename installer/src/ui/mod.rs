@@ -89,6 +89,7 @@ impl Shared {
         let req = Request {
             folder: PathBuf::from(folder),
             text,
+            preset: profile.is_some(),
             label: label.to_string(),
             running: self.running,
             rollback: self.settings.auto_rollback,

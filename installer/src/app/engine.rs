@@ -18,6 +18,8 @@ use crate::editor::swap;
 pub struct Request {
     pub folder: PathBuf,
     pub text: String,
+    /// A bindings preset, as opposed to a literal file restore or a direct edit.
+    pub preset: bool,
     /// What the change is ("Bindings", a profile's name, "Backup"): in backups' names and notes.
     pub label: String,
     pub running: bool,
@@ -88,7 +90,18 @@ pub fn apply(req: &Request) -> Outcome {
     let mut out = Outcome { label: req.label.clone(), ..Default::default() };
     let ini = req.folder.join(crate::core::INI);
     let current = read_text(&ini);
-    let plan = swap::plan_swap(current.as_deref(), &req.text, req.running);
+    // The host belongs to this installation. Do this before planning so both
+    // the live file and any deferred [native] changes keep the same host.
+    let mut target = req.text.as_str();
+    let adjusted;
+    if req.preset {
+        let on = current.as_deref().is_some_and(crate::vodka::ini_on);
+        if crate::vodka::ini_on(target) != on {
+            adjusted = crate::vodka::set_ini(target, on);
+            target = &adjusted;
+        }
+    }
+    let plan = swap::plan_swap(current.as_deref(), target, req.running);
     out.staged = plan.staged.clone();
     (out.native_added, out.native_removed) = plan.diff.clone();
     out.changed = current.as_deref() != Some(plan.write.as_str());
@@ -143,6 +156,7 @@ mod tests {
         let req = Request {
             folder: d.join("game"),
             text: String::new(),
+            preset: false,
             label: "Bindings".into(),
             running: false,
             rollback: true,
@@ -154,6 +168,33 @@ mod tests {
 
     const OLD: &str = "[native]\nSpace = JUMP\n\n[foot]\nW = MOVE_UD*-1\n";
     const NEW: &str = "[native]\nLShift = JUMP\n\n[foot]\nW = MOVE_UD*-1\nS = MOVE_UD\n";
+
+    #[test]
+    fn switching_presets_keeps_the_installed_host_but_restore_is_literal() {
+        let (d, mut req) = setup("host");
+        let path = req.folder.join("truekeys.ini");
+        let (_, default) = crate::ui::builtin_preset("builtin:default").unwrap();
+        assert!(!crate::vodka::ini_on(&default));
+        let original = format!("[options]\nvodka = on\n{OLD}");
+        std::fs::write(&path, &original).unwrap();
+        req.preset = true;
+        req.text = default.clone();
+        let out = apply(&req);
+        assert!(out.changed && out.error.is_none());
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(crate::vodka::ini_on(&written));
+        assert_eq!(written, crate::vodka::set_ini(&default, true));
+        assert!(!apply(&req).changed);
+        // Imports made on a different host cannot enable VODKA either.
+        std::fs::write(&path, OLD).unwrap();
+        req.text = original.clone();
+        assert!(apply(&req).error.is_none());
+        assert!(!crate::vodka::ini_on(&std::fs::read_to_string(&path).unwrap()));
+        req.preset = false;
+        assert!(apply(&req).error.is_none());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn closed_game_gets_the_whole_file_after_a_backup() {
@@ -192,6 +233,21 @@ mod tests {
         assert_eq!(out.staged.as_deref(), Some(NEW));
         assert_eq!(out.verdict, Some(Verdict::Clean));
         assert!(out.describe().0.contains("wait"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn staged_preset_wont_switch_the_host_on_exit() {
+        let (d, mut req) = setup("preset-live");
+        let old = format!("[options]\nvodka = on\n{OLD}");
+        std::fs::write(req.folder.join("truekeys.ini"), &old).unwrap();
+        req.preset = true;
+        req.running = true;
+        // Only native changes, so the live file is unchanged and needs no acknowledgement.
+        req.text = old.replace("Space = JUMP", "LAlt = JUMP").replace("vodka = on", "vodka = off");
+        let out = apply(&req);
+        assert!(out.error.is_none() && !out.changed);
+        assert_eq!(out.staged.unwrap(), old.replace("Space = JUMP", "LAlt = JUMP"));
         let _ = std::fs::remove_dir_all(&d);
     }
 

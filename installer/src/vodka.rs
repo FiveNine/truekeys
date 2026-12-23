@@ -78,17 +78,23 @@ pub fn switch_back(text: &str) -> Option<String> {
 /// Whether truekeys.ini says the game runs under VODKA (`vodka = on` in [options]).
 pub fn ini_on(ini: &str) -> bool {
     let mut options = false;
-    for l in ini.lines() {
+    let mut on = false;
+    for l in ini.trim_start_matches('\u{feff}').lines() {
         let code = l.split('#').next().unwrap_or("").trim();
         if code.starts_with('[') {
             options = code.trim_start_matches('[').trim_end_matches(']').split(':').next().unwrap_or("").trim().eq_ignore_ascii_case("options");
         } else if let Some((k, v)) = code.split_once('=').filter(|_| options) {
+            // Repeated valid options are applied in order by the game.
             if k.trim() == "vodka" {
-                return v.trim().eq_ignore_ascii_case("on");
+                match v.trim().to_ascii_lowercase().as_str() {
+                    "on" => on = true,
+                    "off" => on = false,
+                    _ => {}
+                }
             }
         }
     }
-    false
+    on
 }
 
 /// truekeys.ini with `vodka = on` / `off` in [options] (the line replaced, or added under the
@@ -194,6 +200,10 @@ mod tests {
         let on = set_ini(ini, true);
         assert!(ini_on(&on) && on.contains("[options]\naim_key = Mouse2\nvodka = on\n"));
         assert_eq!(set_ini(&on, false), ini);
+        let repeated = "\u{feff}[options]\r\nvodka = off\r\nvodka = ON  # host\r\n[foot]\r\nvodka = off\r\n";
+        assert!(ini_on(repeated));
+        assert!(!ini_on(&set_ini(repeated, false)));
+        assert!(ini_on("\u{feff}[options]\nvodka = on\n"));
         let added = set_ini("[options]\ntap_ms = 120\n", true);
         assert_eq!(added, "[options]\nvodka = on\ntap_ms = 120\n");
         assert!(ini_on(&set_ini("[foot]\nW = MOVE_UD*-1\n", true)));
