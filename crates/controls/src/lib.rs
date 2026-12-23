@@ -40,6 +40,7 @@ mod picker;
 mod weapons;
 #[cfg(not(test))]
 mod srclookup;
+mod vehicle_boost;
 mod worldmap;
 mod fishing;
 #[cfg_attr(test, allow(dead_code))]
@@ -511,6 +512,7 @@ mod game {
         log: Log,
         hashes: Vec<u32>,
         cfg: Config,
+        boost: crate::vehicle_boost::Route,
         cfg_stamp: Option<(u64, u64)>,
         /// truekeys-status.txt: its text, how many times the file was read, when it is next written.
         status: String,
@@ -908,6 +910,7 @@ mod game {
             self.atm_amount_keys = cfg.atm_amount_keys();
             PRESSURE_ALT.store(matches!(cfg.pressure_key, Some(0x12 | 0xA4 | 0xA5)), Ordering::Relaxed);
             crate::confine::CONFINE.store(cfg.mouse.confine_cursor, Ordering::Relaxed);
+            self.boost = crate::vehicle_boost::Route::new(&cfg);
             self.cfg = cfg;
         }
 
@@ -3330,6 +3333,7 @@ mod game {
                 }
             }
         }
+        hooks::set_keyboard_boost(k.installed.nitrous && k.boost.active(state, focus.is_some() && !pad_mode));
         hooks::publish(&drive);
         if k.installed.pad {
             hooks::set_pad(buttons, lt, rt, stick);
@@ -3802,6 +3806,7 @@ mod game {
                 log,
                 hashes,
                 cfg: Config::default(),
+                boost: Default::default(),
                 cfg_stamp: None,
                 status: String::new(),
                 status_loads: 0,
