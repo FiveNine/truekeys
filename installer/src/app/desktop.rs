@@ -59,7 +59,7 @@ fn shipped_icons() -> impl Iterator<Item = (usize, &'static [u8])> {
 /// Writes the icon and the entry for this exe (replacing an older one).
 pub fn add() -> Result<(), String> {
     let home = data_home().ok_or("no home folder ($HOME isn't set)")?;
-    let exe = std::env::current_exe().map_err(|e| format!("can't find this program's path: {e}"))?;
+    let exe = std::env::current_exe().map_err(|e| tr_format!("can't find this program's path: {e}", e = e))?;
     for (size, png) in shipped_icons() {
         write(&icon_path(&home, size), png)?;
     }
@@ -75,7 +75,7 @@ pub fn remove() -> Result<(), String> {
         match std::fs::remove_file(&path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("can't remove {}: {e}", path.display())),
+            Err(e) => return Err(tr_format!("can't remove {}: {e}", path.display(), e = e)),
         }
     }
     reload_icons();
@@ -101,12 +101,12 @@ fn reload_icons() {
 /// is what icon caches (KDE's) watch: rewriting a file in place can leave the old icon showing.
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let dir = path.parent().ok_or("no folder")?;
-    std::fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
+    std::fs::create_dir_all(dir).map_err(|e| tr_format!("can't create {}: {e}", dir.display(), e = e))?;
     let tmp = dir.join(format!(".{}.new", path.file_name().unwrap_or_default().to_string_lossy()));
-    std::fs::write(&tmp, bytes).map_err(|e| format!("can't write {}: {e}", tmp.display()))?;
+    std::fs::write(&tmp, bytes).map_err(|e| tr_format!("can't write {}: {e}", tmp.display(), e = e))?;
     std::fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
-        format!("can't replace {}: {e}", path.display())
+        tr_format!("can't replace {}: {e}", path.display(), e = e)
     })
 }
 

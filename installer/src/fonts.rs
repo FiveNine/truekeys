@@ -88,10 +88,19 @@ pub fn system() -> Result<FontDefinitions, String> {
     })?;
     let symbols = load(SYMBOLS);
     let mono = load(MONO);
+    // Read the CJK font locally (face 0 of a Windows TTC); never redistribute it.
+    let cjk = ["msyh.ttc", "msyh.ttf", "simsun.ttc", "simhei.ttf"].iter().find_map(|file| {
+        let bytes = std::fs::read(dir.join(file)).ok()?;
+        let name = format!("Chinese: {file}");
+        defs.font_data.insert(name.clone(), Arc::new(FontData::from_owned(bytes)));
+        Some(name)
+    });
     let mut proportional = vec![text.clone()];
+    proportional.extend(cjk.clone());
     proportional.extend(symbols.clone());
     let mut monospace: Vec<String> = mono.into_iter().collect();
     monospace.push(text);
+    monospace.extend(cjk);
     monospace.extend(symbols);
     defs.families.insert(FontFamily::Proportional, proportional);
     defs.families.insert(FontFamily::Monospace, monospace);

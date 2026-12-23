@@ -1,6 +1,7 @@
 //! The window: a top bar with the tabs (Install, Bindings, Settings) and the game's state, the
 //! tab's page, and short notes ("toasts") in the corner.
 
+use crate::i18n::tr;
 pub mod bindings;
 pub mod install;
 pub mod logo;
@@ -48,6 +49,7 @@ impl Shared {
     fn new(ctx: &egui::Context) -> Shared {
         let data_dir = data::data_dir();
         let settings = data::Settings::load(&data_dir);
+        crate::i18n::set(settings.language);
         let profiles = Profiles::load(&data_dir);
         let wake = ctx.clone();
         let hotkeys = Some(hotkeys::Hotkeys::new(move || wake.request_repaint()));
@@ -78,12 +80,12 @@ impl Shared {
     /// `profile`: the profile this applies, which becomes the active one.
     pub fn apply(&mut self, text: String, label: &str, profile: Option<String>) {
         if self.job.is_some() {
-            self.toast("Wait a moment: the last save isn't finished.", false);
+            self.toast(tr("Wait a moment: the last save isn't finished."), false);
             return;
         }
         let folder = self.settings.game_folder.trim();
         if folder.is_empty() {
-            self.toast("Choose the game folder first (Install tab).", false);
+            self.toast(tr("Choose the game folder first (Install tab)."), false);
             return;
         }
         let req = Request {
@@ -97,7 +99,9 @@ impl Shared {
         };
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = self.ctx.clone();
+        let language = self.settings.language;
         std::thread::spawn(move || {
+            crate::i18n::set(language);
             let _ = tx.send(engine::apply(&req));
             ctx.request_repaint();
         });
@@ -148,7 +152,7 @@ impl Shared {
             return;
         }
         if let Some(text) = self.pending() {
-            let label = format!("{} (native keys)", self.settings.pending_label);
+            let label = tr_format!("{} (native keys)", self.settings.pending_label);
             self.apply(text, &label, None);
         }
     }
@@ -167,7 +171,7 @@ impl Shared {
     pub fn hotkey_problem(&self, text: &str) -> Option<String> {
         let h = self.hotkeys.as_ref()?;
         if !h.available() && !text.is_empty() {
-            return Some("Hotkeys aren't available here (Linux: they need X11 or XWayland).".into());
+            return Some(tr("Hotkeys aren't available here (Linux: they need X11 or XWayland).").into());
         }
         h.failed.get(text).cloned()
     }
@@ -181,7 +185,7 @@ impl Shared {
         let Some(p) = self.profiles.get(id).cloned() else { return };
         match self.profiles.text(id) {
             Some(text) => self.apply(text, &p.name, Some(p.id)),
-            None => self.toast(format!("Couldn't read the preset {}.", p.name), false),
+            None => self.toast(tr_format!("Couldn't read the preset {}.", p.name), false),
         }
     }
 
@@ -198,10 +202,10 @@ impl Shared {
     pub fn restore_latest(&mut self) {
         match backups::list(&self.backups_dir()).first() {
             Some(b) => match files::read_text(&b.path) {
-                Some(text) => self.apply(text, "Last backup", None),
-                None => self.toast("Couldn't read the newest backup.", false),
+                Some(text) => self.apply(text, tr("Last backup"), None),
+                None => self.toast(tr("Couldn't read the newest backup."), false),
             },
-            None => self.toast("There's no backup to go back to yet.", false),
+            None => self.toast(tr("There's no backup to go back to yet."), false),
         }
     }
 
@@ -212,7 +216,7 @@ impl Shared {
                 Action::Profile(id) => self.apply_profile(&id),
                 Action::Cycle => match self.profiles.next_after(&self.settings.active_profile).map(|p| p.id.clone()) {
                     Some(id) => self.apply_profile(&id),
-                    None => self.toast("There are no profiles to switch between.", false),
+                    None => self.toast(tr("There are no profiles to switch between."), false),
                 },
                 Action::Restore => self.restore_latest(),
             }
@@ -227,7 +231,7 @@ impl Shared {
         if self.was_running != Some(self.running) {
             let first = self.was_running.is_none();
             if !first {
-                self.toast(if self.running { "The game started." } else { "The game closed." }, true);
+                self.toast(if self.running { tr("The game started.") } else { tr("The game closed.") }, true);
             }
             self.was_running = Some(self.running);
             if !self.running {
@@ -238,7 +242,7 @@ impl Shared {
 
     pub fn save_settings(&mut self) {
         if let Err(e) = self.settings.save(&self.data_dir) {
-            self.toast(format!("Couldn't save the app's settings: {e}"), false);
+            self.toast(tr_format!("Couldn't save the app's settings: {e}", e = e), false);
         }
     }
 
@@ -303,7 +307,7 @@ pub fn builtin_preset(id: &str) -> Option<(String, String)> {
     let p = crate::editor::presets::PRESETS.iter().find(|p| p.id == pid)?;
     let default = crate::editor::doc::Doc::parse(crate::editor::default_ini());
     let text = if pid == "default" { crate::editor::default_ini().to_string() } else { crate::editor::presets::apply(pid, &default, &default).ok()?.doc.text() };
-    Some((p.label.to_string(), text))
+    Some((tr(p.label).to_string(), text))
 }
 
 /// A centred column of at most `max_width`, scrolled when it doesn't fit.
@@ -397,7 +401,7 @@ impl App {
             ui.add_space(4.0);
             logo::show(ui, logo::Kind::Bar).on_hover_text(format!("truekeys {}", env!("CARGO_PKG_VERSION")));
             ui.add_space(16.0);
-            for (tab, name) in [(Tab::Install, "Install"), (Tab::Bindings, "Bindings"), (Tab::Settings, "Settings")] {
+            for (tab, name) in [(Tab::Install, tr("Install")), (Tab::Bindings, tr("Bindings")), (Tab::Settings, tr("Settings"))] {
                 if tab_button(ui, name, self.tab == tab).clicked() {
                     self.tab = tab;
                 }
@@ -410,11 +414,11 @@ impl App {
                 }
                 let folder = !self.shared.settings.game_folder.trim().is_empty();
                 if self.shared.running {
-                    theme::pill(ui, "Game running", theme::GOOD).on_hover_text("Saved changes go live in the game within a second.");
+                    theme::pill(ui, tr("Game running"), theme::GOOD).on_hover_text(tr("Saved changes go live in the game within a second."));
                 } else if folder {
-                    theme::pill(ui, "Game closed", theme::FAINT);
+                    theme::pill(ui, tr("Game closed"), theme::FAINT);
                 } else {
-                    theme::pill(ui, "No game folder", theme::WARN);
+                    theme::pill(ui, tr("No game folder"), theme::WARN);
                 }
             });
         });
@@ -438,22 +442,22 @@ impl App {
         }
         egui::Modal::new(egui::Id::new("confirm-close")).show(ctx, |ui| {
             ui.set_width(380.0);
-            ui.label(RichText::new("Save your changes?").size(18.0).strong());
+            ui.label(RichText::new(tr("Save your changes?")).size(18.0).strong());
             ui.add_space(4.0);
-            ui.label(theme::muted("Your bindings have changes that aren't in truekeys.ini yet."));
+            ui.label(theme::muted(tr("Your bindings have changes that aren't in truekeys.ini yet.")));
             ui.add_space(14.0);
             ui.horizontal(|ui| {
-                if ui.add(theme::primary("Save and close")).clicked() {
+                if ui.add(theme::primary(tr("Save and close"))).clicked() {
                     self.bindings.save(&mut self.shared);
                     self.closing = true;
                     self.confirm_close = false;
                 }
-                if ui.button("Close without saving").clicked() {
+                if ui.button(tr("Close without saving")).clicked() {
                     self.closing = true;
                     self.confirm_close = false;
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
-                if ui.button("Keep editing").clicked() {
+                if ui.button(tr("Keep editing")).clicked() {
                     self.confirm_close = false;
                 }
             });
@@ -534,11 +538,13 @@ impl eframe::App for App {
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ctx, |ui| self.install.ui(ui, &mut self.shared));
             }
             Tab::Settings => {
+                let language = self.shared.settings.language;
                 let mut req = settings::Requests::default();
                 let bindings = &mut self.bindings;
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new().fill(theme::BG))
                     .show(ctx, |ui| self.settings.ui(ui, &mut self.shared, |ui, sh| bindings.settings_cards(ui, sh), &mut req));
+                if self.shared.settings.language != language { self.bindings.refresh_display(); }
                 if req.save_as_profile {
                     self.bindings.ask_save_as();
                     self.tab = Tab::Bindings;
@@ -556,5 +562,64 @@ impl eframe::App for App {
             self.tab = Tab::Install;
         }
         self.shared.draw_toasts(ctx);
+    }
+}
+
+#[cfg(all(windows, test))]
+mod language_rendering {
+    use super::*;
+    fn glyph_text(shape: &egui::Shape, texts: &mut String) {
+        match shape {
+            egui::Shape::Text(t) => { texts.push_str(t.galley.text()); texts.push('\n'); }
+            egui::Shape::Vec(v) => for s in v { glyph_text(s, texts); },
+            _ => {}
+        }
+    }
+    // No real game, window, keyboard hook, rendering host or user profile is involved.
+    #[test]
+    fn all_three_pages_follow_the_language_setting() {
+        let ctx = egui::Context::default();
+        let fonts = crate::fonts::system().unwrap();
+        let has_cjk = fonts.font_data.keys().any(|name| name.starts_with("Chinese:"));
+        ctx.set_fonts(fonts);
+        let scratch = std::env::temp_dir().join(format!("truekeys-ui-zhcn-{}", std::process::id()));
+        std::fs::create_dir(&scratch).unwrap();
+        std::fs::write(scratch.join("truekeys.ini"), crate::editor::default_ini()).unwrap();
+        let mut shared = Shared { data_dir: scratch.clone(), settings: data::Settings::default(),
+            profiles: Profiles::load(&scratch), running: false, last_poll: None, toasts: vec![], hotkeys: None,
+            job: None, last_outcome: None, ini_generation: 0, was_running: None, ctx: ctx.clone(), show_install: false };
+        let mut i = install::InstallTab::new();
+        let mut b = bindings::BindingsTab::new();
+        let mut s = settings::SettingsTab::default();
+        let opts = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1200.0))), ..Default::default() };
+        for (lang, expectations) in [
+            (crate::i18n::Language::English, ["I use VODKA", "Search actions or keys", "Your presets"]),
+            (crate::i18n::Language::SimplifiedChinese, ["我使用 VODKA", "搜索动作或按键", "我的预设"]),
+        ] {
+          crate::i18n::set(lang);
+          b.refresh_display();
+          for (page, expected) in expectations.iter().enumerate() {
+            if page==1 { shared.settings.game_folder=scratch.to_string_lossy().into_owned(); }
+            let out=ctx.run(opts.clone(), |ctx| {
+                match page {
+                    0 => { egui::CentralPanel::default().show(ctx,|ui| i.ui(ui,&mut shared)); }
+                    1 => b.ui(ctx,&mut shared),
+                    _ => { egui::CentralPanel::default().show(ctx,|ui| s.ui(ui,&mut shared,
+                        |ui, sh| b.settings_cards(ui,sh), &mut settings::Requests::default())); }
+                }
+            });
+            let mut texts=String::new();
+            for clipped in &out.shapes { glyph_text(&clipped.shape,&mut texts); }
+            assert!(texts.contains(*expected), "page {page} missing {expected}: {texts}");
+            if has_cjk { for ch in texts.chars().filter(|c| ('一'..='龯').contains(c)) {
+                for face in [egui::FontId::proportional(15.0),egui::FontId::monospace(15.0)] {
+                    assert!(ctx.fonts(|f| f.has_glyph(&face,ch)),"missing {ch}");
+                }
+            }
+        }
+        }}
+        crate::i18n::set(crate::i18n::Language::English);
+        std::fs::remove_file(scratch.join("truekeys.ini")).unwrap();
+        std::fs::remove_dir(scratch).unwrap();
     }
 }

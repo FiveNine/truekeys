@@ -24,6 +24,8 @@ pub fn data_dir() -> PathBuf {
 pub struct Settings {
     /// The game folder (the one with the game's exe and truekeys.ini). Shared by every tab.
     pub game_folder: String,
+    /// Installer/editor display only (never written to truekeys.ini).
+    pub language: crate::i18n::Language,
     /// After a save while the game runs, wait for truekeys to read the file and report.
     pub verify_swap: bool,
     /// Put the old file back when truekeys reports problem lines in the new one.
@@ -45,6 +47,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             game_folder: String::new(),
+            language: crate::i18n::Language::English,
             verify_swap: true,
             auto_rollback: true,
             backups_keep: 60,
@@ -77,6 +80,7 @@ impl Settings {
             let Some((k, v)) = line.split_once('=') else { continue };
             let (k, v) = (k.trim(), v.trim());
             match k {
+                "language" => s.language = crate::i18n::Language::from_tag(v),
                 "game_folder" => s.game_folder = v.to_string(),
                 "verify_swap" => s.verify_swap = on(v).unwrap_or(s.verify_swap),
                 "auto_rollback" => s.auto_rollback = on(v).unwrap_or(s.auto_rollback),
@@ -96,9 +100,10 @@ impl Settings {
         let b = |v: bool| if v { "on" } else { "off" };
         format!(
             "# truekeys app settings (the app rewrites this file)\n\
-             game_folder = {}\nverify_swap = {}\nauto_rollback = {}\nbackups_keep = {}\n\
+             game_folder = {}\nlanguage = {}\nverify_swap = {}\nauto_rollback = {}\nbackups_keep = {}\n\
              cycle_hotkey = {}\npanic_hotkey = {}\nactive_profile = {}\npending_label = {}\npending_since = {}\n",
             self.game_folder,
+            self.language.tag(),
             b(self.verify_swap),
             b(self.auto_rollback),
             self.backups_keep,
@@ -141,6 +146,17 @@ mod tests {
             let exe = std::env::current_exe().unwrap();
             assert_eq!(data_dir(), exe.parent().unwrap().join("truekeys-data"));
         }
+    }
+
+    #[test]
+    fn language_is_an_app_preference_with_an_english_fallback() {
+        use crate::i18n::Language::*;
+        assert_eq!(Settings::default().language, English);
+        assert_eq!(Settings::parse("language = unknown").language, English);
+        let s = Settings::parse("language = zh-CN");
+        assert_eq!(s.language, SimplifiedChinese);
+        assert_eq!(Settings::parse(&s.text()), s);
+        assert!(!crate::editor::default_ini().contains("language ="));
     }
 
     #[test]
