@@ -107,19 +107,11 @@ pub fn add_action(doc: &Doc, state_id: &str, key: &str, action: &str, to: AddTo)
         }
         AddTo::Section => {
             let st = state(state_id).ok_or("unknown state")?;
-            let own = st.sections[0];
+            let own = st.edit_section(&m);
             if m.section(own).is_none() {
                 return Err(format!("this file has no [{own}] section"));
             }
-            let mine = m.section(own).and_then(|s| s.binds.iter().rev().find(|b| key_eq(&b.key, &k)).cloned());
-            let mut words: Vec<String> = match &mine {
-                Some(b) => b.words.clone(),
-                // Inherited: start from what the parent gives this key, so that stays.
-                None => {
-                    let v = state_view(&m, st);
-                    v.keys.get(&k).and_then(|s| s.controls.iter().find(|c| matches!(c.src, Src::Section) && !c.blocked)).map(|c| c.words.clone()).unwrap_or_default()
-                }
-            };
+            let mut words = st.effective_bind(&m, &k).map(|b| b.words.clone()).unwrap_or_default();
             if words.iter().any(|w| action_of(w).as_deref() == Some(up.as_str())) {
                 return Ok((doc.clone(), vec![format!("{} already does that here", key_label(&k))]));
             }
@@ -305,9 +297,16 @@ pub fn move_control(doc: &Doc, state_id: &str, control: &Control, from: &str, to
     move_section_bind(doc, state, control, from, &target)
 }
 
+fn fallback_binds(m: &Model, state: &State, key: &str) -> bool {
+    let own = state.edit_section(m);
+    state.section_order(m).iter().filter(|name| name.as_str() != own).any(|name| {
+        m.section(name).is_some_and(|s| s.binds.iter().any(|b| key_eq(&b.key, key)))
+    })
+}
+
 fn move_section_bind(doc: &Doc, state: &State, control: &Control, from: &str, to: &str) -> OpResult {
-    let own = state.sections[0];
     let m = Model::build(doc);
+    let own = state.edit_section(&m);
     let sec = m.section(own).ok_or_else(|| format!("this file has no [{own}] section"))?;
     let mut notes = Vec::new();
     if control.section.as_deref() == Some(own) {
@@ -319,8 +318,13 @@ fn move_section_bind(doc: &Doc, state: &State, control: &Control, from: &str, to
             notes.push(format!("{} had its own line in [{own}]: it is replaced", key_label(to)));
             d.remove_lines(&clash);
         }
-        if m.parent_binds(own, &canon_key(from).unwrap_or_default()) {
-            notes.push(format!("{} now falls back to the parent section's binding there", key_label(from)));
+        // Renaming the last of multiple definitions can revive an earlier line in this
+        // section as well as a parent's line. Keep the earlier user-authored text intact.
+        if sec.binds.iter().any(|b| b.idx != line && key_eq(&b.key, from)) {
+            let at = end_of_section(&d, own).ok_or("missing active section")?;
+            d.insert_lines(at, &[format_bind(from, "")]);
+        } else if fallback_binds(&m, state, from) {
+            d = set_bind(&d, own, from, "")?.0;
         }
         return Ok((d, notes));
     }
@@ -334,7 +338,11 @@ fn move_section_bind(doc: &Doc, state: &State, control: &Control, from: &str, to
 /// The control as it is in `doc` now (its lines may have moved since it was read).
 fn current(doc: &Doc, state: &'static State, control: &Control, key: &str) -> Control {
     let v = state_view(&Model::build(doc), state);
-    v.keys.get(key).and_then(|s| s.controls.iter().find(|c| c.id == control.id)).cloned().unwrap_or_else(|| control.clone())
+    v.keys.get(key).and_then(|s| s.controls.iter().find(|c| c.id == control.id).or_else(|| {
+        // A formerly inherited route has a different section ID once written in the child's
+        // section. Re-resolve its actual owner before moving it out of a parking key.
+        s.controls.iter().find(|c| c.src == Src::Section && control.src == Src::Section && c.words == control.words)
+    })).cloned().unwrap_or_else(|| control.clone())
 }
 
 /// Swaps what two keys do in a state (everything visible there moves across); onto a free key it
@@ -350,13 +358,26 @@ pub fn swap_keys(doc: &Doc, state_id: &str, a: &str, b: &str) -> OpResult {
         v.keys.get(k).map(|s| s.controls.iter().filter(|c| !c.blocked).cloned().collect()).unwrap_or_default()
     };
     let (ca, cb) = (controls(doc, &a), controls(doc, &b));
-    // F24: a key truekeys never uses, as a parking place while both move
-    const TMP: &str = "F24";
+    // No parking key on a simple move; preserve even pre-existing unused F24 masks verbatim.
+    if ca.is_empty() || cb.is_empty() {
+        let (from,to,controls) = if cb.is_empty() { (&a,&b,&ca) } else { (&b,&a,&cb) };
+        let mut d=doc.clone(); let mut notes=Vec::new();
+        for c in controls { let cur=current(&d,state,c,from); let (next,n)=move_control(&d,state_id,&cur,from,to)?; d=next; notes.extend(n); }
+        return Ok((d,notes));
+    }
+    // F24 is commonly free, but a user may already bind it. Never borrow an occupied or aliased key.
+    let m=Model::build(doc);
+    let tmp=(1..=24).rev().map(|i| format!("F{i}")).find(|k| !key_eq(k,&a) && !key_eq(k,&b) &&
+        !m.native.iter().any(|n| key_eq(&n.key,k)) && !m.options.values().any(|o| key_eq(&o.value,k)) &&
+        !m.sections.iter().flat_map(|s| &s.binds).any(|l| key_eq(&l.key,k) || l.words.iter().any(|w|alias_target(w).is_some_and(|t|key_eq(&t,k)))) &&
+        !m.groups.values().flat_map(|g| &g.words).any(|w| alias_target(w).is_some_and(|t|key_eq(&t,k))))
+        .ok_or("No unused function key is available for a safe swap; neither binding was changed.")?;
+    let tmp=tmp.as_str();
     let mut d = doc.clone();
     let mut notes = Vec::new();
     for c in &ca {
         let cur = current(&d, state, c, &a);
-        d = move_control(&d, state_id, &cur, &a, TMP)?.0;
+        d = move_control(&d, state_id, &cur, &a, tmp)?.0;
     }
     for c in &cb {
         let cur = current(&d, state, c, &b);
@@ -365,12 +386,12 @@ pub fn swap_keys(doc: &Doc, state_id: &str, a: &str, b: &str) -> OpResult {
         notes.extend(n);
     }
     for c in &ca {
-        let cur = current(&d, state, c, TMP);
-        let (d2, n) = move_control(&d, state_id, &cur, TMP, &b)?;
+        let cur = current(&d, state, c, tmp);
+        let (d2, n) = move_control(&d, state_id, &cur, tmp, &b)?;
         d = d2;
         notes.extend(n);
     }
-    notes.retain(|n| !n.contains("F24"));
+    notes.retain(|n| !n.contains(tmp));
     notes.dedup();
     Ok((d, notes))
 }
@@ -386,8 +407,8 @@ pub fn clear_control(doc: &Doc, state_id: &str, control: &Control, key: &str) ->
     }
     let k = canon_key(key).unwrap_or_else(|| key.to_string());
     let m = Model::build(doc);
-    let own = state.sections[0];
-    let parent_has = m.parent_binds(own, &k);
+    let own = state.edit_section(&m);
+    let parent_has = fallback_binds(&m, state, &k);
     if control.section.as_deref() == Some(own) {
         let mut d = doc.clone();
         if parent_has {
@@ -417,6 +438,11 @@ pub fn remove_row(doc: &Doc, state_id: &str, key: &str, row: &Row) -> OpResult {
         }
         (RowSrc::Native, RowKind::Action(a)) => clear_native_words(doc, &k, std::slice::from_ref(a)),
         (RowSrc::Hidden { key: hk }, RowKind::Action(a)) => {
+            if let Some((alias, _)) = dedicated_route(doc, state, &k, row) {
+                // Remove this physical edge only; a separately listed native action is a
+                // separate row, and the same internal key may be used by another state.
+                return remove_row(doc, state_id, &k, &alias);
+            }
             let users = Model::build(doc).sections.iter().flat_map(|s| &s.binds).filter(|b| b.words.iter().any(|w| alias_target(w).is_some_and(|t| t == *hk))).count();
             let (d, mut notes) = clear_native_words(doc, hk, std::slice::from_ref(a))?;
             if users > 1 {
@@ -425,17 +451,14 @@ pub fn remove_row(doc: &Doc, state_id: &str, key: &str, row: &Row) -> OpResult {
             Ok((d, notes))
         }
         (RowSrc::Line { section, words, .. }, _) => {
-            let own = state.sections[0];
             let m = Model::build(doc);
-            let line_words: Vec<String> = if section == own {
-                m.section(own).and_then(|s| s.binds.iter().rev().find(|b| key_eq(&b.key, &k))).map(|b| b.words.clone()).unwrap_or_default()
-            } else {
-                state_view(&m, state).keys.get(&k).and_then(|s| s.controls.iter().find(|c| c.section.as_deref() == Some(section.as_str()))).map(|c| c.words.clone()).unwrap_or_default()
-            };
+            let own = state.edit_section(&m);
+            let line_words = m.section(section).and_then(|s| s.binds.iter().rev().find(|b| key_eq(&b.key, &k)))
+                .map(|b| b.words.clone()).unwrap_or_default();
             let keep: Vec<String> = line_words.iter().filter(|w| !words.contains(w)).cloned().collect();
             if keep.is_empty() {
                 // Nothing left: the key does nothing here.
-                if section == own && !m.parent_binds(own, &k) {
+                if section == own && !fallback_binds(&m, state, &k) {
                     return remove_bind(doc, own, &k);
                 }
                 return set_bind(doc, own, &k, "");
@@ -446,13 +469,49 @@ pub fn remove_row(doc: &Doc, state_id: &str, key: &str, row: &Row) -> OpResult {
     }
 }
 
+/// A one-action internal key is a second input route, not the binding to remove from every
+/// state. Route edits keep the helper intact, including each alias word's press timing.
+fn dedicated_route(doc: &Doc, state: &'static State, key: &str, row: &Row) -> Option<(Row, bool)> {
+    let RowKind::Action(action) = &row.kind else { return None };
+    let m = Model::build(doc);
+    let key = canon_key(key)?;
+    let view = state_view(&m, state);
+    let control = view.keys.get(&key)?.controls.iter().find(|c| c.src == Src::Section)?;
+    let paired = m.native.iter().any(|n| !n.generated && n.key == key
+        && n.words.iter().any(|w| action_of(w).as_ref() == Some(action)));
+    let words: Vec<_> = control.words.iter().filter(|word| {
+        let Some(helper) = alias_target(word) else { return false };
+        if !super::keys::is_internal_key(&helper) { return false; }
+        match &row.src {
+            RowSrc::Hidden { key } if key == &helper => {}
+            RowSrc::Native if paired => {}
+            _ => return false,
+        }
+        let mut actions = m.native.iter().filter(|n| n.key == helper).flat_map(|n| &n.words).peekable();
+        actions.peek().is_some() && actions.all(|w| action_of(w).as_ref() == Some(action))
+    }).cloned().collect();
+    if words.is_empty() { return None; }
+    let line = RowSrc::Line { section: control.section.clone()?, inherited: control.inherited, words };
+    Some((Row { src: line, ..row.clone() }, paired))
+}
+
 /// Moves one row of the key panel from `from` to `to` in a state. A section word keeps its timing;
-/// an action behind a hidden key becomes a plain action of `to` in this state.
+/// a dedicated internal-key route stays a route, rather than becoming a plain action.
 pub fn move_row(doc: &Doc, state_id: &str, from: &str, row: &Row, to: &str) -> OpResult {
     let state = st(state_id)?;
     let Some(to) = canon_key(to) else { return Ok((doc.clone(), vec![format!("\"{to}\" is not a key the game knows")])) };
     if key_eq(from, &to) {
         return Ok((doc.clone(), Vec::new()));
+    }
+    if let (RowKind::Action(action), Some((alias, paired))) = (&row.kind, dedicated_route(doc, state, from, row)) {
+        let RowSrc::Line { words, .. } = &alias.src else { unreachable!() };
+        let (d, mut notes) = remove_row(doc, state_id, from, &alias)?;
+        let (d, more) = append_words(&d, state, &to, words)?;
+        notes.extend(more);
+        if !paired { return Ok((d, notes)); }
+        let (d, more, _) = move_native_words(&d, from, &to, std::slice::from_ref(action))?;
+        notes.extend(more);
+        return Ok((d, notes));
     }
     match (&row.src, &row.kind) {
         (_, RowKind::Also(_) | RowKind::Blocked) => Ok((doc.clone(), Vec::new())),
@@ -488,19 +547,12 @@ pub fn move_row(doc: &Doc, state_id: &str, from: &str, row: &Row, to: &str) -> O
 /// Adds words to a key's line in the state's own section; a key that only had its parent's line
 /// gets its own line with the parent's words kept. Words it already has are skipped.
 fn append_words(doc: &Doc, st: &'static State, key: &str, add: &[String]) -> OpResult {
-    let own = st.sections[0];
     let m = Model::build(doc);
+    let own = st.edit_section(&m);
     if m.section(own).is_none() {
         return Err(format!("this file has no [{own}] section"));
     }
-    let mine = m.section(own).and_then(|s| s.binds.iter().rev().find(|b| key_eq(&b.key, key)).cloned());
-    let mut words: Vec<String> = match &mine {
-        Some(b) => b.words.clone(),
-        None => {
-            let v = state_view(&m, st);
-            v.keys.get(key).and_then(|s| s.controls.iter().find(|c| matches!(c.src, Src::Section) && !c.blocked)).map(|c| c.words.clone()).unwrap_or_default()
-        }
-    };
+    let mut words = st.effective_bind(&m, key).map(|b| b.words.clone()).unwrap_or_default();
     let mut notes = Vec::new();
     for w in add {
         if words.iter().any(|x| x.eq_ignore_ascii_case(w)) {
@@ -556,6 +608,23 @@ pub fn taken_note(doc: &Doc, state_id: &str, to: &str, moved: &Control) -> Optio
 
 // ---------- reset ----------
 
+/// A paired action has a visible native source and a dedicated helper. A reset of the
+/// visible source must preserve the helper and cannot use the page's action filter alone.
+fn paired_helpers(m: &Model, state: &State, physical: &str) -> BTreeMap<String, String> {
+    let mut pairs = BTreeMap::new();
+    if let Some(bind) = state.effective_bind(m, physical) {
+        for helper in bind.words.iter().filter_map(|w| alias_target(w)).filter(|h| super::keys::is_internal_key(h)) {
+            let mut words = m.native.iter().filter(|n| n.key == helper).flat_map(|n| &n.words);
+            let Some(action) = words.next().and_then(|w| action_of(w)) else { continue };
+            if words.all(|w| action_of(w).as_ref() == Some(&action))
+                && m.native.iter().any(|n| !n.generated && n.key == physical && n.words.iter().any(|w| action_of(w).as_ref() == Some(&action))) {
+                pairs.insert(action, helper);
+            }
+        }
+    }
+    pairs
+}
+
 /// Puts one key back to what the default does with it in this state.
 pub fn reset_key(doc: &Doc, default: &Doc, state_id: &str, key: &str) -> OpResult {
     let state = st(state_id)?;
@@ -563,14 +632,15 @@ pub fn reset_key(doc: &Doc, default: &Doc, state_id: &str, key: &str) -> OpResul
     let dm = Model::build(default);
     let mut d = doc.clone();
     let mut m = Model::build(&d);
-    let mut order: Vec<String> = Vec::new();
-    for name in state.sections {
-        for n in m.chain_of(name) {
-            if !order.contains(&n) {
-                order.push(n);
-            }
-        }
-    }
+    let default_pairs = paired_helpers(&dm, state, &k);
+    let current_pairs = paired_helpers(&m, state, &k);
+    // Reset the active overlay without undoing the user's independent base-state edits.
+    let own = state.edit_section(&m);
+    let order = if own != *state.sections.last().unwrap() {
+        vec![own.to_owned()]
+    } else {
+        state.section_order(&m)
+    };
     let sig = |ws: &[String]| ws.join(" ");
     // sections: this key's lines go back to the default's
     for name in &order {
@@ -607,7 +677,11 @@ pub fn reset_key(doc: &Doc, default: &Doc, state_id: &str, key: &str) -> OpResul
         }
     }
     // [native]: this key's actions in this state go back to the default's
-    let class_ok = |w: &str, ctx: &'static str| state.classes.contains(&class_of_word(&norm(w).unwrap_or_default()).unwrap_or(ctx));
+    let class_ok = |w: &str, ctx: &'static str| {
+        let action = norm(w).unwrap_or_default();
+        default_pairs.contains_key(&action) || current_pairs.contains_key(&action)
+            || state.classes.contains(&class_of_word(&action).unwrap_or(ctx))
+    };
     let def_native: Vec<_> = dm.native.iter().filter(|n| n.key == k).collect();
     let want: Vec<String> = def_native.iter().flat_map(|n| n.words.iter().filter(|w| class_ok(w, n.ctx)).cloned()).collect();
     let mut drop = Vec::new();
@@ -661,13 +735,24 @@ pub fn reset_key(doc: &Doc, default: &Doc, state_id: &str, key: &str) -> OpResul
             }
         }
     }
-    let restored: BTreeSet<String> = want.iter().filter_map(|w| norm(w)).filter(|w| def_keys.get(w).is_some_and(|s| s.len() == 1)).collect();
+    let restored: BTreeSet<String> = want.iter().filter_map(|w| norm(w)).filter(|action| {
+        def_keys.get(action).is_some_and(|keys| keys.len() == 1 || (default_pairs.contains_key(action)
+            && keys.iter().filter(|key| !super::keys::is_internal_key(key)).count() == 1))
+    }).collect();
     m = Model::build(&d);
     let mut gone = Vec::new();
+    let mut extra_edges = BTreeSet::new();
     let mut others: Vec<_> = m.native.iter().filter(|n| n.key != k).cloned().collect();
     others.sort_by_key(|n| std::cmp::Reverse(n.idx));
     for n in &others {
-        let keep: Vec<&String> = n.words.iter().filter(|w| !norm(w).is_some_and(|x| restored.contains(&x))).collect();
+        let keep: Vec<&String> = n.words.iter().filter(|w| {
+            let Some(action) = norm(w) else { return true };
+            if !restored.contains(&action) || def_keys[&action].contains(&n.key) { return true; }
+            if let Some(helper) = default_pairs.get(&action) {
+                extra_edges.insert((n.key.clone(), helper.clone()));
+            }
+            false
+        }).collect();
         if keep.len() == n.words.len() {
             continue;
         }
@@ -678,6 +763,21 @@ pub fn reset_key(doc: &Doc, default: &Doc, state_id: &str, key: &str) -> OpResul
         }
     }
     d.remove_lines(&gone);
+    // Remove the moved alias only in this state's edited section. Never delete the
+    // helper's native line, another action on the same key, or an alias present in the default.
+    for (physical, helper) in extra_edges {
+        let was_default = dm.section(own).and_then(|s| s.binds.iter().rev().find(|b| b.key == physical));
+        if was_default.is_some_and(|b| b.words.iter().any(|w| alias_target(w).as_ref() == Some(&helper))) { continue; }
+        let m = Model::build(&d);
+        let Some(bind) = m.section(own).and_then(|s| s.binds.iter().rev().find(|b| b.key == physical)) else { continue };
+        let keep: Vec<_> = bind.words.iter().filter(|w| alias_target(w).as_ref() != Some(&helper)).collect();
+        if keep.len() == bind.words.len() { continue; }
+        d = if keep.is_empty() && was_default.is_none() {
+            remove_bind(&d, own, &physical)?.0
+        } else {
+            set_bind(&d, own, &physical, &join(&keep))?.0
+        };
+    }
     // [options] keys: one that is on this key in either file goes back to the default's key
     for (name, _, _) in KEY_OPTIONS.iter().filter(|(n, _, _)| key_option_in(n, state)) {
         let m = Model::build(&d);
@@ -723,6 +823,153 @@ mod tests {
     fn control(d: &Doc, state_id: &str, key: &str, label: &str) -> Control {
         let v = state_view(&Model::build(d), state(state_id).unwrap());
         v.keys[key].controls.iter().find(|c| c.label == label).cloned().unwrap()
+    }
+
+    fn rows_of(d: &Doc, st: &str, key: &str) -> Vec<Row> {
+        let m = Model::build(d);
+        let v = state_view(&m, state(st).unwrap());
+        v.keys.get(key).map(|slot| super::super::model::key_rows(&m, slot)).unwrap_or_default()
+    }
+    fn route(d: &Doc, state_id:&str, key:&str) -> Vec<String> {
+        let m=Model::build(d);
+        let v=state_view(&m,state(state_id).unwrap());
+        v.keys.get(key).and_then(|x|x.controls.iter().find(|c|c.src==Src::Section))
+            .map(|c|c.words.clone()).unwrap_or_default()
+    }
+    fn focus_moved(doc:&Doc,st:&str) {
+        let d=Doc::parse(&doc.text());
+        assert!(native_line(&d,"Mouse4","SPECIAL_ABILITY").is_some(), "{st}: missing physical native");
+        assert!(native_line(&d,"F14","SPECIAL_ABILITY").is_some(), "{st}: missing second native");
+        assert!(native_line(&d,"CapsLock","SPECIAL_ABILITY").is_none(), "{st}");
+        assert_eq!(route(&d,st,"Mouse4"),vec!["key:F14"],"{st}");
+        assert!(!route(&d,st,"CapsLock").contains(&"key:F14".to_string()),"{st}: resurrected parent");
+        assert_eq!(route(&d,"map","Mouse4"),vec!["key:F13"],"map changed");
+        assert!(!d.text().lines().any(|l|l.starts_with("F24 =") || l.contains("key:F24")),"parking key left behind");
+        assert!(Model::build(&d).issues.is_empty());
+    }
+    #[test]
+    fn parachute_and_lockpick_roundtrip_both_interaction_paths() {
+        for st in ["parachute","lockpick"] {
+            let input=def();
+            let (moved,_)=swap_keys(&input,st,"CapsLock","Mouse4").unwrap();
+            focus_moved(&moved,st);
+            for native in [false,true] {
+                let row=rows_of(&input,st,"CapsLock").into_iter().find(|r|
+                    r.kind==RowKind::Action("SPECIAL_ABILITY".into()) &&
+                    if native {matches!(r.src,RowSrc::Native)} else {matches!(r.src,RowSrc::Hidden { .. })}).unwrap();
+                let (moved,_)=move_row(&input,st,"CapsLock",&row,"Mouse4").unwrap();
+                focus_moved(&moved,st);
+            }
+        }
+    }
+    #[test]
+    fn saved_foot_override_beats_common_in_specialised_views() {
+        let input=def();
+        let (d,_,_)=move_native_words(&input,"CapsLock","Mouse4",&["SPECIAL_ABILITY".into()]).unwrap();
+        let d=set_bind(&set_bind(&d,"foot","CapsLock","").unwrap().0,"foot","Mouse4","key:F14").unwrap().0;
+        for st in ["parachute","lockpick"] {
+            focus_moved(&d,st);
+            let row=rows_of(&d,st,"Mouse4").into_iter().find(|r|matches!(r.src,RowSrc::Hidden{..})).unwrap();
+            let (to3,_)=move_row(&d,st,"Mouse4",&row,"Mouse3").unwrap();
+            let back=rows_of(&to3,st,"Mouse3").into_iter().find(|r|matches!(&r.src,RowSrc::Hidden{key} if key=="F14")).unwrap();
+            focus_moved(&move_row(&to3,st,"Mouse3",&back,"Mouse4").unwrap().0,st);
+        }
+    }
+    #[test]
+    fn real_minigame_layer_wins_over_foot_but_absent_layer_is_not_created() {
+        let d=Doc::parse("[native]\nF14 = SPECIAL_ABILITY\n[common]\nCapsLock = key:F14\n[foot]\nCapsLock =\nMouse4 = key:F14\n[minigame : -]\nMouse4 =\nK = key:F14\n");
+        assert_eq!(route(&d,"parachute","Mouse4"),vec!["key:F14"]);
+        assert!(route(&d,"lockpick","Mouse4").is_empty());
+        assert_eq!(route(&d,"lockpick","K"),vec!["key:F14"]);
+        let (moved,_)=swap_keys(&d,"lockpick","K","J").unwrap();
+        assert_eq!(route(&moved,"lockpick","J"),vec!["key:F14"]);
+        assert_eq!(route(&moved,"parachute","Mouse4"),vec!["key:F14"]);
+        assert_eq!(state("lockpick").unwrap().edit_section(&Model::build(&def())),"foot");
+    }
+
+    #[test]
+    fn each_layer_uses_the_base_fallback_without_inheriting_its_own_parent() {
+        let mut ini = String::from("[native]\nF14 = SPECIAL_ABILITY\n[common]\nG = key:F13\n[foot]\nG = key:F14\n[vehicle]\nG = key:F15\n[menu : -]\nG = key:F16\n");
+        for name in ["aim", "melee", "wheel", "minigame", "pool_cue", "pool_ball", "radio",
+                     "radio_tabs", "radio_episodes", "talk", "map"] {
+            ini.push_str(&format!("[{name} : common]\n"));
+        }
+        let d = Doc::parse(&ini);
+        for st in super::super::model::STATES {
+            let expected = match st.group {
+                "Menus" => "key:F16",
+                "Vehicles" => "key:F15",
+                _ => "key:F14",
+            };
+            assert_eq!(route(&d, st.id, "G"), [expected], "{}", st.id);
+        }
+    }
+
+    #[test]
+    fn editing_and_resetting_an_overlay_leaves_its_base_intact() {
+        let base = Doc::parse("[common]\nH = key:F14\n[foot]\nH = JUMP\n[minigame : common]\n");
+        // JUMP isn't displayed on the lockpick page, but adding a word must not erase it.
+        let (edited, _) = add_action(&base, "lockpick", "H", "SPECIAL_ABILITY", AddTo::Section).unwrap();
+        let words = |d: &Doc, state_id| state(state_id).unwrap().effective_bind(&Model::build(d), "H").unwrap().words.clone();
+        assert_eq!(words(&edited, "lockpick"), ["JUMP", "SPECIAL_ABILITY"]);
+        assert_eq!(words(&edited, "foot"), ["JUMP"]);
+        let reset = reset_key(&edited, &Doc::parse("[common]\n[foot]\n"), "lockpick", "H").unwrap().0;
+        assert_eq!(words(&reset, "lockpick"), ["JUMP"]);
+        assert_eq!(words(&reset, "foot"), ["JUMP"]);
+        assert!(!Model::build(&reset).section("minigame").unwrap().binds.iter().any(|b| b.key == "H"));
+    }
+
+    #[test]
+    fn removing_or_moving_timed_alias_rows_preserves_other_inputs() {
+        let d = Doc::parse("[native]\nF14 = SPECIAL_ABILITY\n[common]\n[foot]\nQ = tap:key:F14 hold:key:F14\n[car]\nF = key:F14\n");
+        let row = rows_of(&d,"foot","Q").into_iter().find(|r| matches!(&r.src, RowSrc::Hidden { key } if key=="F14")).unwrap();
+        let removed = remove_row(&d, "foot", "Q", &row).unwrap().0;
+        assert!(route(&removed,"foot","Q").is_empty());
+        assert_eq!(route(&removed,"car","F"), ["key:F14"]);
+        assert!(native_line(&removed,"F14","SPECIAL_ABILITY").is_some());
+        let moved = move_row(&d, "foot", "Q", &row, "Mouse4").unwrap().0;
+        assert_eq!(route(&moved,"foot","Mouse4"), ["tap:key:F14","hold:key:F14"]);
+        assert_eq!(route(&moved,"car","F"), ["key:F14"]);
+    }
+
+    #[test]
+    fn moving_the_winning_duplicate_never_revives_an_earlier_definition() {
+        let d = Doc::parse("[foot : -]\nG = key:F13 # dormant line\nG = key:F14 # current line\n");
+        let moved = swap_keys(&d, "foot", "G", "H").unwrap().0;
+        assert!(route(&moved, "foot", "G").is_empty());
+        assert_eq!(route(&moved, "foot", "H"), ["key:F14"]);
+        assert!(moved.text().contains("G = key:F13 # dormant line"));
+    }
+
+    #[test]
+    fn resetting_the_original_key_restores_both_routes_in_a_filtered_view() {
+        let default = def();
+        for st in ["lockpick", "parachute"] {
+            let moved = swap_keys(&default, st, "CapsLock", "Mouse4").unwrap().0;
+            let reset = reset_key(&moved, &default, st, "CapsLock").unwrap().0;
+            assert!(native_line(&reset, "CapsLock", "SPECIAL_ABILITY").is_some());
+            assert!(native_line(&reset, "F14", "SPECIAL_ABILITY").is_some());
+            assert!(native_line(&reset, "Mouse4", "SPECIAL_ABILITY").is_none());
+            assert_eq!(route(&reset, st, "CapsLock"), ["key:F14"]);
+            assert!(!route(&reset, st, "Mouse4").contains(&"key:F14".into()));
+            assert_eq!(route(&reset, "map", "Mouse4"), ["key:F13"]);
+        }
+    }
+
+    #[test]
+    fn occupied_swaps_do_not_borrow_or_overwrite_reserved_keys() {
+        let input = "[common]\nQ = key:F13\n[foot]\nE = key:F14\n[groups]\nG = hold:key:F24\n";
+        let d = Doc::parse(input);
+        let result = swap_keys(&d,"foot","Q","E").unwrap().0;
+        assert_eq!(route(&result,"foot","E"), ["key:F13"]);
+        assert_eq!(route(&result,"foot","Q"), ["key:F14"]);
+        assert_eq!(result.text().matches("F24").count(), 1);
+        let mut unavailable = String::from(input);
+        unavailable.push_str("[unused : -]\n");
+        for i in 1..=24 { unavailable.push_str(&format!("F{i} =\n")); }
+        let d = Doc::parse(&unavailable);
+        assert!(swap_keys(&d, "foot", "Q", "E").is_err());
+        assert_eq!(d.text(), unavailable);
     }
 
     #[test]
