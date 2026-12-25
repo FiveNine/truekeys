@@ -863,6 +863,7 @@ pub struct Installed {
     pub pad: bool,
     /// The step after the game's input update ([`FRAME_HOOK`]).
     pub input: bool,
+    pub nitrous: bool,
 }
 
 fn status(r: Result<HookStatus, String>) -> Result<(), String> {
@@ -872,7 +873,117 @@ fn status(r: Result<HookStatus, String>) -> Result<(), String> {
     }
 }
 
-/// Installs the three groups of hooks; each that fails is reported in `notes` and left out.
+// --- Driver's horn and nitrous -------------------------------------------------------------
+//
+// Only the car-input update is redirected. The selector's other users (including the
+// vehicle ability reader) must keep seeing the original action.
+const VEHICLE_ACTION: u32 = 0x0223_4020;
+const VEHICLE_FLAG: u32 = 0x053B_65A0;
+const PACK_CONTROL: u32 = 0x04EC_3E30;
+const BOOST_HELD_READER: usize = 0x052D_2970;
+const BOOST_EDGE_READER: u32 = 0x052D_2920;
+const SOURCE_FILTER: usize = 0x0A9B_3F50;
+const CAR_BOOST: usize = 0x129;
+const HORN: usize = 0x0B1;
+const HORN_FLAG: u32 = 0x12;
+
+static KEYBOARD_BOOST: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static BOOST_QUERY: crate::vehicle_boost::Query = crate::vehicle_boost::Query::new();
+type ReadButton = unsafe extern "system" fn(usize, u32, f32, u32) -> u8;
+
+pub fn set_keyboard_boost(active: bool) {
+    KEYBOARD_BOOST.store(active, Ordering::Relaxed);
+}
+
+fn boost_thread() -> u32 {
+    if !KEYBOARD_BOOST.load(Ordering::Relaxed) { return 0; }
+    let addr = host::win::GET_CURRENT_THREAD_ID.get();
+    if addr == 0 { return 0; }
+    // SAFETY: resolved by the host at startup.
+    let id: unsafe extern "system" fn() -> u32 = unsafe { core::mem::transmute(addr) };
+    unsafe { id() }
+}
+
+unsafe extern "system" fn select_horn(pad: usize, out: *mut usize, kind: u8) -> usize {
+    let base = BASE.load(Ordering::Acquire);
+    BOOST_QUERY.begin(boost_thread(), kind == 0 && pad == base + PAD_ONE);
+    let stock: unsafe extern "system" fn(usize, *mut usize, u8) -> usize =
+        core::mem::transmute(base + VEHICLE_ACTION as usize);
+    stock(pad, out, kind)
+}
+
+// Mirror the game's action-enabled check before asking its normal button reader.
+// Doing this in the reader keeps key remaps, aliases and direct action targets working.
+unsafe fn button_held(base: usize, id: usize) -> Option<bool> {
+    let state = action_state(base, id)?;
+    if ((state + 0x88) as *const u8).read() & 2 == 0 { return Some(false); }
+    let pressed: ReadButton = core::mem::transmute(base + BOOST_HELD_READER);
+    let source = ((base + SOURCE_FILTER) as *const u32).read();
+    Some(pressed(state, 0, 0.5, source) != 0)
+}
+
+// This flag query only occurs with a nitrous kit and throttle. The stock
+// decision allows a horn that was already sounding before acceleration.
+// With independent keys a new horn press must also sound while driving.
+unsafe extern "system" fn horn_under_throttle(vehicle: usize, flag: u32) -> u8 {
+    let base = BASE.load(Ordering::Acquire);
+    let thread = boost_thread();
+    if flag == HORN_FLAG && BOOST_QUERY.selected(thread) {
+        if let (Some(boost), Some(horn)) = (button_held(base, CAR_BOOST), button_held(base, HORN)) {
+            if BOOST_QUERY.arm(thread, boost) { return u8::from(horn); }
+        }
+    }
+    let stock: unsafe extern "system" fn(usize, u32) -> u8 = core::mem::transmute(base + VEHICLE_FLAG as usize);
+    stock(vehicle, flag)
+}
+
+unsafe extern "system" fn boost_held(out: *mut u64, value: u32) {
+    let base = BASE.load(Ordering::Acquire);
+    let value = BOOST_QUERY.take(boost_thread()).map_or(value, u32::from);
+    let stock: unsafe extern "system" fn(*mut u64, u32) = core::mem::transmute(base + PACK_CONTROL as usize);
+    stock(out, value)
+}
+
+// The alternate path asks for a rising edge, not a held value. Leave its
+// mode selection, latching and release rules to the game.
+unsafe extern "system" fn boost_pressed(state: usize, row: u32, threshold: f32, source: u32) -> u8 {
+    let base = BASE.load(Ordering::Acquire);
+    let stock: ReadButton = core::mem::transmute(base + BOOST_EDGE_READER as usize);
+    if BOOST_QUERY.take(boost_thread()).is_some() {
+        if let Some(boost) = action_state(base, CAR_BOOST) {
+            if ((boost + 0x88) as *const u8).read() & 2 == 0 { return 0; }
+            return stock(boost, row, threshold, source);
+        }
+    }
+    stock(state, row, threshold, source)
+}
+
+unsafe fn install_nitrous(base: usize, size: usize) -> Result<(), String> {
+    let entries: &[(usize, &[u8])] = &[
+        (VEHICLE_ACTION as usize, &[0x56, 0x48, 0x83, 0xEC, 0x30, 0x41, 0x83, 0xF8, 8]),
+        (VEHICLE_FLAG as usize, &[0x56, 0x48, 0x83, 0xEC, 0x20, 0x48]),
+        (PACK_CONTROL as usize, &[0x89, 0x11, 0xC7, 0x41, 4, 1]),
+        (BOOST_HELD_READER, &[0x48, 0x83, 0xEC, 0x38, 0xC5, 0xF8]),
+        (BOOST_EDGE_READER as usize, &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30]),
+    ];
+    if SOURCE_FILTER + 4 > size || host::win::GET_CURRENT_THREAD_ID.get() == 0 {
+        return Err(String::from("vehicle controls unavailable"));
+    }
+    for &(offset, entry) in entries {
+        if offset + entry.len() > size || core::slice::from_raw_parts((base + offset) as *const u8, entry.len()) != entry {
+            return Err(String::from("unexpected vehicle controls"));
+        }
+    }
+    let sites = [
+        CallSite { call_rva: 0x0382_225E, original_rva: VEHICLE_ACTION, replacement: select_horn as *const c_void },
+        CallSite { call_rva: 0x0382_2418, original_rva: VEHICLE_FLAG, replacement: horn_under_throttle as *const c_void },
+        CallSite { call_rva: 0x0382_24EF, original_rva: PACK_CONTROL, replacement: boost_held as *const c_void },
+        CallSite { call_rva: 0x0382_2699, original_rva: BOOST_EDGE_READER, replacement: boost_pressed as *const c_void },
+    ];
+    status(redirect_with_tail_jumps(base, size, &sites, &[]))
+}
+
+/// Installs the hook groups independently; reports failures in `notes`.
 pub fn install(base: usize, size: usize, notes: &mut alloc::vec::Vec<String>) -> Installed {
     BASE.store(base, Ordering::Release);
     publish(&[]);
@@ -892,6 +1003,11 @@ pub fn install(base: usize, size: usize, notes: &mut alloc::vec::Vec<String>) ->
         match status(redirect_with_tail_jumps(base, size, &pad_sites(), &[])) {
             Ok(()) => done.pad = true,
             Err(e) => notes.push(alloc::format!("pad hooks (pad: targets, menu hold): {e}")),
+        }
+        if let Err(e) = install_nitrous(base, size) {
+            notes.push(alloc::format!("vehicle boost hooks: {e}"));
+        } else {
+            done.nitrous = true;
         }
         let input = [CallSite { call_rva: INPUT_UPDATE_CALL, original_rva: INPUT_UPDATE, replacement: input_update as *const c_void }];
         match status(redirect_with_tail_jumps(base, size, &input, &[])) {
