@@ -1449,7 +1449,17 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
             let has_talk = c.lookup(&c.chain(state, false), e).is_some_and(|t| t.iter().any(|t| matches!(&t.what, What::Layer(n) if n == "talk")));
             assert!(!has_talk, "{state}: no talk layer");
         }
-        let talk = c.with_layer(c.chain("car", false), "talk");
+        let g = key_code("G").unwrap();
+        let car = c.chain("car", false);
+        let confirm = c.lookup(&car, g).expect("G confirms vehicle prompts");
+        assert!(confirm.iter().any(|t| t.what == What::Key(g)), "G keeps the native horn / quick ability");
+        for action in ["INTERACT_LOCKON_POS", "INTERACT_POS"] {
+            assert!(confirm.iter().any(|t| matches!(&t.what, What::Action(n, ..) if n == action)));
+        }
+        let talk = c.with_layer(car, "talk");
+        let talk_g = c.lookup(&talk, g).expect("G in talk layer");
+        assert_eq!(talk_g.len(), 1);
+        assert_eq!(talk_g[0].what, What::Key(g));
         for k in ["Mouse1", "Mouse2"] {
             assert!(c.binds_in("talk", key_code(k).unwrap()), "{k} replies");
             assert!(c.lookup(&talk, key_code(k).unwrap()).is_some());
