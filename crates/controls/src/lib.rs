@@ -600,8 +600,10 @@ mod game {
         menu_on: bool,
         menu_dumps: u32,
         phone_on: bool,
-        /// The phone shows and no call is on: the mouse is the phone's.
+        /// The phone shows and no call is on: clicks and wheel use `[menu]`.
         phone_browsed: bool,
+        /// Relative mouse-movement navigation was active on the previous tick.
+        phone_nav_was: bool,
         phone_call: crate::phone_call::PhoneCall,
         phone_call_on: bool,
         /// Mouse buttons (left, right) still down from browsing the phone.
@@ -2210,7 +2212,7 @@ mod game {
         }
         let phone_sensitivity = k.cfg.mouse.phone_navigation_sensitivity;
         let phone_was = k.phone_browsed;
-        if phone_sensitivity == 0.0 || focus.is_none() || !own_pad || minigame {
+        if focus.is_none() || !own_pad || minigame || pad_mode {
             k.phone_on = false;
             k.phone_scan_at = 0;
         } else if now >= k.phone_scan_at {
@@ -2224,15 +2226,30 @@ mod game {
             k.phone_call_on = call;
             k.log.line(if call { "PHONE in a call: the mouse is the camera's" } else { "PHONE call over" });
         }
-        let phone_here = k.phone_on && !call;
+        let phone_mode = crate::phone_navigation::PhoneMode::from_state(k.phone_on, call, phone_sensitivity);
+        let phone_here = phone_mode.browsed;
+        let phone_nav = phone_mode.motion_nav;
+        if phone_here != k.phone_browsed {
+            k.log.line(if phone_here {
+                "PHONE open: clicks and wheel use [menu]"
+            } else {
+                "PHONE closed"
+            });
+        }
         k.phone_browsed = phone_here;
         // A click that started the call (or put the phone away) is no attack: its button counts
-        // again once let go.
+        // again once let go. Leftover scroll notches from browsing the phone don't switch weapons.
         for (down, code) in k.phone_buttons.iter_mut().zip([0x01, 0x02]) {
             *down = held.contains(&code) && (phone_here || *down);
             if *down && !phone_here {
                 held.retain(|&c| c != code);
             }
+        }
+        if phone_was && !phone_here {
+            held.retain(|&code| !matches!(code, config::WHEEL_UP | config::WHEEL_DOWN));
+            k.wheel_queue = 0;
+            k.wheel_until = [0; 2];
+            k.wheel_next = 0;
         }
         let shop_ready = focus.is_some() && matches!(state, "foot" | "car") && !minigame && !phone_here;
         let prev_tab = k.shop_prev_key;
@@ -2288,19 +2305,20 @@ mod game {
             k.phone_accept_until = now + k.cfg.tap_ms;
         }
         k.phone_click_down = phone_click;
-        let phone_motion = if phone_here {
+        let phone_motion = if phone_nav {
             camera::NATIVE_ON.store(false, Ordering::Release);
             Some(camera::take())
         } else {
-            if phone_was {
+            if k.phone_nav_was {
                 k.phone_navigation = Default::default();
                 let _ = camera::take();
             }
             None
         };
+        k.phone_nav_was = phone_nav;
         let phone_nav_key = phone_motion.and_then(|(dx, dy)| {
             let other_input = held.iter().any(|&code| matches!(code,
-                0x01 | 0x02 | 0x0D | 0x25..=0x28 | 0xA2 | config::WHEEL_UP | config::WHEEL_DOWN));
+                0x01 | 0x02 | 0x0D | 0x20 | 0x25..=0x28 | 0xA2 | config::WHEEL_UP | config::WHEEL_DOWN));
             k.phone_navigation.update(now, dx, dy, phone_sensitivity, !phone_was || other_input)
         });
         let phone_menu = phone_here.then(|| k.cfg.chain("menu", false));
@@ -2800,7 +2818,7 @@ mod game {
 
         // The mouse (only for the game's own window, not in menus that took the pad).
         let wheel_now = wheel_held || k.ids.wheel.is_some_and(|id| values.contains_key(&id));
-        let live = focus.is_some() && state != "menu" && !phone_here && !pad_mode;
+        let live = focus.is_some() && state != "menu" && !phone_nav && !pad_mode;
         let play_cursor = focus.is_some() && state != "menu";
         let menu_blocks_look = k.picker_open || shop_accept;
         let native = k.cfg.mouse.camera == CameraMode::Native && crate::LOOK_HOOKED.load(Ordering::Relaxed);
@@ -2818,7 +2836,7 @@ mod game {
         // opens it while held): the mouse's up / down sets the meter (up = more) and nothing else
         // gets the mouse meanwhile. The meter shows on screen while it is open.
         // Fishing uses Alt for the fast reel rate and owns it while the line is out.
-        let pressure_live = live && !k.fishing_active && !meditation;
+        let pressure_live = live && !phone_here && !k.fishing_active && !meditation;
         // The safe drill, by what the game reads (meter.rs): watched while the triggers are in use
         // or asked for, and told only once the game has had the time to read everything it does.
         let hint_ms = runtime::trigger_hint_ms();
@@ -3941,6 +3959,7 @@ mod game {
                 menu_dumps: 0,
                 phone_on: false,
                 phone_browsed: false,
+                phone_nav_was: false,
                 phone_call: Default::default(),
                 phone_call_on: false,
                 phone_buttons: [false; 2],
