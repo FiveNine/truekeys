@@ -52,6 +52,7 @@ mod radiomenu;
 mod cable;
 mod confine;
 mod device;
+mod door;
 mod native_host;
 mod phone_call;
 #[cfg(not(test))]
@@ -423,6 +424,7 @@ mod game {
         kb_dev: u8,
         /// Keys the mod holds down in the game's input queue (key: targets, native mouse buttons).
         virt_down: Vec<u16>,
+        door: crate::door::Door,
         /// Held keys that don't open [talk] until they are let go: a mouse button it binds was already
         /// held for the game when they went down.
         talk_shut: Vec<u16>,
@@ -2729,6 +2731,35 @@ mod game {
             k.pressure_let_go = let_go;
             k.log.line(if let_go { "PRESSURE trigger buttons let go for the game" } else { "PRESSURE trigger buttons pressed for the game again" });
         }
+        // Break In uses one native action. The input group also presses
+        // ATTACK and the punch actions, which can cancel a stationary kick.
+        let door_eligible = focus.is_some() && world && state == "foot" && !in_vehicle
+            && !pad_mode && !aim && !phone_here && !on_map && !minigame && !k.picker_open
+            && !shop_tabs && !shop_accept && !pool_shot && !pool_ball && !pool_cue
+            && !k.pressure_held && !k.fishing_active && !wheel_held && !wheel_open;
+        let ready_before = k.door.ready();
+        let watch = k.door.observe(door_eligible, runtime::take_door_hint(), hooks::learn::read_within);
+        if !ready_before && k.door.ready() {
+            k.log.line("DOOR break-in hint confirmed by both action reads");
+        }
+        hooks::learn::set_tracking(hooks::learn::DOOR_READS, watch);
+        let mut door_press = None;
+        if k.door.ready() {
+            for &key in &held {
+                if k.down.get(&key).copied().unwrap_or(false) || layer_binds(key) {
+                    continue;
+                }
+                let src = crate::door::source(&k.cfg, &chain, key);
+                if let Some(pair) = src {
+                    door_press = Some(pair);
+                    k.log.line(&alloc::format!("DOOR {} -> MELEE_ATTACK_HOLD_ON", config::key_name(key)));
+                    break;
+                }
+            }
+        }
+        if k.door.route(now, door_press, &held, &mut virt) {
+            values.entry(crate::door::HOLD).or_insert(1.0);
+        }
         virt.sort_unstable();
         virt.dedup();
         if k.kb_dev < 32 {
@@ -3842,6 +3873,7 @@ mod game {
                 mg_ptr: (0.0, 0.0),
                 kb_dev: 0xFF,
                 virt_down: Vec::new(),
+                door: Default::default(),
                 talk_shut: Vec::new(),
                 picker_open: false,
                 picker_scan_at: 0,
@@ -4006,6 +4038,27 @@ mod game {
     // Started by the runtime; the slow work runs from the per-frame step.
     pub mod runtime {
         use super::*;
+        // Only the keycap renderer reports an actual on-screen prompt.
+        // 0: no update, 1: break in, 2: ordinary interact (door open).
+        static DOOR_HINT: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+        pub fn note_door_hint(action: &str) {
+            match action {
+                "MELEE_ATTACK_HOLD_ON" => DOOR_HINT.store(1, Ordering::Relaxed),
+                "ID_2A5" => DOOR_HINT.store(2, Ordering::Relaxed),
+                _ => {}
+            }
+        }
+        pub(super) fn take_door_hint() -> Option<bool> {
+            if DOOR_HINT.load(Ordering::Relaxed) == 0 {
+                return None;
+            }
+            match DOOR_HINT.swap(0, Ordering::Relaxed) {
+                1 => Some(true),
+                2 => Some(false),
+                _ => None,
+            }
+        }
+
         use core::sync::atomic::{AtomicBool, AtomicU64};
 
         static SHOP_HINTS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
