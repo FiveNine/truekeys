@@ -3,6 +3,7 @@
 //!
 //! Ported from ClearW0lf's truekeys editor (GPL-3.0-or-later, used here under GPL-3.0).
 
+use crate::i18n::tr;
 use eframe::egui;
 
 const NAMED: &[&str] = &[
@@ -86,13 +87,13 @@ pub fn key_label(k: &str) -> String {
         "NumSub" => "Num -",
         "NumDiv" => "Num /",
         "NumDecimal" => "Num .",
-        "Mouse1" => "Left click",
-        "Mouse2" => "Right click",
-        "Mouse3" => "Middle click",
-        "Mouse4" => "Mouse 4 (back)",
-        "Mouse5" => "Mouse 5 (forward)",
-        "WheelUp" => "Wheel up",
-        "WheelDown" => "Wheel down",
+        "Mouse1" => tr("Left click"),
+        "Mouse2" => tr("Right click"),
+        "Mouse3" => tr("Middle click"),
+        "Mouse4" => tr("Mouse 4 (back)"),
+        "Mouse5" => tr("Mouse 5 (forward)"),
+        "WheelUp" => tr("Wheel up"),
+        "WheelDown" => tr("Wheel down"),
         _ => {
             if let Some(d) = k.strip_prefix("Num").filter(|d| d.len() == 1) {
                 return format!("Num {d}");

@@ -8,6 +8,7 @@
 //! The file is the user's: only the `Enabled` line changes, with a comment holding the line that
 //! was there, and uninstalling (or installing without the option) puts it back.
 
+use crate::i18n::tr;
 use std::path::Path;
 
 pub const FILE: &str = "bindings.ini";
@@ -132,7 +133,7 @@ fn read(path: &Path) -> Result<String, String> {
     match std::fs::read_to_string(path) {
         Ok(t) => Ok(t),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Err(e) => Err(format!("reading {}: {e}", path.display())),
+        Err(e) => Err(tr_format!("reading {}: {e}", path.display(), e = e)),
     }
 }
 
@@ -141,12 +142,12 @@ pub fn switch_off_in(dir: &Path, log: &mut Vec<String>) -> Result<(), String> {
     let path = dir.join(FILE);
     let old = read(&path)?;
     let Some(new) = switch_off(&old) else {
-        log.push(format!("VODKA: its own keyboard mode is off already ({FILE})"));
+        log.push(tr_format!("VODKA: its own keyboard mode is off already ({FILE})", FILE = FILE));
         return Ok(());
     };
-    write(&path, &new).map_err(|e| format!("writing {}: {e}; put Enabled = 0 in it by hand", path.display()))?;
-    log.push(format!("VODKA: switched its own keyboard mode off ({FILE}: Enabled = 0)"));
-    log.push("VODKA: if its launcher uses another bindings file, truekeys switches the mode off there at the first start and asks for one restart".into());
+    write(&path, &new).map_err(|e| tr_format!("writing {}: {e}; put Enabled = 0 in it by hand", path.display(), e = e))?;
+    log.push(tr_format!("VODKA: switched its own keyboard mode off ({FILE}: Enabled = 0)", FILE = FILE));
+    log.push(tr("VODKA: if its launcher uses another bindings file, truekeys switches the mode off there at the first start and asks for one restart").into());
     Ok(())
 }
 
@@ -156,11 +157,11 @@ pub fn switch_back_in(dir: &Path, log: &mut Vec<String>) -> Result<(), String> {
     let Some(old) = read(&path)?.into() else { return Ok(()) };
     let Some(new) = switch_back(&old) else { return Ok(()) };
     if new.trim_start_matches('\u{FEFF}').trim().is_empty() {
-        std::fs::remove_file(&path).map_err(|e| format!("removing {}: {e}", path.display()))?;
+        std::fs::remove_file(&path).map_err(|e| tr_format!("removing {}: {e}", path.display(), e = e))?;
     } else {
-        write(&path, &new).map_err(|e| format!("writing {}: {e}", path.display()))?;
+        write(&path, &new).map_err(|e| tr_format!("writing {}: {e}", path.display(), e = e))?;
     }
-    log.push(format!("VODKA: its keyboard mode setting is back as it was ({FILE})"));
+    log.push(tr_format!("VODKA: its keyboard mode setting is back as it was ({FILE})", FILE = FILE));
     Ok(())
 }
 

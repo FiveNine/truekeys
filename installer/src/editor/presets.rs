@@ -5,6 +5,7 @@
 //! the motorbike lean moves the file's own lean lines to the new keys instead of writing `pad:`
 //! targets itself (truekeys' rule: no new controller input).
 
+use crate::i18n::tr;
 use super::doc::Doc;
 use super::keys::key_eq;
 use super::model::{warnings, Model, WarnKind};
@@ -67,7 +68,7 @@ impl Runner {
                 self.notes.extend(notes.into_iter().map(|n| format!("{label}: {n}")));
                 self.steps.push(label.to_string());
             }
-            Err(Skip::Missing(why) | Skip::Failed(why)) => self.notes.push(format!("{label}: skipped ({why})")),
+            Err(Skip::Missing(why) | Skip::Failed(why)) => self.notes.push(tr_format!("{label}: skipped ({why})", label = label, why = why)),
         }
     }
 
@@ -77,7 +78,7 @@ impl Runner {
         self.step(label, |d| {
             let m = Model::build(d);
             if !m.native.iter().any(|n| key_eq(&n.key, from) && n.words.iter().any(|w| words.iter().any(|x| x.eq_ignore_ascii_case(w)))) {
-                return Err(Skip::Missing(format!("{from} has no {} line in this file", words.join(" / "))));
+                return Err(Skip::Missing(tr_format!("{from} has no {} line in this file", words.join(" / "), from = from)));
             }
             let (d, notes, _) = move_native_words(d, from, to, &words)?;
             Ok((d, notes))
@@ -87,7 +88,7 @@ impl Runner {
 
 /// Whether a section exists, as a step's precondition.
 fn need_section(d: &Doc, name: &str) -> Result<(), Skip> {
-    if Model::build(d).section(name).is_some() { Ok(()) } else { Err(Skip::Missing(format!("no [{name}] section"))) }
+    if Model::build(d).section(name).is_some() { Ok(()) } else { Err(Skip::Missing(tr_format!("no [{name}] section", name = name))) }
 }
 
 /// What `key` does in `section` (or the first of its parents that binds it).
@@ -98,24 +99,24 @@ fn effective_words(d: &Doc, section: &str, key: &str) -> Option<Vec<String>> {
 
 fn apply_gta(doc: &Doc) -> Applied {
     let mut r = Runner { doc: doc.clone(), steps: Vec::new(), notes: Vec::new() };
-    r.step("Pressure meter on Mouse 4", |d| Ok(set_option(d, "options", "pressure_key", "Mouse4")?));
-    r.move_words("Switch character on L Alt", "Q", "LAlt", &["SWITCH_CHARACTER"]);
-    r.move_words("Ping on middle mouse", "B", "Mouse3", &["PING"]);
-    r.step("Look behind stays on C only (middle mouse no longer acts as C)", |d| {
+    r.step(tr("Pressure meter on Mouse 4"), |d| Ok(set_option(d, "options", "pressure_key", "Mouse4")?));
+    r.move_words(tr("Switch character on L Alt"), "Q", "LAlt", &["SWITCH_CHARACTER"]);
+    r.move_words(tr("Ping on middle mouse"), "B", "Mouse3", &["PING"]);
+    r.step(tr("Look behind stays on C only (middle mouse no longer acts as C)"), |d| {
         let m = Model::build(d);
         let has = m.section("foot").is_some_and(|s| s.binds.iter().any(|b| b.key == "Mouse3" && b.words.join(" ").eq_ignore_ascii_case("key:C")));
         if !has {
-            return Err(Skip::Missing("no \"Mouse3 = key:C\" line in [foot]".into()));
+            return Err(Skip::Missing(tr("no \"Mouse3 = key:C\" line in [foot]").into()));
         }
         Ok(remove_bind(d, "foot", "Mouse3")?)
     });
-    r.step("Motorbike lean on L Shift (forward) / L Ctrl (back)", |d| {
+    r.step(tr("Motorbike lean on L Shift (forward) / L Ctrl (back)"), |d| {
         need_section(d, "motorbike")?;
         let (Some(fwd), Some(back)) = (effective_words(d, "motorbike", "Num8"), effective_words(d, "motorbike", "Num5")) else {
-            return Err(Skip::Missing("no Num8 / Num5 lean lines for the motorbike".into()));
+            return Err(Skip::Missing(tr("no Num8 / Num5 lean lines for the motorbike").into()));
         };
         if fwd.is_empty() || back.is_empty() {
-            return Err(Skip::Missing("Num8 / Num5 don't lean on the motorbike".into()));
+            return Err(Skip::Missing(tr("Num8 / Num5 don't lean on the motorbike").into()));
         }
         let (x, _) = set_bind(d, "motorbike", "LShift", &fwd.join(" "))?;
         let (x, _) = set_bind(&x, "motorbike", "LCtrl", &back.join(" "))?;
@@ -124,30 +125,30 @@ fn apply_gta(doc: &Doc) -> Applied {
         let (x, _) = unbind(&x, "motorbike", "Num5")?;
         Ok((x, Vec::new()))
     });
-    r.move_words("Aircraft throttle up on L Shift", "W", "LShift", &["VEH_FLY_THROTTLE_UP", "VEH_PLANE_THROTTLE_UP"]);
-    r.move_words("Aircraft throttle down on L Ctrl", "S", "LCtrl", &["VEH_FLY_THROTTLE_DOWN", "VEH_PLANE_THROTTLE_DOWN"]);
-    r.move_words("Aircraft yaw left on Q", "A", "Q", &["VEH_FLY_YAW_LEFT", "VEH_PLANE_YAW_LEFT"]);
-    r.move_words("Aircraft yaw right on E", "D", "E", &["VEH_FLY_YAW_RIGHT", "VEH_PLANE_YAW_RIGHT"]);
-    r.move_words("Vertical flight mode on J", "E", "J", &["VEH_FLY_VERTICAL_FLIGHT_MODE"]);
+    r.move_words(tr("Aircraft throttle up on L Shift"), "W", "LShift", &["VEH_FLY_THROTTLE_UP", "VEH_PLANE_THROTTLE_UP"]);
+    r.move_words(tr("Aircraft throttle down on L Ctrl"), "S", "LCtrl", &["VEH_FLY_THROTTLE_DOWN", "VEH_PLANE_THROTTLE_DOWN"]);
+    r.move_words(tr("Aircraft yaw left on Q"), "A", "Q", &["VEH_FLY_YAW_LEFT", "VEH_PLANE_YAW_LEFT"]);
+    r.move_words(tr("Aircraft yaw right on E"), "D", "E", &["VEH_FLY_YAW_RIGHT", "VEH_PLANE_YAW_RIGHT"]);
+    r.move_words(tr("Vertical flight mode on J"), "E", "J", &["VEH_FLY_VERTICAL_FLIGHT_MODE"]);
     for sec in ["heli", "plane"] {
-        r.step(&format!("[{sec}] pitch on W / S"), |d| {
+        r.step(&tr_format!("[{sec}] pitch on W / S", sec = sec), |d| {
             need_section(d, sec)?;
             let (x, _) = set_bind(d, sec, "W", "@PITCH_DOWN")?;
             Ok(set_bind(&x, sec, "S", "@PITCH_UP")?)
         });
-        r.step(&format!("[{sec}] roll on A / D"), |d| {
+        r.step(&tr_format!("[{sec}] roll on A / D", sec = sec), |d| {
             need_section(d, sec)?;
             let (x, _) = set_bind(d, sec, "A", "@ROLL_LEFT")?;
             Ok(set_bind(&x, sec, "D", "@ROLL_RIGHT")?)
         });
-        r.step(&format!("[{sec}] numpad pitch and roll removed"), |d| {
+        r.step(&tr_format!("[{sec}] numpad pitch and roll removed", sec = sec), |d| {
             let mut x = d.clone();
             for k in ["Num8", "Num5", "Num4", "Num6"] {
                 x = unbind(&x, sec, k)?.0;
             }
             Ok((x, Vec::new()))
         });
-        r.step(&format!("[{sec}] radio menu on K (Q is yaw there)"), |d| {
+        r.step(&tr_format!("[{sec}] radio menu on K (Q is yaw there)", sec = sec), |d| {
             need_section(d, sec)?;
             let (x, _) = set_bind(d, sec, "K", "toggle:key:F15 toggle:layer:radio")?;
             Ok(set_bind(&x, sec, "Q", "")?)
@@ -156,7 +157,7 @@ fn apply_gta(doc: &Doc) -> Applied {
     // what the result still flags (the preset doesn't hide it; the person decides)
     for w in warnings(&Model::build(&r.doc)) {
         if w.kind == WarnKind::Conflict {
-            r.notes.push(format!("Heads-up: {}", w.text));
+            r.notes.push(tr_format!("Heads-up: {}", w.text));
         }
     }
     Applied { doc: r.doc, steps: r.steps, notes: r.notes }
@@ -165,9 +166,9 @@ fn apply_gta(doc: &Doc) -> Applied {
 /// Applies preset `id` to `doc` (`default`: the shipped file, for the "Upstream default" preset).
 pub fn apply(id: &str, doc: &Doc, default: &Doc) -> Result<Applied, String> {
     match id {
-        "default" => Ok(Applied { doc: default.clone(), steps: vec!["Loaded the upstream default".into()], notes: Vec::new() }),
+        "default" => Ok(Applied { doc: default.clone(), steps: vec![tr("Loaded the upstream default").into()], notes: Vec::new() }),
         "gta" => Ok(apply_gta(doc)),
-        _ => Err(format!("no preset {id}")),
+        _ => Err(tr_format!("no preset {id}", id = id)),
     }
 }
 

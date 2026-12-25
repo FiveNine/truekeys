@@ -3,6 +3,7 @@
 //!
 //! Ported from ClearW0lf's truekeys editor (GPL-3.0-or-later, used here under GPL-3.0).
 
+use crate::i18n::tr;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::doc::{format_bind, Doc};
@@ -14,7 +15,7 @@ use super::model::{action_of, alias_target, key_option_in, primary, state, state
 pub type OpResult = Result<(Doc, Vec<String>), String>;
 
 fn st(state_id: &str) -> Result<&'static State, String> {
-    state(state_id).ok_or_else(|| format!("no state {state_id}"))
+    state(state_id).ok_or_else(|| tr_format!("no state {state_id}", state_id = state_id))
 }
 
 /// An action word's bare name (for matching), upper case.
@@ -48,7 +49,7 @@ pub fn set_bind(doc: &Doc, section: &str, key: &str, value: &str) -> OpResult {
         d.edit_bind(b.idx, None, Some(value))?;
         return Ok((d, Vec::new()));
     }
-    let at = end_of_section(doc, section).ok_or_else(|| format!("no [{section}] section in this file"))?;
+    let at = end_of_section(doc, section).ok_or_else(|| tr_format!("no [{section}] section in this file", section = section))?;
     d.insert_lines(at, &[format_bind(&k, value)]);
     Ok((d, Vec::new()))
 }
@@ -69,10 +70,10 @@ pub enum AddTo {
 /// line (or a new one); the action leaves any other key's [native] line, since the game takes
 /// one key per action.
 pub fn add_action(doc: &Doc, state_id: &str, key: &str, action: &str, to: AddTo) -> OpResult {
-    let k = canon_key(key).ok_or_else(|| format!("\"{key}\" is not a key the game knows"))?;
+    let k = canon_key(key).ok_or_else(|| tr_format!("\"{key}\" is not a key the game knows", key = key))?;
     let word = action.trim().trim_start_matches("INPUT_").to_string();
     if word.is_empty() || !word.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-        return Err(format!("\"{action}\" is not an action name"));
+        return Err(tr_format!("\"{action}\" is not an action name", action = action));
     }
     let up = word.to_ascii_uppercase();
     let m = Model::build(doc);
@@ -89,27 +90,27 @@ pub fn add_action(doc: &Doc, state_id: &str, key: &str, action: &str, to: AddTo)
                     } else {
                         d.edit_bind(n.idx, None, Some(&keep.join(" ")))?;
                     }
-                    notes.push(format!("{} was on {}: moved, the game takes one key per native action", prettify(&word), key_label(&n.key)));
+                    notes.push(tr_format!("{} was on {}: moved, the game takes one key per native action", prettify(&word), key_label(&n.key)));
                 }
             }
             let m = Model::build(&d);
             if let Some(n) = m.native.iter().rev().find(|n| key_eq(&n.key, &k) && !n.generated) {
                 if n.words.iter().any(|w| action_of(w).as_deref() == Some(up.as_str())) {
-                    return Ok((doc.clone(), vec![format!("{} already has it", key_label(&k))]));
+                    return Ok((doc.clone(), vec![tr_format!("{} already has it", key_label(&k))]));
                 }
                 let value = format!("{} {word}", n.words.join(" "));
                 d.edit_bind(n.idx, None, Some(&value))?;
             } else {
-                let at = m.native.iter().filter(|n| !n.generated).map(|n| n.idx + 1).max().or_else(|| end_of_section(&d, "native")).ok_or("this file has no [native] section")?;
+                let at = m.native.iter().filter(|n| !n.generated).map(|n| n.idx + 1).max().or_else(|| end_of_section(&d, "native")).ok_or(tr("this file has no [native] section"))?;
                 d.insert_lines(at, &[format_bind(&k, &word)]);
             }
-            notes.push("Native keys change when the game starts: restart it to use this one.".into());
+            notes.push(tr("Native keys change when the game starts: restart it to use this one.").into());
         }
         AddTo::Section => {
-            let st = state(state_id).ok_or("unknown state")?;
+            let st = state(state_id).ok_or(tr("unknown state"))?;
             let own = st.sections[0];
             if m.section(own).is_none() {
-                return Err(format!("this file has no [{own}] section"));
+                return Err(tr_format!("this file has no [{own}] section", own = own));
             }
             let mine = m.section(own).and_then(|s| s.binds.iter().rev().find(|b| key_eq(&b.key, &k)).cloned());
             let mut words: Vec<String> = match &mine {
@@ -121,7 +122,7 @@ pub fn add_action(doc: &Doc, state_id: &str, key: &str, action: &str, to: AddTo)
                 }
             };
             if words.iter().any(|w| action_of(w).as_deref() == Some(up.as_str())) {
-                return Ok((doc.clone(), vec![format!("{} already does that here", key_label(&k))]));
+                return Ok((doc.clone(), vec![tr_format!("{} already does that here", key_label(&k))]));
             }
             words.push(word);
             let (nd, n) = set_bind(&d, own, &k, &words.join(" "))?;
@@ -163,9 +164,9 @@ pub fn set_option(doc: &Doc, section: &str, key: &str, value: &str) -> OpResult 
         d.edit_bind(o.idx, None, Some(value))?;
         return Ok((d, Vec::new()));
     }
-    let at = end_of_section(doc, section).ok_or_else(|| format!("no [{section}] section in this file"))?;
+    let at = end_of_section(doc, section).ok_or_else(|| tr_format!("no [{section}] section in this file", section = section))?;
     d.insert_lines(at, &[format_bind(key, value)]);
-    Ok((d, vec![format!("added {key} to [{section}]")]))
+    Ok((d, vec![tr_format!("added {key} to [{section}]", key = key, section = section)]))
 }
 
 pub fn get_option(model: &Model, section: &str, key: &str) -> Option<String> {
@@ -206,12 +207,12 @@ pub fn move_native_words(doc: &Doc, from: &str, to: &str, words: &[String]) -> R
             let (d2, count) = retarget_aliases(&d, from, to);
             d = d2;
             if count > 0 {
-                notes.push(format!("{count} alias{} of {from} now point at {to}", if count == 1 { "" } else { "es" }));
+                notes.push(tr_format!("{count} alias{} of {from} now point at {to}", if count == 1 { "" } else { "es" }, count = count, from = from, to = to));
             }
         } else {
             let aliases = after.sections.iter().flat_map(|s| &s.binds).filter(|b| b.words.iter().any(|w| alias_word_target(w).is_some_and(|k| key_eq(&k, from)))).count();
             if aliases > 0 {
-                notes.push(format!("{aliases} alias{} still point at {from}, which keeps other actions", if aliases == 1 { "" } else { "es" }));
+                notes.push(tr_format!("{aliases} alias{} still point at {from}, which keeps other actions", if aliases == 1 { "" } else { "es" }, aliases = aliases, from = from));
             }
         }
     }
@@ -291,7 +292,7 @@ pub fn words_of_control(c: &Control) -> Vec<String> {
 /// Moves a control (everything that belongs to it) from one key to another in a state.
 pub fn move_control(doc: &Doc, state_id: &str, control: &Control, from: &str, to: &str) -> OpResult {
     let state = st(state_id)?;
-    let Some(target) = canon_key(to) else { return Ok((doc.clone(), vec![format!("\"{to}\" is not a key the game knows")])) };
+    let Some(target) = canon_key(to) else { return Ok((doc.clone(), vec![tr_format!("\"{to}\" is not a key the game knows", to = to)])) };
     if key_eq(from, &target) {
         return Ok((doc.clone(), Vec::new()));
     }
@@ -308,7 +309,7 @@ pub fn move_control(doc: &Doc, state_id: &str, control: &Control, from: &str, to
 fn move_section_bind(doc: &Doc, state: &State, control: &Control, from: &str, to: &str) -> OpResult {
     let own = state.sections[0];
     let m = Model::build(doc);
-    let sec = m.section(own).ok_or_else(|| format!("this file has no [{own}] section"))?;
+    let sec = m.section(own).ok_or_else(|| tr_format!("this file has no [{own}] section", own = own))?;
     let mut notes = Vec::new();
     if control.section.as_deref() == Some(own) {
         let line = control.lines[0];
@@ -316,18 +317,18 @@ fn move_section_bind(doc: &Doc, state: &State, control: &Control, from: &str, to
         let mut d = doc.clone();
         d.edit_bind(line, Some(to), None)?; // renamed in place: spacing and comment stay
         if !clash.is_empty() {
-            notes.push(format!("{} had its own line in [{own}]: it is replaced", key_label(to)));
+            notes.push(tr_format!("{} had its own line in [{own}]: it is replaced", key_label(to), own = own));
             d.remove_lines(&clash);
         }
         if m.parent_binds(own, &canon_key(from).unwrap_or_default()) {
-            notes.push(format!("{} now falls back to the parent section's binding there", key_label(from)));
+            notes.push(tr_format!("{} now falls back to the parent section's binding there", key_label(from)));
         }
         return Ok((d, notes));
     }
     // inherited: the change goes into this state's own section; the parent stays as it is
     let (d, _) = set_bind(doc, own, from, "")?;
     let (d, _) = set_bind(&d, own, to, &control.words.join(" "))?;
-    notes.push(format!("written into [{own}] only; [{}] is unchanged", control.section.as_deref().unwrap_or("?")));
+    notes.push(tr_format!("written into [{own}] only; [{}] is unchanged", control.section.as_deref().unwrap_or("?"), own = own));
     Ok((d, notes))
 }
 
@@ -392,7 +393,7 @@ pub fn clear_control(doc: &Doc, state_id: &str, control: &Control, key: &str) ->
         let mut d = doc.clone();
         if parent_has {
             d.edit_bind(control.lines[0], None, Some(""))?;
-            return Ok((d, vec![format!("{} stays unbound here (blocks the parent section's binding)", key_label(&k))]));
+            return Ok((d, vec![tr_format!("{} stays unbound here (blocks the parent section's binding)", key_label(&k))]));
         }
         d.remove_lines(&[control.lines[0]]);
         return Ok((d, Vec::new()));
@@ -412,7 +413,7 @@ pub fn remove_row(doc: &Doc, state_id: &str, key: &str, row: &Row) -> OpResult {
         (_, RowKind::Also(_)) => Ok((doc.clone(), Vec::new())),
         (RowSrc::Option { name }, _) => {
             let (d, mut notes) = set_option(doc, "options", name, "")?;
-            notes.push(format!("{} is off until it gets a key again", option_label(name)));
+            notes.push(tr_format!("{} is off until it gets a key again", option_label(name)));
             Ok((d, notes))
         }
         (RowSrc::Native, RowKind::Action(a)) => clear_native_words(doc, &k, std::slice::from_ref(a)),
@@ -420,7 +421,7 @@ pub fn remove_row(doc: &Doc, state_id: &str, key: &str, row: &Row) -> OpResult {
             let users = Model::build(doc).sections.iter().flat_map(|s| &s.binds).filter(|b| b.words.iter().any(|w| alias_target(w).is_some_and(|t| t == *hk))).count();
             let (d, mut notes) = clear_native_words(doc, hk, std::slice::from_ref(a))?;
             if users > 1 {
-                notes.push(format!("{} is on the hidden key {hk}, so it leaves the {users} lines that press it", prettify(a)));
+                notes.push(tr_format!("{} is on the hidden key {hk}, so it leaves the {users} lines that press it", prettify(a), hk = hk, users = users));
             }
             Ok((d, notes))
         }
@@ -450,7 +451,7 @@ pub fn remove_row(doc: &Doc, state_id: &str, key: &str, row: &Row) -> OpResult {
 /// an action behind a hidden key becomes a plain action of `to` in this state.
 pub fn move_row(doc: &Doc, state_id: &str, from: &str, row: &Row, to: &str) -> OpResult {
     let state = st(state_id)?;
-    let Some(to) = canon_key(to) else { return Ok((doc.clone(), vec![format!("\"{to}\" is not a key the game knows")])) };
+    let Some(to) = canon_key(to) else { return Ok((doc.clone(), vec![tr_format!("\"{to}\" is not a key the game knows", to = to)])) };
     if key_eq(from, &to) {
         return Ok((doc.clone(), Vec::new()));
     }
@@ -491,7 +492,7 @@ fn append_words(doc: &Doc, st: &'static State, key: &str, add: &[String]) -> OpR
     let own = st.sections[0];
     let m = Model::build(doc);
     if m.section(own).is_none() {
-        return Err(format!("this file has no [{own}] section"));
+        return Err(tr_format!("this file has no [{own}] section", own = own));
     }
     let mine = m.section(own).and_then(|s| s.binds.iter().rev().find(|b| key_eq(&b.key, key)).cloned());
     let mut words: Vec<String> = match &mine {
@@ -504,7 +505,7 @@ fn append_words(doc: &Doc, st: &'static State, key: &str, add: &[String]) -> OpR
     let mut notes = Vec::new();
     for w in add {
         if words.iter().any(|x| x.eq_ignore_ascii_case(w)) {
-            notes.push(format!("{} already does that here", key_label(key)));
+            notes.push(tr_format!("{} already does that here", key_label(key)));
             continue;
         }
         words.push(w.clone());
@@ -517,7 +518,7 @@ fn append_words(doc: &Doc, st: &'static State, key: &str, add: &[String]) -> OpR
 /// Takes everything a key does in a state off it.
 pub fn clear_key(doc: &Doc, state_id: &str, key: &str) -> OpResult {
     let state = st(state_id)?;
-    let k = canon_key(key).ok_or_else(|| format!("\"{key}\" is not a key the game knows"))?;
+    let k = canon_key(key).ok_or_else(|| tr_format!("\"{key}\" is not a key the game knows", key = key))?;
     let first = state_view(&Model::build(doc), state);
     let ids: Vec<Control> = first.keys.get(&k).map(|s| s.controls.iter().filter(|c| !c.blocked).cloned().collect()).unwrap_or_default();
     let mut d = doc.clone();
@@ -534,8 +535,8 @@ pub fn clear_key(doc: &Doc, state_id: &str, key: &str) -> OpResult {
 
 /// Moves one action word (an "other action" of a [native] line) to another key.
 pub fn move_word(doc: &Doc, from: &str, to: &str, word: &str) -> OpResult {
-    let to = canon_key(to).ok_or_else(|| format!("\"{to}\" is not a key the game knows"))?;
-    let name = norm(word).ok_or_else(|| format!("{word} is not an action"))?;
+    let to = canon_key(to).ok_or_else(|| tr_format!("\"{to}\" is not a key the game knows", to = to))?;
+    let name = norm(word).ok_or_else(|| tr_format!("{word} is not an action", word = word))?;
     let (d, notes, _) = move_native_words(doc, from, &to, &[name])?;
     Ok((d, notes))
 }
@@ -551,7 +552,7 @@ pub fn taken_note(doc: &Doc, state_id: &str, to: &str, moved: &Control) -> Optio
         .filter(|c| !c.generated && !c.internal_alias && !c.blocked && c.id != moved.id)
         .map(|c| c.label.clone())
         .collect();
-    (!taken.is_empty()).then(|| format!("{} already did {}: see Issues.", key_label(to), taken.join(", ")))
+    (!taken.is_empty()).then(|| tr_format!("{} already did {}: see Issues.", key_label(to), taken.join(", ")))
 }
 
 // ---------- reset ----------
@@ -559,7 +560,7 @@ pub fn taken_note(doc: &Doc, state_id: &str, to: &str, moved: &Control) -> Optio
 /// Puts one key back to what the default does with it in this state.
 pub fn reset_key(doc: &Doc, default: &Doc, state_id: &str, key: &str) -> OpResult {
     let state = st(state_id)?;
-    let k = canon_key(key).ok_or_else(|| format!("\"{key}\" is not a key the game knows"))?;
+    let k = canon_key(key).ok_or_else(|| tr_format!("\"{key}\" is not a key the game knows", key = key))?;
     let dm = Model::build(default);
     let mut d = doc.clone();
     let mut m = Model::build(&d);
@@ -692,7 +693,7 @@ pub fn reset_key(doc: &Doc, default: &Doc, state_id: &str, key: &str) -> OpResul
 
 /// An [options] key's label ("Aim layer").
 pub fn option_label(name: &str) -> &'static str {
-    KEY_OPTIONS.iter().find(|(n, _, _)| *n == name).map_or("That key", |(_, l, _)| l)
+    KEY_OPTIONS.iter().find(|(n, _, _)| *n == name).map_or(tr("That key"), |(_, l, _)| tr(l))
 }
 
 /// Whether a key differs from the default in a state.

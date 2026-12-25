@@ -4,6 +4,7 @@
 //! Ported from ClearW0lf's truekeys editor (GPL-3.0-or-later, used here under GPL-3.0), updated for
 //! the current default truekeys.ini and the parser's full word syntax (short:, hold:).
 
+use crate::i18n::tr;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::doc::{Doc, Info, Parent};
@@ -128,24 +129,24 @@ pub fn check_word(word: &str, groups: &BTreeMap<String, Group>) -> Option<String
     let combines = |w: &str| w.starts_with("tap") || w.starts_with("short") || w.starts_with("hold:") || w.starts_with("toggle:");
     if let Some(w) = word.strip_prefix("toggle:") {
         if combines(w) {
-            return Some(format!("toggle: does not combine with tap:/short:/hold: ({word})"));
+            return Some(tr_format!("toggle: does not combine with tap:/short:/hold: ({word})", word = word));
         }
         return check_word(w, groups);
     }
     if let Some(step) = word.strip_prefix("level:") {
         let ok = step.trim_start_matches('+').parse::<f32>().ok().is_some_and(|d| d.is_finite() && d != 0.0 && d.abs() <= 1.0);
-        return (!ok).then(|| format!("bad level step in {word} (level:+0.05 or level:-0.05)"));
+        return (!ok).then(|| tr_format!("bad level step in {word} (level:+0.05 or level:-0.05)", word = word));
     }
     if let Some(w) = word.strip_prefix("weapon:") {
         let ok = matches!(w.to_ascii_lowercase().as_str(), "next" | "prev") || w.parse::<u8>().is_ok_and(|n| (1..=9).contains(&n));
-        return (!ok).then(|| format!("bad weapon target {word} (weapon:1 to weapon:9, weapon:next, weapon:prev)"));
+        return (!ok).then(|| tr_format!("bad weapon target {word} (weapon:1 to weapon:9, weapon:next, weapon:prev)", word = word));
     }
     if let Some(name) = word.strip_prefix("layer:") {
         let ok = !name.is_empty() && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-');
-        return (!ok).then(|| format!("bad layer name in {word}"));
+        return (!ok).then(|| tr_format!("bad layer name in {word}", word = word));
     }
     let window = |times: &str, kind: &str| -> Option<String> {
-        let bad = || Some(format!("bad {kind} times in {word} ({kind}(from-to): in ms, from < to)"));
+        let bad = || Some(tr_format!("bad {kind} times in {word} ({kind}(from-to): in ms, from < to)", kind = kind, word = word));
         let Some((a, b)) = times.split_once('-') else { return bad() };
         match (a.trim().parse::<u32>(), b.trim().parse::<u32>()) {
             (Ok(a), Ok(b)) if a < b => None,
@@ -166,26 +167,26 @@ pub fn check_word(word: &str, groups: &BTreeMap<String, Group>) -> Option<String
         w
     } else if let Some(w) = word.strip_prefix("hold:") {
         if combines(w) {
-            return Some(format!("hold: does not combine with tap:/short:/toggle: ({word})"));
+            return Some(tr_format!("hold: does not combine with tap:/short:/toggle: ({word})", word = word));
         }
         w
     } else {
         word
     };
     if let Some(g) = w.strip_prefix('@') {
-        return (!groups.contains_key(&g.to_ascii_uppercase())).then(|| format!("unknown group @{g}"));
+        return (!groups.contains_key(&g.to_ascii_uppercase())).then(|| tr_format!("unknown group @{g}", g = g));
     }
     if let Some(k) = w.strip_prefix("key:") {
-        return canon_key(k).is_none().then(|| format!("unknown key {k}"));
+        return canon_key(k).is_none().then(|| tr_format!("unknown key {k}", k = k));
     }
     if let Some(p) = w.strip_prefix("pad:") {
-        return (!PAD.iter().any(|x| x.eq_ignore_ascii_case(p))).then(|| format!("unknown pad input {p}"));
+        return (!PAD.iter().any(|x| x.eq_ignore_ascii_case(p))).then(|| tr_format!("unknown pad input {p}", p = p));
     }
     let name = match w.split_once('*') {
         Some((n, "level")) => n,
         Some((n, v)) => {
             if v.parse::<f32>().is_err() {
-                return Some(format!("bad value in {word}"));
+                return Some(tr_format!("bad value in {word}", word = word));
             }
             n
         }
@@ -193,9 +194,9 @@ pub fn check_word(word: &str, groups: &BTreeMap<String, Group>) -> Option<String
     };
     let name = name.strip_prefix("INPUT_").unwrap_or(name);
     if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
-        return Some(format!("bad action name {word}"));
+        return Some(tr_format!("bad action name {word}", word = word));
     }
-    unknown_action(name).then(|| format!("unknown action {name}"))
+    unknown_action(name).then(|| tr_format!("unknown action {name}", name = name))
 }
 
 /// A name the game's action table doesn't have (`ID_<hex>` is any index).
@@ -303,7 +304,7 @@ impl Model {
         let first = secs.first().map_or(doc.lines.len(), |s| s.header);
         for (i, l) in doc.lines[..first].iter().enumerate() {
             if matches!(l.info, Info::Bind(_) | Info::Other(_)) {
-                m.issues.push((i, format!("line {}: binding outside a section (the game skips this line)", i + 1)));
+                m.issues.push((i, tr_format!("line {}: binding outside a section (the game skips this line)", i + 1)));
             }
         }
         let mut generated = false;
@@ -313,7 +314,7 @@ impl Model {
                     if let Info::Bind(b) = &doc.lines[i].info {
                         for w in &b.words {
                             if let Some(e) = check_word(w, &m.groups) {
-                                m.issues.push((i, format!("line {}: {e} (the game skips this word)", i + 1)));
+                                m.issues.push((i, tr_format!("line {}: {e} (the game skips this word)", i + 1, e = e)));
                             }
                         }
                     }
@@ -344,7 +345,7 @@ impl Model {
                 prev_comment = false;
                 let b = match info {
                     Info::Other(_) => {
-                        m.issues.push((i, format!("line {}: expected \"key = targets\" (the game skips this line)", i + 1)));
+                        m.issues.push((i, tr_format!("line {}: expected \"key = targets\" (the game skips this line)", i + 1)));
                         continue;
                     }
                     Info::Bind(b) => b,
@@ -359,7 +360,7 @@ impl Model {
                     continue;
                 }
                 let Some(key) = canon_key(&b.key) else {
-                    m.issues.push((i, format!("line {}: unknown key \"{}\" (the game skips this line)", i + 1, b.key)));
+                    m.issues.push((i, tr_format!("line {}: unknown key \"{}\" (the game skips this line)", i + 1, b.key)));
                     continue;
                 };
                 m.keys_seen.insert(key.clone());
@@ -367,7 +368,7 @@ impl Model {
                     // the parser takes any word here; an unknown one just isn't in the game's table
                     for w in &b.words {
                         if unknown_action(w) {
-                            m.issues.push((i, format!("line {}: unknown action {w} (the game skips this word)", i + 1)));
+                            m.issues.push((i, tr_format!("line {}: unknown action {w} (the game skips this word)", i + 1, w = w)));
                         }
                     }
                     m.native.push(NativeBind { idx: i, key, words: b.words.clone(), ctx, generated, comment: b.comment.clone() });
@@ -375,7 +376,7 @@ impl Model {
                 }
                 for w in &b.words {
                     if let Some(e) = check_word(w, &m.groups) {
-                        m.issues.push((i, format!("line {}: {e} (the game skips this word)", i + 1)));
+                        m.issues.push((i, tr_format!("line {}: {e} (the game skips this word)", i + 1, e = e)));
                     }
                 }
                 let sec = m.section_mut_or_new(&s.name, &s.parent, s.header);
@@ -389,7 +390,7 @@ impl Model {
         for s in &m.sections {
             if let Parent::Named(p) = &s.parent {
                 if !m.sections.iter().any(|o| &o.name == p) {
-                    m.issues.push((s.header, format!("line {}: [{}]: parent [{p}] does not exist", s.header + 1, s.name)));
+                    m.issues.push((s.header, tr_format!("line {}: [{}]: parent [{p}] does not exist", s.header + 1, s.name, p = p)));
                 }
             }
         }
@@ -585,7 +586,7 @@ fn native_control_on(model: &Model, key: &str, classes: &[&str]) -> Option<&'sta
 /// A short readable label and category for a section line.
 pub fn describe_section(model: &Model, words: &[String], state: Option<&State>) -> (String, Category) {
     if words.is_empty() {
-        return ("Unbound here".into(), Category::Other);
+        return (tr("Unbound here").into(), Category::Other);
     }
     let first = strip_timing(&words[0]);
     if let Some((l, c)) = group_label(first) {
@@ -594,11 +595,11 @@ pub fn describe_section(model: &Model, words: &[String], state: Option<&State>) 
     // layers
     if let Some(layer) = words.iter().find_map(|w| strip_timing(w).strip_prefix("layer:")) {
         let label = match layer.to_ascii_lowercase().as_str() {
-            "radio" => "Radio menu".to_string(),
-            "talk" => "Talk to the person (hold)".to_string(),
-            "radio_tabs" => "Radio rail (hold)".to_string(),
-            "radio_episodes" => "Radio episodes".to_string(),
-            l => format!("{} layer", prettify(l)),
+            "radio" => tr("Radio menu").to_string(),
+            "talk" => tr("Talk to the person (hold)").to_string(),
+            "radio_tabs" => tr("Radio rail (hold)").to_string(),
+            "radio_episodes" => tr("Radio episodes").to_string(),
+            l => tr_format!("{} layer", prettify(l)),
         };
         return (label, Category::Vehicle);
     }
@@ -625,9 +626,9 @@ pub fn describe_section(model: &Model, words: &[String], state: Option<&State>) 
             };
             let label = match (def, is_internal_key(t)) {
                 (Some(d), true) => d.label(),
-                (Some(d), false) => format!("Acts as {} ({})", key_label(t), d.label()),
-                (None, true) => first_action().map_or_else(|| format!("Acts as {}", key_label(t)), |a| prettify(&a)),
-                (None, false) => format!("Acts as {}", key_label(t)),
+                (Some(d), false) => tr_format!("Acts as {} ({})", key_label(t), d.label()),
+                (None, true) => first_action().map_or_else(|| tr_format!("Acts as {}", key_label(t)), |a| prettify(&a)),
+                (None, false) => tr_format!("Acts as {}", key_label(t)),
             };
             if let (Some(d), Category::Other) = (def, cat) {
                 cat = d.cat;
@@ -640,19 +641,19 @@ pub fn describe_section(model: &Model, words: &[String], state: Option<&State>) 
     }
     if let Some(p) = first.strip_prefix("pad:") {
         let l = match p.to_ascii_uppercase().as_str() {
-            "LS_UP" => "Lean forward (stick up)".to_string(),
-            "LS_DOWN" => "Lean back (stick down)".to_string(),
-            "LS_LEFT" => "Stick left".to_string(),
-            "LS_RIGHT" => "Stick right".to_string(),
-            _ => format!("Pad {p}"),
+            "LS_UP" => tr("Lean forward (stick up)").to_string(),
+            "LS_DOWN" => tr("Lean back (stick down)").to_string(),
+            "LS_LEFT" => tr("Stick left").to_string(),
+            "LS_RIGHT" => tr("Stick right").to_string(),
+            _ => tr_format!("Pad {p}", p = p),
         };
         return (l, Category::Vehicle);
     }
     if let Some(wp) = first.strip_prefix("weapon:") {
         let l = match wp {
-            "next" => "Next weapon".to_string(),
-            "prev" => "Previous weapon".to_string(),
-            n => format!("Weapon slot {n}"),
+            "next" => tr("Next weapon").to_string(),
+            "prev" => tr("Previous weapon").to_string(),
+            n => tr_format!("Weapon slot {n}", n = n),
         };
         return (l, Category::Combat);
     }
@@ -662,7 +663,7 @@ pub fn describe_section(model: &Model, words: &[String], state: Option<&State>) 
         .find(|a| !["LOCKPICK_", "MINIGAME_", "SCRIPT_", "ID_"].iter().any(|p| a.starts_with(p)))
         .or_else(|| acts.first())
         .cloned();
-    let Some(act) = act else { return ("Binding".into(), Category::Other) };
+    let Some(act) = act else { return (tr("Binding").into(), Category::Other) };
     let cat = category_of_word(&act);
     let cat = control_of_word(&act).map_or(cat, |d| d.cat);
     (prettify(&act), cat)
@@ -711,14 +712,14 @@ fn timing_of(word: &str) -> String {
     let mut w = word;
     loop {
         let (name, rest) = if let Some(r) = w.strip_prefix("toggle:") {
-            ("toggle".to_string(), r)
+            (tr("toggle").to_string(), r)
         } else if let Some(r) = w.strip_prefix("tap:") {
-            ("tap".to_string(), r)
+            (tr("tap").to_string(), r)
         } else if let Some(r) = w.strip_prefix("short:") {
-            ("short press".to_string(), r)
+            (tr("short press").to_string(), r)
         } else if let Some(r) = w.strip_prefix("hold:") {
-            ("hold".to_string(), r)
-        } else if let Some((kind, r)) = w.strip_prefix("tap(").map(|r| ("tap", r)).or_else(|| w.strip_prefix("short(").map(|r| ("short press", r))) {
+            (tr("hold").to_string(), r)
+        } else if let Some((kind, r)) = w.strip_prefix("tap(").map(|r| (tr("tap"), r)).or_else(|| w.strip_prefix("short(").map(|r| (tr("short press"), r))) {
             match r.split_once("):") {
                 Some((ms, rest)) => (format!("{kind} ({ms} ms)"), rest),
                 None => break,
@@ -736,20 +737,20 @@ fn timing_of(word: &str) -> String {
 fn note_of(word: &str) -> Option<String> {
     let w = strip_timing(word);
     if let Some(l) = w.strip_prefix("layer:") {
-        return Some(format!("{} keys in front (truekeys layer [{l}])", prettify(l)));
+        return Some(tr_format!("{} keys in front (truekeys layer [{l}])", prettify(l), l = l));
     }
     if let Some(p) = w.strip_prefix("weapon:") {
         return Some(match p {
-            "next" => "Next weapon".to_string(),
-            "prev" => "Previous weapon".to_string(),
-            n => format!("Weapon slot {n}"),
+            "next" => tr("Next weapon").to_string(),
+            "prev" => tr("Previous weapon").to_string(),
+            n => tr_format!("Weapon slot {n}", n = n),
         });
     }
     if let Some(p) = w.strip_prefix("pad:") {
-        return Some(format!("Controller input {p}"));
+        return Some(tr_format!("Controller input {p}", p = p));
     }
     if let Some(l) = w.strip_prefix("level:") {
-        return Some(format!("Pressure level {l}"));
+        return Some(tr_format!("Pressure level {l}", l = l));
     }
     None
 }
@@ -762,8 +763,8 @@ pub fn key_rows(model: &Model, slot: &Slot) -> Vec<Row> {
     // The same action by the same route twice (a short press and a hold of F22): one row.
     fn push(out: &mut Vec<Row>, r: Row) {
         if let Some(o) = out.iter_mut().find(|o| o.kind == r.kind && std::mem::discriminant(&o.src) == std::mem::discriminant(&r.src) && same_route(&o.src, &r.src)) {
-            if !r.when.is_empty() && !o.when.split(" or ").any(|w| w == r.when) {
-                o.when = if o.when.is_empty() { r.when } else { format!("{} or {}", o.when, r.when) };
+            if !r.when.is_empty() && !o.when.split(tr(" or ")).any(|w| w == r.when) {
+                o.when = if o.when.is_empty() { r.when } else { tr_format!("{} or {}", o.when, r.when) };
             }
             if let (RowSrc::Line { words: a, .. }, RowSrc::Line { words: b, .. }) = (&mut o.src, r.src) {
                 a.extend(b);
@@ -814,7 +815,7 @@ pub fn key_rows(model: &Model, slot: &Slot) -> Vec<Row> {
             let bare = strip_timing(w);
             if let Some(k) = alias_target(w) {
                 if !is_internal_key(&k) {
-                    push(&mut out, Row { kind: RowKind::Note(format!("Acts as {}", key_label(&k))), src: line(w), when, cat: Category::Other });
+                    push(&mut out, Row { kind: RowKind::Note(tr_format!("Acts as {}", key_label(&k))), src: line(w), when, cat: Category::Other });
                     continue;
                 }
                 let lines: Vec<&NativeBind> = model.native.iter().filter(|n| n.key == k).collect();
@@ -835,9 +836,9 @@ pub fn key_rows(model: &Model, slot: &Slot) -> Vec<Row> {
                 if !any {
                     let text = if k == "F15" {
                         // crates/controls/src/lib.rs: the D-pad-left-only hidden mappings go to F15.
-                        "Radio menu: the game's D-pad left mappings that have no action name".to_string()
+                        tr("Radio menu: the game's D-pad left mappings that have no action name").to_string()
                     } else {
-                        format!("Presses {}, which does nothing", key_label(&k))
+                        tr_format!("Presses {}, which does nothing", key_label(&k))
                     };
                     push(&mut out, Row { kind: RowKind::Note(text), src: line(w), when, cat: Category::Vehicle });
                 }
@@ -896,7 +897,7 @@ pub fn state_view(model: &Model, state: &'static State) -> View {
         let Some((key, o)) = model.options.get(*name).and_then(|o| canon_key(&o.value).map(|k| (k, o))) else { continue };
         keys.entry(key).or_default().controls.push(Control {
             id: format!("o:{name}"),
-            label: label.to_string(),
+            label: tr(label).to_string(),
             cat: if *name == "aim_key" { Category::Combat } else { Category::Action },
             src: Src::Option,
             words: vec![name.to_string()],
@@ -995,7 +996,7 @@ pub fn extra_count(slot: &Slot) -> usize {
 /// A key's bindings in a state, to compare with the default ("changed" dot).
 pub fn slot_sig(slot: Option<&Slot>) -> String {
     let Some(s) = slot else { return String::new() };
-    s.controls.iter().map(|c| format!("{}|{}|{}", c.section.as_deref().unwrap_or("native"), c.label, c.words.join(" "))).collect::<Vec<_>>().join("\n")
+    s.controls.iter().map(|c| format!("{}|{}|{}", c.section.as_deref().unwrap_or("native"), c.id, c.words.join(" "))).collect::<Vec<_>>().join("\n")
 }
 
 // ---------- warnings ----------
@@ -1079,23 +1080,23 @@ pub fn missing_requirements(model: &Model) -> Vec<Missing> {
         }
     }
     let foot = view("foot");
-    for (g, label) in [("@LS_UP", "Move forward"), ("@LS_DOWN", "Move backward"), ("@LS_LEFT", "Move left"), ("@LS_RIGHT", "Move right")] {
+    for (g, label) in [("@LS_UP", tr("Move forward")), ("@LS_DOWN", tr("Move backward")), ("@LS_LEFT", tr("Move left")), ("@LS_RIGHT", tr("Move right"))] {
         if !has(&foot, &|x| x.src == Src::Section && x.words.iter().any(|w| w.to_ascii_uppercase().contains(g))) {
             out.push(Missing { id: g.into(), label: label.into(), state: "foot" });
         }
     }
     let car = view("car");
-    for (g, label) in [("@STEER_LEFT", "Steer left"), ("@STEER_RIGHT", "Steer right")] {
+    for (g, label) in [("@STEER_LEFT", tr("Steer left")), ("@STEER_RIGHT", tr("Steer right"))] {
         if !has(&car, &|x| x.src == Src::Section && x.words.iter().any(|w| w.to_ascii_uppercase().contains(g))) {
             out.push(Missing { id: g.into(), label: label.into(), state: "car" });
         }
     }
     let acts = |x: &Control, f: &dyn Fn(&str) -> bool| x.words.iter().any(|w| action_of(w).is_some_and(|a| f(&a)));
     if !has(&car, &|x| acts(x, &|a| a.starts_with("VEH_ACCELERATE"))) {
-        out.push(Missing { id: "accelerate".into(), label: "Accelerate".into(), state: "car" });
+        out.push(Missing { id: "accelerate".into(), label: tr("Accelerate").into(), state: "car" });
     }
     if !has(&car, &|x| acts(x, &|a| a == "VEH_BRAKE" || a == "VEH_CAR_BRAKE")) {
-        out.push(Missing { id: "brake".into(), label: "Brake".into(), state: "car" });
+        out.push(Missing { id: "brake".into(), label: tr("Brake").into(), state: "car" });
     }
     out
 }
@@ -1125,17 +1126,17 @@ pub fn warnings(model: &Model) -> Vec<Warning> {
     for s in STATES {
         for c in conflicts_of(&state_view(model, s)) {
             let (key, text) = match c {
-                Conflict::TwoFunctions { key, labels } => (Some(key.clone()), format!("{}: {} carries {}", s.label, key_label(&key), labels.join(" and "))),
+                Conflict::TwoFunctions { key, labels } => (Some(key.clone()), tr_format!("{}: {} carries {}", tr(s.label), key_label(&key), labels.join(tr(" and ")))),
                 Conflict::TwoKeys { keys, label } => {
-                    (None, format!("{}: {label} is on {}", s.label, keys.iter().map(|k| key_label(k)).collect::<Vec<_>>().join(" and ")))
+                    (None, tr_format!("{}: {label} is on {}", tr(s.label), keys.iter().map(|k| key_label(k)).collect::<Vec<_>>().join(tr(" and ")), label = label))
                 }
             };
             out.push(Warning { kind: WarnKind::Conflict, state: Some(s.id), key, line: None, text });
         }
     }
     for m in missing_requirements(model) {
-        let label = state(m.state).map_or(m.state, |s| s.label);
-        out.push(Warning { kind: WarnKind::Missing, state: Some(m.state), key: None, line: None, text: format!("{label}: nothing is bound to {}", m.label) });
+        let label = state(m.state).map_or(m.state, |s| tr(s.label));
+        out.push(Warning { kind: WarnKind::Missing, state: Some(m.state), key: None, line: None, text: tr_format!("{label}: nothing is bound to {}", m.label, label = label) });
     }
     out
 }
