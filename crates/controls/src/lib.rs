@@ -2143,6 +2143,7 @@ mod game {
         // A firearm in the right hand (weapons.rs): read every tick on foot, so holstering and the
         // game's own equips count. An item not among the carried weapons yet reads them again.
         let mut gun = false;
+        let mut close_range = crate::weapons::CloseRange::Other;
         if k.weapons_ok && state == "foot" && base != 0 {
             let raw = crate::weapons::in_hand(base);
             if raw != k.hand_raw {
@@ -2180,6 +2181,11 @@ mod game {
                 }
                 Some(None) => k.hand = None,
                 None => gun = k.hand.is_some_and(|h| h.1),
+            }
+            // Use the live hand GUID, or the already cached hand on a transient unreadable frame.
+            // Never use a stale cached item when a different readable GUID is in the hand.
+            if let Some(g) = raw.unwrap_or_else(|| k.hand.map(|h| h.0)) {
+                close_range = k.slots.close_range(g);
             }
         }
         if pool_shot != k.pool_shot {
@@ -2378,14 +2384,15 @@ mod game {
                 }
             }
         }
-        // [melee]: on foot while no firearm is in hand (unarmed, a melee weapon, a throwable), behind
-        // every other layer. Its left button adds the punches to the native one (which keeps
-        // pressing); with a gun out the native left button only shoots. Not while the wheel or the
-        // phone has the mouse.
-        let melee = state == "foot" && !gun && !wheel_key && !phone_here && k.cfg.has_section("melee");
+        // The normal no-gun layer also covers the dual-use knife outside aim; while aimed,
+        // the knife keeps native ATTACK so it can be thrown. Ordinary close-range weapons
+        // remain melee both ways. The wheel and phone retain their existing priorities.
+        let melee = state == "foot" && close_range.melee_layer(gun, aim)
+            && !wheel_key && !phone_here && k.cfg.has_section("melee");
+        let exclusive_melee = melee && close_range.exclusive(aim);
         if melee != k.melee {
             k.melee = melee;
-            k.log.line(if melee { "MELEE no firearm in hand: [melee] in front (left click punches / swings)" } else { "MELEE firearm in hand: left click only shoots" });
+            k.log.line(if melee { "MELEE [melee] in front (left click punches / swings)" } else { "MELEE native attack: no automatic melee layer" });
         }
         if melee {
             layers.insert(0, String::from("melee"));
@@ -2689,8 +2696,11 @@ mod game {
         // Nor while the weapon wheel is open (and a moment after its key is let go): its clicks
         // pick items, they don't also shoot or aim behind it.
         let wheel_open = wheel_key || now.saturating_sub(k.wheel_key_ms) < 300;
-        // [melee] only adds to the native left button (its other actions: photos, minigames, the gym).
-        let layer_binds = |c: u16| layers.iter().any(|n| n != "melee" && k.cfg.binds_in(n, c)) || (wheel_open && k.cfg.binds_in("wheel", c));
+        // Unarmed and gadgets keep the original additive [melee] behavior. When a close-range
+        // weapon is equipped outside aim, a mouse key explicitly bound by [melee] replaces its
+        // native ATTACK/DRAW_WEAPON input, rather than also throwing the weapon.
+        let layer_binds = |c: u16| layers.iter().any(|n| (n != "melee" || exclusive_melee) && k.cfg.binds_in(n, c))
+            || (wheel_open && k.cfg.binds_in("wheel", c));
         // The open pressure meter at zero: a held button that natively presses a pressure action is
         // let go for the game (a real release), and pressed again when the meter comes back up. The
         // same at the bottom of a rep (the meter came down and turns back up), briefly: the way up
