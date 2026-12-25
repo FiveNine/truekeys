@@ -52,6 +52,8 @@ mod radiomenu;
 mod cable;
 mod confine;
 mod device;
+mod interaction;
+mod prompt_widgets;
 mod native_host;
 mod phone_call;
 #[cfg(not(test))]
@@ -551,6 +553,7 @@ mod game {
         hand_raw: Option<Option<(u64, u64)>>,
         hand_dumped: Vec<(u64, u64)>,
         melee: bool,
+        interaction_presses: crate::interaction::Presses,
         pool_shot: bool,
         pool_cue: bool,
         pool_stick: crate::pool::Cue,
@@ -903,6 +906,8 @@ mod game {
             self.write_status();
             self.keys = cfg.keys();
             self.tap_hold.clear();
+            self.interaction_presses.reload(&cfg);
+            runtime::INTERACTIONS.configure(&cfg, &self.hashes);
             self.map_pan_keys = cfg.map_pan_keys();
             self.shop_prev_key = cfg.shop_prev_tab_key();
             self.atm_amount_keys = cfg.atm_amount_keys();
@@ -1957,6 +1962,11 @@ mod game {
         // SAFETY: the supported image is mapped at `base`; plain reads of the game's player data.
         let (own_pad, in_vehicle, driver, kind) = unsafe { play_state(base) };
         let state = state_name(&k.cfg, own_pad, in_vehicle, driver, kind);
+        let watch_interactions = state == "foot" && !pad_mode && focus.is_some();
+        runtime::WATCH_INTERACTIONS.store(watch_interactions, Ordering::Relaxed);
+        if !watch_interactions {
+            runtime::INTERACTIONS.clear();
+        }
         // The trigger pressure note, once per load into the world.
         // SAFETY: as above.
         let world = unsafe { !((base + LOCAL_PLAYER) as *const *const u8).read().is_null() };
@@ -2550,12 +2560,25 @@ mod game {
             k.scope_zoom = Default::default();
         }
         k.scope_zooming = zooming;
+        if watch_interactions {
+            let pressed = held.iter().any(|c| !k.down.get(c).copied().unwrap_or(false));
+            runtime::refresh_interaction_widgets(now, pressed || k.interaction_presses.awaiting_release());
+        }
         for &code in &held {
             if phone_here && phone_mouse(code) {
                 continue;
             }
-            let Some(targets) = k.cfg.lookup(&chain, code) else { continue };
             let pressed = !k.down.get(&code).copied().unwrap_or(false);
+            if pressed && watch_interactions {
+                if let Some(label) = k.interaction_presses.press(&k.cfg, &chain, &runtime::INTERACTIONS, code, now) {
+                    if k.interaction_presses.awaiting_release_for(code) {
+                        host::log::line(format_args!("truekeys: {label} prompt, melee only on short release"));
+                    } else {
+                        host::log::line(format_args!("truekeys: {label} prompt, guarding against extra melee until release"));
+                    }
+                }
+            }
+            let Some(targets) = k.interaction_presses.lookup(&k.cfg, &chain, code) else { continue };
             if pressed {
                 new_presses.push((code, targets.to_vec()));
                 if targets.iter().any(|t| t.toggle) {
@@ -2605,6 +2628,15 @@ mod game {
                 }
             }
         }
+        // The native key has been down from the start, so the game times Drop
+        // itself. Only a quick release may add the configured kick alias.
+        let drop_chain = (watch_interactions && !phone_here && !wheel_key && !minigame)
+            .then_some(chain.as_slice());
+        if let Some(alias) = k.interaction_presses.finish_frame(&k.cfg, drop_chain,
+            &runtime::INTERACTIONS, &held, now) {
+            k.key_taps.push((alias, now, now + k.cfg.tap_ms));
+            host::log::line(format_args!("truekeys: hold prompt, short release, sending melee tap"));
+        }
         let tap_hold_held: Vec<u16> = held.iter().copied().filter(|&c| !(phone_here && phone_mouse(c))).collect();
         let tap_hold_step = k.tap_hold.step(
             now,
@@ -2613,7 +2645,7 @@ mod game {
             focus.is_some(),
             &tap_hold_held,
             |c| k.down.get(&c).copied().unwrap_or(false),
-            |c| k.cfg.lookup(&chain, c),
+            |c| k.interaction_presses.lookup(&k.cfg, &chain, c),
         );
         for t in &tap_hold_step.held {
             match &t.what {
@@ -3901,6 +3933,7 @@ mod game {
                 hand_raw: None,
                 hand_dumped: Vec::new(),
                 melee: false,
+                interaction_presses: Default::default(),
                 pool_shot: false,
                 pool_cue: false,
                 pool_stick: Default::default(),
@@ -4009,6 +4042,40 @@ mod game {
         use core::sync::atomic::{AtomicBool, AtomicU64};
 
         static SHOP_HINTS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+        pub(super) static INTERACTIONS: crate::interaction::Hints = crate::interaction::Hints::new();
+        pub(super) static WATCH_INTERACTIONS: AtomicBool = AtomicBool::new(false);
+        static WIDGETS: host::lock::Lock<crate::prompt_widgets::Widgets> =
+            host::lock::Lock::new(crate::prompt_widgets::Widgets::new());
+
+        pub fn remember_interaction_widget(widget: usize, vtable: usize, token: &str) {
+            if INTERACTIONS.watches(token) {
+                WIDGETS.lock().remember(widget, vtable);
+            }
+        }
+
+        pub(super) fn refresh_interaction_widgets(now: u64, force: bool) {
+            static LAST_REFRESH: AtomicU64 = AtomicU64::new(0);
+            if !force && now.saturating_sub(LAST_REFRESH.load(Ordering::Relaxed)) < 50 {
+                return;
+            }
+            // Copy the addresses under the lock. Never block the UI while reading them.
+            let widgets = *WIDGETS.lock();
+            LAST_REFRESH.store(now, Ordering::Relaxed);
+            widgets.visit(host::os::read_memory, |token| INTERACTIONS.observe(token, now));
+        }
+
+        pub fn watch_interactions() -> bool {
+            WATCH_INTERACTIONS.load(Ordering::Relaxed)
+        }
+
+        pub fn note_interaction_hint(token: &str) {
+            INTERACTIONS.observe(token, sys::now_ms());
+        }
+
+        pub fn note_interaction_icons(token: &str, ring: bool) {
+            INTERACTIONS.observe_icons(token, sys::now_ms(), ring);
+        }
 
         pub(crate) fn set_shop_hints(tabs: bool, accept: bool, throttle: Option<u16>) {
             SHOP_HINTS.store(u32::from(tabs) | (u32::from(accept) << 1) | (u32::from(throttle.unwrap_or(0)) << 2), Ordering::Relaxed);
