@@ -22,6 +22,24 @@ use alloc::vec::Vec;
 
 pub const NOTE: &str = "# truekeys; before: ";
 pub const UNSET: &str = "not set";
+const MAX_BINDINGS: usize = 1 << 20;
+
+// read_file can return None on error or a short buffer after a partial read.
+// Never round-trip a lossy decoding through a player's settings file.
+fn bindings_text(bytes: Option<&[u8]>, size: Option<u64>) -> Option<&str> {
+    match (bytes, size) {
+        // An absent file can only be created, never replaced.
+        (None, None) => Some(""),
+        (Some(raw), Some(n)) if raw.len() as u64 == n && raw.len() <= MAX_BINDINGS && !raw.contains(&0) => {
+            core::str::from_utf8(raw).ok()
+        }
+        _ => None,
+    }
+}
+
+fn fits(text: &str) -> bool {
+    text.len() <= MAX_BINDINGS
+}
 
 /// VODKA's on / off words (its `parse_flag`); `None`: neither.
 pub fn flag(value: &str) -> Option<bool> {
@@ -98,6 +116,8 @@ pub const RESTART_NOTE: &str = "VODKA's own keyboard mode was on: truekeys switc
 /// What the start-up check found (for the log and the in-game note).
 #[derive(Debug, PartialEq)]
 pub enum Found {
+    /// A partial read, invalid encoding or size limit prevented a safe edit.
+    Unchecked,
     /// Not started by VODKA's launcher (no `LARP_MNK_BINDINGS`), or `LARP_MNK=0` has the mode off.
     NoFile,
     /// The mode is off in the file.
@@ -121,11 +141,20 @@ pub fn check(vodka: bool) -> (Found, String) {
     let shown = String::from_utf16_lossy(&units);
     let path = host::sys::WidePath::from_units(&units);
     // VODKA's launcher writes the file before the start; a missing file is VODKA's default (on).
-    let text = host::sys::read_file(&path, 1 << 20).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    let size = host::sys::file_stamp(&path).map(|(_, n)| n);
+    let bytes = host::sys::read_file(&path, MAX_BINDINGS);
+    let skipped = || (Found::Unchecked, alloc::format!("VODKA WARNING: couldn't safely update {shown}; check file access, UTF-8 encoding and the 1 MiB limit. No settings were replaced."));
+    let Some(text) = bindings_text(bytes.as_deref(), size) else {
+        return skipped();
+    };
+    let save = |new: &str| host::sys::write_file_checked(&path, bytes.as_deref(), new.as_bytes());
     if !vodka {
         // Set up for VODKA before and not now: its file as it was.
-        if let Some(old) = switch_back(&text) {
-            let l = if host::sys::write_file_atomic(&path, old.as_bytes()) {
+        if let Some(old) = switch_back(text) {
+            if !fits(&old) {
+                return skipped();
+            }
+            let l = if save(&old) {
                 alloc::format!("VODKA: vodka = off, so its own keyboard mode setting is back as it was ({shown}); restart the game for it to apply")
             } else {
                 alloc::format!("VODKA WARNING: vodka = off, but {shown} couldn't be written to put its Enabled line back")
@@ -133,7 +162,7 @@ pub fn check(vodka: bool) -> (Found, String) {
             return (Found::NoFile, l);
         }
     }
-    if !mode_on(&text) {
+    if !mode_on(text) {
         return (Found::Off, alloc::format!("VODKA: its own keyboard mode is off ({shown})"));
     }
     if !vodka {
@@ -144,17 +173,50 @@ pub fn check(vodka: bool) -> (Found, String) {
             ),
         );
     }
-    let new = switch_off(&text).unwrap_or_default();
-    if host::sys::write_file_atomic(&path, new.as_bytes()) {
+    let Some(new) = switch_off(text).filter(|s| fits(s)) else {
+        return skipped();
+    };
+    if save(&new) {
         (Found::SwitchedOff, alloc::format!("VODKA: its own keyboard mode was on; switched off in {shown} (Enabled = 0): restart the game once for it to apply"))
     } else {
-        (Found::On, alloc::format!("VODKA WARNING: its own keyboard mode is on and {shown} couldn't be written: put Enabled = 0 in it by hand"))
+        (Found::On, alloc::format!("VODKA WARNING: couldn't save {shown}; check for a changed or locked file and review Enabled before restarting"))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn require_a_complete_read_before_replacing_bindings() {
+        assert_eq!(bindings_text(None, None), Some(""));
+        assert_eq!(bindings_text(Some(b""), Some(0)), Some(""));
+        assert_eq!(bindings_text(None, Some(0)), None);
+        assert_eq!(bindings_text(None, Some(1)), None);
+        assert_eq!(bindings_text(Some(b"E"), None), None);
+        assert_eq!(bindings_text(Some(b"E"), Some(2)), None);
+        assert_eq!(bindings_text(Some(b"E"), Some(0)), None);
+        assert_eq!(bindings_text(Some(b"E"), Some(1)), Some("E"));
+    }
+
+    #[test]
+    fn no_lossy_rewrites_on_disable_or_restore() {
+        for bytes in [&b"Enabled = 1\n#\xff"[..], b"Enabled = 0\n#\xc3", b"E\0n\0", b"\xff\xfeE\0"] {
+            assert_eq!(bindings_text(Some(bytes), Some(bytes.len() as u64)), None);
+        }
+        let text = "\u{feff}Enabled = 1\r\n# 键位\r\nMoveUp = Z\r\n";
+        let original = bindings_text(Some(text.as_bytes()), Some(text.len() as u64)).unwrap();
+        assert_eq!(switch_back(&switch_off(original).unwrap()).as_deref(), Some(text));
+    }
+
+    #[test]
+    fn leave_space_for_the_restore_marker() {
+        let full = "x".repeat(MAX_BINDINGS);
+        assert!(fits(&full));
+        assert!(!fits(&switch_off(&full).unwrap()));
+        let too_big = alloc::format!("{full}x");
+        assert!(bindings_text(Some(too_big.as_bytes()), Some(too_big.len() as u64)).is_none());
+    }
 
     fn round(text: &str) -> String {
         let off = switch_off(text).expect("was on");
