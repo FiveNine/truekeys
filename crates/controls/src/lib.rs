@@ -50,6 +50,8 @@ mod scope;
 mod radiomenu;
 #[cfg_attr(test, allow(dead_code))]
 mod cable;
+#[cfg_attr(test, allow(dead_code))]
+mod drone;
 mod confine;
 mod device;
 mod native_host;
@@ -483,6 +485,12 @@ mod game {
         cable_stick: crate::cable::Stick,
         cable_ms: u64,
         cable_watch_ms: u64,
+        /// The helicopter / drone is turned by the right stick (drone.rs): the mouse sideways
+        /// as that stick, and the last step's time.
+        drone: bool,
+        drone_stick: crate::cable::Stick,
+        drone_stick_y: crate::cable::Stick,
+        drone_ms: u64,
         /// When the pressure actions' states were last looked up.
         pressure_states_ms: u64,
         /// The meter on the game's own UI (ui.rs).
@@ -2115,6 +2123,21 @@ mod game {
             k.log.line(if cable { "CABLE guided: the mouse sideways = LOOK_LR" } else { "CABLE no longer guided" });
         }
         let cable_dt = now.saturating_sub(core::mem::replace(&mut k.cable_ms, now));
+        // The helicopter's right stick (drone.rs): the drone in "Close Surveillance" counts as a
+        // helicopter, and turning it is LOOK_LR, which the sideways mouse must become.
+        // SAFETY: as for play_state; reads only.
+        hooks::DRONE_STATE.store(unsafe { hooks::action_state(base, crate::drone::LOOK_LR) }.unwrap_or(0), Ordering::Relaxed);
+        let seen = hooks::DRONE_FRAME.load(Ordering::Relaxed);
+        let drone_watch = seen != 0 && state == "heli" && hooks::learn::frame().wrapping_sub(seen) <= 20;
+        hooks::learn::set_tracking(hooks::learn::DRONE_READS, drone_watch);
+        let drone = drone_watch && crate::drone::yawing(hooks::learn::read_recently);
+        if drone != k.drone {
+            k.drone = drone;
+            k.drone_stick = Default::default();
+            k.drone_stick_y = Default::default();
+            k.log.line(if drone { "HELI yaw: the mouse sideways = LOOK_LR (rotate)" } else { "HELI yaw no longer guided" });
+        }
+        let drone_dt = now.saturating_sub(core::mem::replace(&mut k.drone_ms, now));
         // The pool table's modes (pool.rs), looked for while the game reads the cue's aim.
         // SAFETY: as for play_state; reads only.
         hooks::POOL_STATE.store(unsafe { hooks::action_state(base, crate::pool::AIM_LR) }.unwrap_or(0), Ordering::Relaxed);
@@ -2923,6 +2946,22 @@ mod game {
             let (dx, _) = camera::take();
             let v = k.cable_stick.step(dx, k.cfg.mouse.wheel_sensitivity, cable_dt);
             if let (Some(id), true) = (k.ids.look_lr, v != 0.0) {
+                *values.entry(id).or_insert(0.0) += v;
+            }
+            k.cam_pending = None;
+        } else if drone && live && !wheel_now {
+            // The helicopter / drone turns on the right stick (LOOK_LR): the sideways mouse is
+            // that stick, and up/down is LOOK_UD as a stick, so the camera doesn't take the
+            // mouse here (its heading would not turn the vehicle).
+            camera::NATIVE_ON.store(false, Ordering::Release);
+            let (dx, dy) = camera::take();
+            let sens = k.cfg.mouse.wheel_sensitivity;
+            let v = k.drone_stick.step(dx, sens, drone_dt);
+            if let (Some(id), true) = (k.ids.look_lr, v != 0.0) {
+                *values.entry(id).or_insert(0.0) += v;
+            }
+            let v = k.drone_stick_y.step(dy, sens, drone_dt);
+            if let (Some(id), true) = (k.ids.look_ud, v != 0.0) {
                 *values.entry(id).or_insert(0.0) += v;
             }
             k.cam_pending = None;
@@ -3877,6 +3916,10 @@ mod game {
                 cable_stick: Default::default(),
                 cable_ms: 0,
                 cable_watch_ms: 0,
+                drone: false,
+                drone_stick: Default::default(),
+                drone_stick_y: Default::default(),
+                drone_ms: 0,
                 pressure_states_ms: 0,
                 meter_ui: crate::ui::Meter::default(),
                 reads_seen: Vec::new(),
