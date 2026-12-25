@@ -532,6 +532,7 @@ mod game {
         wheel_until: [u64; 2],
         fishing_probe_at: u64,
         fishing_active: bool,
+        tool_look: bool,
         fishing_wheel: crate::fishing::FishingWheel,
         fishing_phase: crate::fishing::FishingPhase,
         fishing_fast: bool,
@@ -2803,7 +2804,17 @@ mod game {
         let live = focus.is_some() && state != "menu" && !phone_here && !pad_mode;
         let play_cursor = focus.is_some() && state != "menu";
         let menu_blocks_look = k.picker_open || shop_accept;
-        let native = k.cfg.mouse.camera == CameraMode::Native && crate::LOOK_HOOKED.load(Ordering::Relaxed);
+        let tool_aim = live && aim && !wheel_now && !menu_blocks_look && !minigame && !cable
+            && !pool_ball && !pool_shot && !pool_cue && !k.fishing_active && !shop_tabs;
+        let camera_mode = k.cfg.aim_camera(state, tool_aim, &held);
+        let tool_look = camera_mode != k.cfg.mouse.camera;
+        if tool_look != k.tool_look {
+            k.tool_look = tool_look;
+            if k.cfg.log {
+                k.log.line(if tool_look { "AIM tool look on" } else { "AIM tool look off" });
+            }
+        }
+        let native = camera_mode == CameraMode::Native && crate::LOOK_HOOKED.load(Ordering::Relaxed);
         camera::NATIVE_Y_FACTOR.store(k.cfg.mouse.vertical_sensitivity.to_bits(), Ordering::Relaxed);
         // With a controller the right stick looks as the game has it: coasting, the vehicle
         // camera swinging back.
@@ -3006,6 +3017,7 @@ mod game {
             }
             if live {
                 let mut cfg_mouse = k.cfg.mouse;
+                cfg_mouse.camera = camera_mode;
                 if menu_blocks_look {
                     // This in-world menu still reports `foot`. Drain camera deltas
                     // while leaving button and scroll-wheel input alone.
@@ -3888,6 +3900,7 @@ mod game {
                 wheel_until: [0; 2],
                 fishing_probe_at: 0,
                 fishing_active: false,
+                tool_look: false,
                 fishing_wheel: crate::fishing::FishingWheel::default(),
                 fishing_phase: Default::default(),
                 fishing_fast: false,

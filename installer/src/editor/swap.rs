@@ -102,7 +102,7 @@ pub fn plan_swap(current: Option<&str>, target: &str, game_running: bool) -> Swa
 }
 
 /// Keys that carry something in the ini (native lines, every section, and the keys truekeys
-/// watches itself: aim_key and pressure_key), canonical names. A global hotkey on one of these
+/// watches itself through KEY_OPTIONS), canonical names. A global hotkey on one of these
 /// also reaches the game.
 pub fn bound_keys(text: &str) -> BTreeSet<String> {
     let m = Model::build(&Doc::parse(text));
@@ -112,7 +112,7 @@ pub fn bound_keys(text: &str) -> BTreeSet<String> {
             keys.insert(b.key.clone());
         }
     }
-    for opt in ["aim_key", "pressure_key"] {
+    for (opt, _, _) in super::model::KEY_OPTIONS {
         if let Some(k) = m.option(opt).and_then(canon_key) {
             keys.insert(k);
         }
@@ -145,7 +145,7 @@ mod tests {
 
     #[test]
     fn bound_keys_include_watched_keys() {
-        let k = bound_keys("[options]\naim_key = Mouse2\npressure_key = lalt\n[native]\nSpace = JUMP\n[foot]\nW = @LS_UP\nQ =\n");
-        assert_eq!(k.into_iter().collect::<Vec<_>>(), ["LAlt", "Mouse2", "Space", "W"]);
+        let k = bound_keys("[options]\naim_key = Mouse2\naim_look_key = y\npressure_key = lalt\n[native]\nSpace = JUMP\n[foot]\nW = @LS_UP\nQ =\n");
+        assert_eq!(k.into_iter().collect::<Vec<_>>(), ["LAlt", "Mouse2", "Space", "W", "Y"]);
     }
 }
