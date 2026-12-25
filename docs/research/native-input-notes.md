@@ -34,7 +34,9 @@ Ghidra scripts used for this (decompile a list of addresses, trace callers, read
   `0x14AB7B152`), then runs the input update; while it is set, `0x14097C340` (from the registry's
   update `0x14097C000`) empties the map and files every listener again (`0x1456E1B90`). The
   routing-dirty mark (`control system + 0x2787`, cleared by `0x141509B80`) does not set it.
-  `host_pad = auto` sets the byte with each change of sources until the routing is rebuilt.
+  Each change of sources sets the byte until the routing is rebuilt. This includes keyboard-only
+  remaps during a live prompt, alongside `host_pad = auto` hand-offs. A routing-only update with
+  a prompt on screen can leave a listener filed under the previous key even with no pad attached.
 
 ## Weapons
 
