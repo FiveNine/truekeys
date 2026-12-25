@@ -1457,6 +1457,27 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
     }
 
     #[test]
+    fn grapple_release_is_separate_from_grab_and_other_controls() {
+        let (cfg, notes) = Config::parse(include_str!("../../../config/truekeys.ini"));
+        assert!(notes.is_empty(), "{notes:?}");
+        let bindings = |name: &str| cfg.keybind.iter().filter_map(|(n, k)| (n == name).then_some(*k)).collect::<Vec<_>>();
+        let grab = bindings("MELEE_GRAPPLE");
+        let release = bindings("MELEE_GRAPPLE_RELEASE");
+        assert_eq!(grab, [key_code("R").unwrap()]);
+        assert_eq!(release, [key_code("J").unwrap()]);
+        for name in ["MELEE_GRAPPLE_HOLD_ON", "MELEE_GRAPPLE_AUTO_GRAB", "RELOAD"] {
+            assert_eq!(bindings(name), grab);
+        }
+        assert_eq!(cfg.keybind.iter().filter(|(_, k)| *k == release[0]).count(), 1);
+        for section in &cfg.sections {
+            for (key, targets) in &section.binds {
+                assert_ne!(*key, release[0], "{}", section.name);
+                assert!(!targets.iter().any(|t| matches!(t.what, What::Key(k) if k == release[0])));
+            }
+        }
+    }
+
+    #[test]
     fn r_also_melees_on_foot() {
         // Doors and objects: R presses the punches' native key F23 too (on foot and aiming, which
         // falls through to [foot]); vehicles keep R as it was.

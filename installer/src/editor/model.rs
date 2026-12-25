@@ -1172,6 +1172,8 @@ mod tests {
         let foot = state_view(&m, state("foot").unwrap());
         let label = |v: &View, k: &str| primary(&v.keys[k]).map(|c| c.label.clone()).unwrap();
         assert_eq!(label(&foot, "Space"), "Jump");
+        assert_eq!(label(&foot, "R"), "Reload");
+        assert_eq!(label(&foot, "J"), "Melee grapple release");
         assert_eq!(label(&foot, "W"), "Move forward");
         assert_eq!(label(&foot, "E"), "Pickup / Context");
         assert_eq!(label(&foot, "CapsLock"), "Special ability");
