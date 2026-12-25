@@ -467,6 +467,8 @@ pub fn file_stamp(path: &WidePath) -> Option<(u64, u64)> {
 #[derive(Clone, Copy, Debug)]
 pub struct Region {
     pub base: usize,
+    /// AllocationBase: for a MEM_IMAGE region, the owning module.
+    pub allocation_base: usize,
     pub size: usize,
     pub committed: bool,
     pub protect: u32,
@@ -499,7 +501,7 @@ pub fn query(addr: usize) -> Option<Region> {
     }
     let u64_at = |o: usize| u64::from_le_bytes(m[o..o + 8].try_into().unwrap()) as usize;
     let u32_at = |o: usize| u32::from_le_bytes(m[o..o + 4].try_into().unwrap());
-    Some(Region { base: u64_at(0), size: u64_at(24), committed: u32_at(32) == 0x1000, protect: u32_at(36), kind: u32_at(40) })
+    Some(Region { base: u64_at(0), allocation_base: u64_at(8), size: u64_at(24), committed: u32_at(32) == 0x1000, protect: u32_at(36), kind: u32_at(40) })
 }
 
 /// Whether the memory at `addr` can be read.
