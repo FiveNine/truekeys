@@ -250,6 +250,9 @@ these copies on Uninstall.
   an item), and the wheel moves up and down. On the map, a click sets a waypoint, a drag moves the
   map, the middle button adds a marker and the side buttons switch tabs. The cursor stays in the
   game's window while the game is in front; Alt+Tab lets it go (`confine_cursor`).
+- **Another mod's window over the game** (an editor, a mod menu): set `overlay_key` in `[options]`
+  (no key by default) and press it. The mouse cursor comes out and moves freely, and no key or
+  click reaches the game until you press it again.
 - **Settings with the mouse:** click `<` or `>` on a row to change its value (hold to repeat),
   drag along a 1-10 bar to set it, and drag the scrollbar right of the list to scroll. These send
   the native Left / Right keys, so they work wherever the arrow keys do.

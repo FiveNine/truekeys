@@ -35,6 +35,8 @@ mod runfiles;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod toast;
 mod ui;
+#[cfg_attr(test, allow(dead_code))]
+mod overlay;
 mod peek;
 mod picker;
 mod weapons;
@@ -518,6 +520,7 @@ mod game {
         status_at: u64,
         cfg_check_at: u64,
         keys: Vec<u16>,
+        overlay: crate::overlay::Switch,
         map_pan_keys: [Option<u16>; 4],
         /// The shop's previous-tab key and the ATM amount keys (Config::shop_prev_tab_key,
         /// Config::atm_amount_keys).
@@ -1828,9 +1831,25 @@ mod game {
         if host::native::on() {
             native_mouse(k, now);
         }
-        let focus = host::os::focused_window();
+        let window = host::os::focused_window();
+        // Overlay mode (overlay.rs): for the rest of the step the game's window isn't in front, so
+        // no key, click or mouse movement is taken; the cursor is let out below.
+        let overlay_key = k.cfg.overlay_key.map(|c| window.is_some() && host::os::async_key_down(i32::from(c)));
+        if let Some(on) = k.overlay.step(overlay_key) {
+            k.overlay.publish();
+            k.log.line(if on { "OVERLAY mode on: the cursor is free, the game gets no keys or clicks" } else { "OVERLAY mode off" });
+            if on {
+                let key = k.cfg.overlay_key.map(config::key_name).unwrap_or_default();
+                // SAFETY: the supported image is mapped at `base`; this is the per-frame step.
+                if let Err(e) = unsafe { crate::toast::post(base, &alloc::format!("Overlay mode: press {key} to go back to the game.")) } {
+                    k.log.line(&alloc::format!("TOAST not shown: {e}"));
+                }
+            }
+        }
+        let overlay = crate::overlay::on();
+        let focus = window.filter(|_| !overlay);
         camera::set_focused(focus.is_some());
-        if let Some(h) = focus.filter(|_| !host::native::on()) {
+        if let Some(h) = window.filter(|_| !host::native::on()) {
             hook_wheel(h);
             if k.cfg.mouse.camera != CameraMode::Off {
                 camera::start_raw_input_thread();
@@ -1940,8 +1959,12 @@ mod game {
             // The slow work changes the lists: now, in this frame.
             runtime::slow_now();
         }
-        if pad_mode {
+        if pad_mode || overlay {
             held.clear();
+        }
+        if overlay {
+            k.wheel_queue = 0;
+            k.wheel_until = [0; 2];
         }
         // The lists changed their sources: the game files its input listeners again, in every
         // frame until the routing is rebuilt (the slow work set the byte for this one).
@@ -3024,7 +3047,13 @@ mod game {
                 hooks::set_right_stick(None);
             }
         }
-        crate::confine::sync_state(focus, play_cursor, want_out, now);
+        // The overlay may have a window of its own in front: the cursor is the game window's work.
+        let game_window = || HOOKED_HWND.load(Ordering::Relaxed) as host::os::Hwnd;
+        if overlay {
+            crate::confine::sync_state(window.map(|_| game_window()).filter(|h| !h.is_null()), false, true, now);
+        } else {
+            crate::confine::sync_state(focus, play_cursor, want_out, now);
+        }
         match rstick.get() {
             Some(rs) => {
                 hooks::set_right_stick(Some(rs));
@@ -3842,6 +3871,7 @@ mod game {
                 mg_ptr: (0.0, 0.0),
                 kb_dev: 0xFF,
                 virt_down: Vec::new(),
+                overlay: crate::overlay::Switch::default(),
                 talk_shut: Vec::new(),
                 picker_open: false,
                 picker_scan_at: 0,
