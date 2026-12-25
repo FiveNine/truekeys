@@ -20,6 +20,8 @@ extern crate truekeys_host as host;
 
 mod camera;
 #[cfg_attr(test, allow(dead_code))]
+mod car_throttle;
+#[cfg_attr(test, allow(dead_code))]
 mod config;
 #[cfg(not(test))]
 mod devtools;
@@ -455,6 +457,13 @@ mod game {
         throttle: f32,
         /// The meter is open (on screen, has the mouse): the pressure key held, or tapped.
         pressure_held: bool,
+        /// CarThrottle: vehicle throttle ramp state (`*level` while driving) and HUD state (`LShift` tap/hold).
+        car_throttle: crate::car_throttle::CarThrottle,
+        car_throttle_held: bool,
+        car_throttle_toggle: crate::car_throttle::HudToggle,
+        car_throttle_buttons: [bool; 2],
+        car_throttle_toggle_down: bool,
+        car_throttle_toggle_suppressed: bool,
         /// There is a player character (none while the game loads).
         world: bool,
         /// The trigger pressure note on loading into the world (toast.rs).
@@ -890,11 +899,12 @@ mod game {
                 self.log.line("CONFIG uses pad: targets but the pad hooks are not installed (another hook holds them?)");
             }
             let l = alloc::format!(
-                "CONFIG loaded: {} problem line(s); aim key {}; pressure key {} ({} pressure action(s)); {}",
+                "CONFIG loaded: {} problem line(s); aim key {}; pressure key {} ({} pressure action(s)); car_throttle key {}; {}",
                 notes.len(),
                 cfg.aim_key.map(config::key_name).unwrap_or_else(|| String::from("none")),
                 cfg.pressure_key.map(config::key_name).unwrap_or_else(|| String::from("none")),
                 cfg.pressure_actions.len(),
+                cfg.car_throttle_key.map(config::key_name).unwrap_or_else(|| String::from("none")),
                 cfg.summary()
             );
             self.log.line(&l);
@@ -903,6 +913,20 @@ mod game {
             self.write_status();
             self.keys = cfg.keys();
             self.tap_hold.clear();
+            self.car_throttle = crate::car_throttle::CarThrottle::from_options(
+                cfg.car_throttle_enabled,
+                cfg.car_throttle_start,
+                cfg.car_throttle_end,
+                cfg.car_throttle_time,
+                cfg.car_throttle_decay,
+                cfg.car_throttle_step,
+                cfg.car_throttle_time_step,
+            );
+            self.car_throttle_held = false;
+            self.car_throttle_toggle = crate::car_throttle::HudToggle::default();
+            self.car_throttle_buttons = [false; 2];
+            self.car_throttle_toggle_down = false;
+            self.car_throttle_toggle_suppressed = false;
             self.map_pan_keys = cfg.map_pan_keys();
             self.shop_prev_key = cfg.shop_prev_tab_key();
             self.atm_amount_keys = cfg.atm_amount_keys();
@@ -2353,10 +2377,106 @@ mod game {
                 k.fishing_fast = false;
             }
         }
-        let aim = k.cfg.aim_key.is_some_and(|a| held.contains(&a)) && !phone_here;
+        let live = focus.is_some() && state != "menu" && !phone_here && !pad_mode;
         // A car shop uses the same navigation as on foot, including the stick axes on WASD.
         let car_shop = state == "car" && (shop_tabs || shop_accept);
         let binding_state = if car_shop { "foot" } else { state };
+        let driving = in_vehicle && driver && !car_shop && !pad_mode && live;
+        let base_chain = k.cfg.chain(binding_state, false);
+        let wheel_key_early = held.iter().any(|&c| {
+            k.cfg.lookup(&base_chain, c).is_some_and(Config::holds_wheel)
+                || k.cfg.keybind.iter().any(|(n, kc)| *kc == c && n == "OPEN_WHEEL_MENU")
+        });
+        let ct_live = live
+            && !k.fishing_active
+            && !meditation
+            && !k.pressure_held
+            && !wheel_key_early
+            && (!k.cfg.car_throttle_vehicle_only || driving);
+        let ct_key_down = ct_live
+            && k.cfg.car_throttle_key.is_some_and(|c| {
+                held.contains(&c)
+                    || table.0[usize::from(c)] & KEY_DOWN != 0
+                    || (focus.is_some() && crate::confine::key_down(c))
+            });
+        let ct_hud_open = k.car_throttle_toggle.step(ct_key_down, ct_live, now);
+        if ct_hud_open != k.car_throttle_held {
+            k.car_throttle_held = ct_hud_open;
+            let s_pct = (k.car_throttle.start * 100.0 + 0.5) as i32;
+            let e_pct = (k.car_throttle.end * 100.0 + 0.5) as i32;
+            let tenths = (k.car_throttle.ramp_ms + 50) / 100;
+            let how = if k.car_throttle_toggle.latched { "tapped: open until next tap" } else { "held" };
+            k.log.line(&alloc::format!(
+                "CAR_THROTTLE HUD {} ({how}): {} start {s_pct}% end {e_pct}% time {}.{}s",
+                if ct_hud_open { "open" } else { "closed" },
+                if k.car_throttle.enabled { "ON" } else { "OFF" },
+                tenths / 10,
+                tenths % 10
+            ));
+        }
+        if ct_hud_open {
+            let lmb = held.contains(&0x01) || (focus.is_some() && crate::confine::key_down(0x01));
+            let rmb = held.contains(&0x02) || (focus.is_some() && crate::confine::key_down(0x02));
+            if wheel != 0 || lmb || rmb {
+                k.car_throttle_toggle.mark_interacted();
+            }
+            k.car_throttle_buttons = [lmb, rmb];
+            if let Some(kind) = k.car_throttle.adjust(wheel, rmb, lmb) {
+                let s_pct = (k.car_throttle.start * 100.0 + 0.5) as i32;
+                let e_pct = (k.car_throttle.end * 100.0 + 0.5) as i32;
+                let tenths = (k.car_throttle.ramp_ms + 50) / 100;
+                let what = match kind {
+                    crate::car_throttle::AdjustKind::Start => alloc::format!("start -> {s_pct}%"),
+                    crate::car_throttle::AdjustKind::End => alloc::format!("end -> {e_pct}%"),
+                    crate::car_throttle::AdjustKind::Time => alloc::format!("time -> {}.{}s", tenths / 10, tenths % 10),
+                };
+                k.log.line(&alloc::format!("CAR_THROTTLE {what}"));
+            }
+            if let Some(tk) = k.cfg.car_throttle_toggle_key {
+                let tk_down = held.contains(&tk) || table.0[usize::from(tk)] & KEY_DOWN != 0;
+                if tk_down && !k.car_throttle_toggle_down {
+                    k.car_throttle_toggle.mark_interacted();
+                    k.car_throttle.enabled = !k.car_throttle.enabled;
+                    if !k.car_throttle.enabled {
+                        k.car_throttle.reset();
+                    }
+                    k.log.line(&alloc::format!(
+                        "CAR_THROTTLE {}",
+                        if k.car_throttle.enabled { "ON" } else { "OFF" }
+                    ));
+                }
+                k.car_throttle_toggle_down = tk_down;
+                k.car_throttle_toggle_suppressed = tk_down;
+                held.retain(|&c| c != tk);
+            } else {
+                k.car_throttle_toggle_down = false;
+                k.car_throttle_toggle_suppressed = false;
+            }
+            held.retain(|&c| !matches!(c, 0x01 | 0x02 | config::WHEEL_UP | config::WHEEL_DOWN));
+            k.wheel_queue = 0;
+            k.wheel_until = [0; 2];
+            k.wheel_next = 0;
+        } else {
+            k.car_throttle_toggle_down = false;
+            for (down, code) in k.car_throttle_buttons.iter_mut().zip([0x01u16, 0x02u16]) {
+                *down = *down && held.contains(&code);
+                if *down {
+                    held.retain(|&c| c != code);
+                }
+            }
+            if k.car_throttle_toggle_suppressed {
+                if let Some(tk) = k.cfg.car_throttle_toggle_key {
+                    let still_down = held.contains(&tk) || table.0[usize::from(tk)] & KEY_DOWN != 0;
+                    k.car_throttle_toggle_suppressed = still_down;
+                    if still_down {
+                        held.retain(|&c| c != tk);
+                    }
+                } else {
+                    k.car_throttle_toggle_suppressed = false;
+                }
+            }
+        }
+        let aim = k.cfg.aim_key.is_some_and(|a| held.contains(&a)) && !phone_here;
         let mut chain = k.cfg.chain(binding_state, aim);
         // A key holding the weapon wheel (Tab = pad:LB): the [wheel] section first, no aim layer.
         let wheel_key = held.iter().any(|&c| {
@@ -2476,8 +2596,33 @@ mod game {
                 *stick = Some(((sx + x).clamp(-1.0, 1.0), (sy + y).clamp(-1.0, 1.0)));
             }
         };
-        // `*level` values: the throttle level (config::LEVEL).
-        let throttle = k.throttle;
+        // `*level` values: CarThrottle ramp while driving (when enabled), scaled by `LAlt` pressure meter (`k.throttle`).
+        const BRAKE_ACTIONS: &[&str] = &[
+            "VEH_BRAKE",
+            "VEH_CAR_BRAKE",
+            "VEH_BOAT_BRAKE",
+            "VEH_FLY_THROTTLE_DOWN",
+            "VEH_PLANE_THROTTLE_DOWN",
+            "VEH_HANDBRAKE",
+            "VEH_HANDBRAKE_ALT",
+        ];
+        let accelerating = driving
+            && held.iter().any(|&code| {
+                k.cfg.lookup(&chain, code).is_some_and(|ts| {
+                    ts.iter().any(|t| {
+                        !t.toggle && !t.short && !t.hold && matches!(t.what, What::Action(_, Some(_), v) if v == config::LEVEL)
+                    })
+                })
+            });
+        let braking = driving
+            && held.iter().any(|&code| {
+                k.cfg.keybind.iter().any(|(a, kc)| *kc == code && BRAKE_ACTIONS.contains(&a.as_str()))
+                    || k.cfg.lookup(&chain, code).is_some_and(|ts| {
+                        ts.iter().any(|t| matches!(&t.what, What::Action(a, _, _) if BRAKE_ACTIONS.contains(&a.as_str())))
+                    })
+            });
+        let ct_level = k.car_throttle.step(now, accelerating, braking, driving);
+        let throttle = if driving && k.car_throttle.enabled { ct_level * k.throttle } else { k.throttle };
         let level = |v: f32| if v == config::LEVEL { throttle } else { v };
         let mut level_step = 0.0f32;
         let mut new_presses: Vec<(u16, Vec<Target>)> = Vec::new();
@@ -2514,7 +2659,7 @@ mod game {
             }
         }
         let mut zooming = None;
-        if let ([Some(zoom_in), Some(zoom_out)], false) = (zoom_keys, phone_here) {
+        if let ([Some(zoom_in), Some(zoom_out)], false, false) = (zoom_keys, phone_here, ct_hud_open) {
             held.retain(|&code| !matches!(code, config::WHEEL_UP | config::WHEEL_DOWN));
             k.wheel_queue = 0;
             k.wheel_until = [0; 2];
@@ -2769,16 +2914,34 @@ mod game {
             }
         }
 
-        // The pressure meter: on screen while it is open; its level for the action reads.
+        // The pressure meter (or CarThrottle HUD while open): on screen while open.
         {
+            let show_meter = k.pressure_held || k.car_throttle_held;
             let (level, key) = (k.throttle, k.cfg.pressure_key.map(config::key_name).unwrap_or_default());
+            let ct = k.car_throttle;
+            let ct_show = !k.pressure_held && k.car_throttle_held;
+            let ct_toggle_name = k.cfg.car_throttle_toggle_key.map(config::key_name).unwrap_or_else(|| String::from("R"));
             let mut lines: Vec<String> = Vec::new();
             let both = triggers_held == [true; 2];
-            let picture = |_: f32, _: f32| match split {
-                Some(levels) => crate::meter::spec_split(levels, &key),
-                None => crate::meter::spec(level, &key, both),
+            let picture = |_: f32, _: f32| {
+                if ct_show {
+                    crate::meter::spec_car_throttle(
+                        ct.enabled,
+                        ct.start,
+                        ct.end,
+                        ct.ramp_ms,
+                        ct.current(),
+                        ct.progress(),
+                        &ct_toggle_name,
+                    )
+                } else {
+                    match split {
+                        Some(levels) => crate::meter::spec_split(levels, &key),
+                        None => crate::meter::spec(level, &key, both),
+                    }
+                }
             };
-            k.meter_ui.update(base, now, k.pressure_held, picture, &mut |l| lines.push(String::from(l)));
+            k.meter_ui.update(base, now, show_meter, picture, &mut |l| lines.push(String::from(l)));
             for l in &lines {
                 k.log.line(l);
             }
@@ -2800,7 +2963,6 @@ mod game {
 
         // The mouse (only for the game's own window, not in menus that took the pad).
         let wheel_now = wheel_held || k.ids.wheel.is_some_and(|id| values.contains_key(&id));
-        let live = focus.is_some() && state != "menu" && !phone_here && !pad_mode;
         let play_cursor = focus.is_some() && state != "menu";
         let menu_blocks_look = k.picker_open || shop_accept;
         let native = k.cfg.mouse.camera == CameraMode::Native && crate::LOOK_HOOKED.load(Ordering::Relaxed);
@@ -3861,6 +4023,12 @@ mod game {
                 map_dragging: false,
                 throttle: 1.0,
                 pressure_held: false,
+                car_throttle: crate::car_throttle::CarThrottle::default(),
+                car_throttle_held: false,
+                car_throttle_toggle: crate::car_throttle::HudToggle::default(),
+                car_throttle_buttons: [false; 2],
+                car_throttle_toggle_down: false,
+                car_throttle_toggle_suppressed: false,
                 world: false,
                 pressure_note: crate::toast::Notice::default(),
                 vodka_note: None,

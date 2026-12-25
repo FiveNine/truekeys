@@ -224,6 +224,26 @@ pub struct Config {
     /// Actions whose analog value the meter scales whatever presses them (native keys too).
     /// `*level` targets use the meter as their value already.
     pub pressure_actions: Vec<String>,
+    /// CarThrottle key: tap to latch / hold to open HUD and tune Start/End/Time.
+    pub car_throttle_key: Option<u16>,
+    /// Whether CarThrottle ramp starts enabled (`off` by default; toggle with `R` in HUD).
+    pub car_throttle_enabled: bool,
+    /// Only open CarThrottle HUD while driving a vehicle (`on` by default so LShift stays Sprint on foot).
+    pub car_throttle_vehicle_only: bool,
+    /// Key to toggle CarThrottle ON/OFF while its HUD is open (default `R`).
+    pub car_throttle_toggle_key: Option<u16>,
+    /// CarThrottle starting throttle level (0.0..=1.0).
+    pub car_throttle_start: f32,
+    /// CarThrottle target throttle level (0.0..=1.0).
+    pub car_throttle_end: f32,
+    /// CarThrottle ramp time from start to end (seconds).
+    pub car_throttle_time: f32,
+    /// Optional CarThrottle decay time on release (seconds; None matches `car_throttle_time`).
+    pub car_throttle_decay: Option<f32>,
+    /// CarThrottle pressure scroll step (0.0..=1.0).
+    pub car_throttle_step: f32,
+    /// CarThrottle ramp time scroll step (seconds).
+    pub car_throttle_time_step: f32,
     /// The world map: W A S D pan speed (screen pixels per second).
     pub map_pan_speed: f32,
     /// The world map's cursor: screen pixels per mouse count (at 1920 x 1080).
@@ -263,7 +283,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { sections: Vec::new(), aim_key: None, tap_ms: 120, hold_ms: 220, wheel_ms: 120, wheel_gap_ms: 130, host_pad: HostPad::Auto, log: false, log_reads: false, pressure_key: Some(0xA4), pressure_counts: 500.0, pressure_note: true, vodka: false, pressure_actions: Vec::new(), map_pan_speed: 600.0, map_cursor_speed: 1.0, map_click_slop: 30, write_watch: false, map_drag_invert: false, map_wheel_invert: false, write_actions: Vec::new(), snap_action: None, caller_action: None, watch_action: None, scan_action: None, rebind: Vec::new(), memscan_action: None, rebind_copy: Vec::new(), native_actions: Vec::new(), keybind: Vec::new(), kinds: Vec::new(), mouse: Mouse::default() }
+        Config { sections: Vec::new(), aim_key: None, tap_ms: 120, hold_ms: 220, wheel_ms: 120, wheel_gap_ms: 130, host_pad: HostPad::Auto, log: false, log_reads: false, pressure_key: Some(0xA4), pressure_counts: 500.0, pressure_note: true, vodka: false, pressure_actions: Vec::new(), car_throttle_key: Some(0xA0), car_throttle_enabled: false, car_throttle_vehicle_only: true, car_throttle_toggle_key: Some(0x52), car_throttle_start: 0.20, car_throttle_end: 1.00, car_throttle_time: 4.0, car_throttle_decay: None, car_throttle_step: 0.05, car_throttle_time_step: 0.5, map_pan_speed: 600.0, map_cursor_speed: 1.0, map_click_slop: 30, write_watch: false, map_drag_invert: false, map_wheel_invert: false, write_actions: Vec::new(), snap_action: None, caller_action: None, watch_action: None, scan_action: None, rebind: Vec::new(), memscan_action: None, rebind_copy: Vec::new(), native_actions: Vec::new(), keybind: Vec::new(), kinds: Vec::new(), mouse: Mouse::default() }
     }
 }
 
@@ -354,6 +374,8 @@ const KEYS: &[(&str, u16)] = &[
     ("Period", 0xBE),
     ("Slash", 0xBF),
     ("Grave", 0xC0),
+    ("~", 0xC0),
+    ("Tilde", 0xC0),
     ("LBracket", 0xDB),
     ("Backslash", 0xDC),
     ("RBracket", 0xDD),
@@ -695,6 +717,40 @@ impl Config {
                     .filter(|w| !w.is_empty())
                     .map(|w| w.trim_start_matches("INPUT_").to_uppercase())
                     .collect()
+            }
+            "car_throttle_key" if value.is_empty() => self.car_throttle_key = None,
+            "car_throttle_key" => self.car_throttle_key = Some(key_code(value).ok_or_else(|| alloc::format!("unknown key {value}"))?),
+            "car_throttle_enabled" | "car_throttle_vehicle_only" => {
+                let on = match value.to_ascii_lowercase().as_str() {
+                    "on" | "true" | "1" => true,
+                    "off" | "false" | "0" => false,
+                    _ => return Err(alloc::format!("{key}: expected on or off, not {value}")),
+                };
+                if key == "car_throttle_enabled" { self.car_throttle_enabled = on } else { self.car_throttle_vehicle_only = on }
+            }
+            "car_throttle_toggle_key" if value.is_empty() => self.car_throttle_toggle_key = None,
+            "car_throttle_toggle_key" => self.car_throttle_toggle_key = Some(key_code(value).ok_or_else(|| alloc::format!("unknown key {value}"))?),
+            "car_throttle_start" | "car_throttle_end" => {
+                let raw = value.trim().trim_end_matches('%');
+                let pct = raw.parse::<f32>().ok().filter(|v| v.is_finite() && (0.0..=100.0).contains(v)).ok_or_else(|| alloc::format!("{key}: expected 0-100"))?;
+                let frac = pct / 100.0;
+                if key == "car_throttle_start" { self.car_throttle_start = frac } else { self.car_throttle_end = frac }
+            }
+            "car_throttle_time" => {
+                self.car_throttle_time = value.parse::<f32>().ok().filter(|v| v.is_finite() && (0.0..=30.0).contains(v)).ok_or_else(|| alloc::format!("{key}: expected 0-30 seconds"))?;
+            }
+            "car_throttle_decay" if value.is_empty() => self.car_throttle_decay = None,
+            "car_throttle_decay" => {
+                let v = value.parse::<f32>().ok().filter(|v| v.is_finite() && (0.0..=30.0).contains(v)).ok_or_else(|| alloc::format!("{key}: expected 0-30 seconds"))?;
+                self.car_throttle_decay = Some(v);
+            }
+            "car_throttle_step" => {
+                let raw = value.trim().trim_end_matches('%');
+                let pct = raw.parse::<f32>().ok().filter(|v| v.is_finite() && (1.0..=50.0).contains(v)).ok_or_else(|| alloc::format!("{key}: expected 1-50"))?;
+                self.car_throttle_step = pct / 100.0;
+            }
+            "car_throttle_time_step" => {
+                self.car_throttle_time_step = value.parse::<f32>().ok().filter(|v| v.is_finite() && (0.05..=5.0).contains(v)).ok_or_else(|| alloc::format!("{key}: expected 0.05-5.0 seconds"))?;
             }
             "map_pan_speed" | "map_cursor_speed" => {
                 let v = value.parse::<f32>().ok().filter(|v| v.is_finite() && *v > 0.0).ok_or_else(|| alloc::format!("{key}: expected a number above 0"))?;
@@ -1067,6 +1123,12 @@ impl Config {
         }
         if let Some(p) = self.pressure_key {
             v.push(p);
+        }
+        if let Some(c) = self.car_throttle_key {
+            v.push(c);
+        }
+        if let Some(t) = self.car_throttle_toggle_key {
+            v.push(t);
         }
         v.extend(self.keybind.iter().map(|(_, c)| *c));
         v.sort_unstable();
@@ -1471,19 +1533,21 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
 
     #[test]
     fn left_click_punches_only_without_a_gun() {
-        // The native left button only shoots / draws; [melee] (no firearm in hand) adds the punches
-        // to it (native, on F23), aiming or not. With a gun out nothing else is on left click, so it never melees.
+        // The native left button only shoots / draws; [foot] adds F23 for hip-fire melee,
+        // [aim] clears it so aiming with a gun only shoots, and [melee] (unarmed) keeps F23 even while locked on.
         let (c, _) = Config::parse(include_str!("../../../config/truekeys.ini"));
         let m1 = key_code("Mouse1").unwrap();
+        let f23 = key_code("F23").unwrap();
         let native: Vec<&str> = c.keybind.iter().filter(|(_, kc)| *kc == m1).map(|(n, _)| n.as_str()).collect();
         assert!(native.contains(&"ATTACK") && !native.iter().any(|n| n.starts_with("MELEE_ATTACK") || n.starts_with("MELEE_GRAPPLE_ATTACK")), "{native:?}");
+        let hip = c.lookup(&c.chain("foot", false), m1).expect("[foot] left click");
+        assert!(hip.iter().any(|t| matches!(t.what, What::Key(k) if k == f23)));
+        let aim = c.lookup(&c.chain("foot", true), m1).expect("[aim] left click");
+        assert!(aim.is_empty());
         for aim in [false, true] {
-            assert!(c.lookup(&c.chain("foot", aim), m1).is_none());
-            // Unarmed the game reads the punches only from a native key: left click presses F23.
             let t = c.lookup(&c.with_layer(c.chain("foot", aim), "melee"), m1).expect("[melee] left click");
-            assert!(t.iter().any(|t| matches!(t.what, What::Key(k) if k == key_code("F23").unwrap())));
+            assert!(t.iter().any(|t| matches!(t.what, What::Key(k) if k == f23)));
         }
-        let f23 = key_code("F23").unwrap();
         for a in ["MELEE_ATTACK", "MELEE_ATTACK_HOLD_ON", "MELEE_GRAPPLE_ATTACK"] {
             assert!(c.keybind.iter().any(|(n, kc)| *kc == f23 && n == a), "{a}");
         }
@@ -1606,5 +1670,40 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
         for n in ["W", "7", "F10", "Mouse2", "WheelUp", "LShift", "Num8", "Period"] {
             assert_eq!(key_name(key_code(n).unwrap()), n);
         }
+    }
+
+    #[test]
+    fn car_throttle_options_parse() {
+        assert_eq!(key_code("~"), Some(0xC0));
+        assert_eq!(key_code("Tilde"), Some(0xC0));
+        assert_eq!(key_code("Grave"), Some(0xC0));
+
+        let (def, notes) = Config::parse(include_str!("../../../config/truekeys.ini"));
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(def.car_throttle_key, Some(0xA0));
+        assert!(!def.car_throttle_enabled);
+        assert!(def.car_throttle_vehicle_only);
+        assert_eq!(def.car_throttle_toggle_key, Some(0x52));
+        assert!((def.car_throttle_start - 0.20).abs() < 1e-5);
+        assert!((def.car_throttle_end - 1.00).abs() < 1e-5);
+        assert!((def.car_throttle_time - 4.0).abs() < 1e-5);
+        assert!(def.keys().contains(&0xA0));
+
+        let (custom, notes) = Config::parse("[options]\ncar_throttle_key = RAlt\ncar_throttle_enabled = on\ncar_throttle_vehicle_only = off\ncar_throttle_toggle_key = T\ncar_throttle_start = 35%\ncar_throttle_end = 85\ncar_throttle_time = 2.5\ncar_throttle_decay = 1.0\ncar_throttle_step = 10\ncar_throttle_time_step = 0.25\n");
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(custom.car_throttle_key, key_code("RAlt"));
+        assert!(custom.car_throttle_enabled);
+        assert!(!custom.car_throttle_vehicle_only);
+        assert_eq!(custom.car_throttle_toggle_key, key_code("T"));
+        assert!((custom.car_throttle_start - 0.35).abs() < 1e-5);
+        assert!((custom.car_throttle_end - 0.85).abs() < 1e-5);
+        assert!((custom.car_throttle_time - 2.5).abs() < 1e-5);
+        assert_eq!(custom.car_throttle_decay, Some(1.0));
+        assert!((custom.car_throttle_step - 0.10).abs() < 1e-5);
+        assert!((custom.car_throttle_time_step - 0.25).abs() < 1e-5);
+
+        let (disabled, notes) = Config::parse("[options]\ncar_throttle_key =\ncar_throttle_start = 120\ncar_throttle_time = -1\n");
+        assert_eq!(disabled.car_throttle_key, None);
+        assert_eq!(notes.len(), 2, "{notes:?}");
     }
 }
