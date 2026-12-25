@@ -57,6 +57,7 @@ mod phone_call;
 #[cfg(not(test))]
 mod phone_hud;
 mod phone_navigation;
+mod photo;
 mod tap_hold;
 #[cfg_attr(test, allow(dead_code))]
 mod vodka;
@@ -537,6 +538,7 @@ mod game {
         fishing_fast: bool,
         wheel_queue: i32,
         /// The wheel zooming a scope (scope.rs), and which way it was last tick (Some(in?)).
+        photo: crate::photo::Studio,
         scope_zoom: crate::scope::Zoom,
         scope_zooming: Option<bool>,
         /// The zoom key waits until then (a wheel tap goes first).
@@ -2234,7 +2236,21 @@ mod game {
                 held.retain(|&c| c != code);
             }
         }
-        let shop_ready = focus.is_some() && matches!(state, "foot" | "car") && !minigame && !phone_here;
+        let watch_photo = world && k.photo.watch(now, state == "menu", runtime::take_photo_hint());
+        hooks::learn::set_tracking(hooks::learn::PHOTO_READS, watch_photo);
+        let was_photo = k.photo.active;
+        let photo = k.photo.step(
+            watch_photo && focus.is_some() && !pad_mode && !phone_here && !on_map && !minigame
+                && own_pad && !pool_ball && !pool_cue && !cable,
+            hooks::learn::read_within,
+        );
+        if photo != was_photo {
+            k.wheel_queue = 0;
+            k.wheel_until = [0; 2];
+            held.retain(|&c| !matches!(c, config::WHEEL_UP | config::WHEEL_DOWN));
+            k.log.line(if photo { "PHOTO Studio active" } else { "PHOTO original controls restored" });
+        }
+        let shop_ready = !photo && focus.is_some() && matches!(state, "foot" | "car") && !minigame && !phone_here;
         let prev_tab = k.shop_prev_key;
         let q_pressed = held.contains(&prev_tab) && !k.down.get(&prev_tab).copied().unwrap_or(false);
         let shop_accept_active = || !action_active(base, 0x29E) // FEED_MESSAGE_ACCEPT is a separate dialog.
@@ -2308,7 +2324,7 @@ mod game {
         // or change weapons behind the phone.
         let phone_mouse = |code| matches!(code, 0x01 | 0x02 | config::WHEEL_UP | config::WHEEL_DOWN);
         let hook_pressed = held.contains(&0x01) && !k.down.get(&0x01).copied().unwrap_or(false);
-        let fishing_axes = if focus.is_some() && state == "foot" && !on_map && !minigame
+        let fishing_axes = if !photo && focus.is_some() && state == "foot" && !on_map && !minigame
             && !phone_here && !k.picker_open && !shop_tabs && !shop_accept
             && !crate::menu::system_paused(base)
         {
@@ -2353,13 +2369,13 @@ mod game {
                 k.fishing_fast = false;
             }
         }
-        let aim = k.cfg.aim_key.is_some_and(|a| held.contains(&a)) && !phone_here;
+        let aim = k.cfg.aim_key.is_some_and(|a| held.contains(&a)) && !phone_here && !photo;
         // A car shop uses the same navigation as on foot, including the stick axes on WASD.
         let car_shop = state == "car" && (shop_tabs || shop_accept);
         let binding_state = if car_shop { "foot" } else { state };
         let mut chain = k.cfg.chain(binding_state, aim);
         // A key holding the weapon wheel (Tab = pad:LB): the [wheel] section first, no aim layer.
-        let wheel_key = held.iter().any(|&c| {
+        let wheel_key = !photo && held.iter().any(|&c| {
             k.cfg.lookup(&chain, c).is_some_and(Config::holds_wheel)
                 || k.cfg.keybind.iter().any(|(n, kc)| *kc == c && n == "OPEN_WHEEL_MENU")
         });
@@ -2382,7 +2398,7 @@ mod game {
         // every other layer. Its left button adds the punches to the native one (which keeps
         // pressing); with a gun out the native left button only shoots. Not while the wheel or the
         // phone has the mouse.
-        let melee = state == "foot" && !gun && !wheel_key && !phone_here && k.cfg.has_section("melee");
+        let melee = !photo && state == "foot" && !gun && !wheel_key && !phone_here && k.cfg.has_section("melee");
         if melee != k.melee {
             k.melee = melee;
             k.log.line(if melee { "MELEE no firearm in hand: [melee] in front (left click punches / swings)" } else { "MELEE firearm in hand: left click only shoots" });
@@ -2391,7 +2407,7 @@ mod game {
             layers.insert(0, String::from("melee"));
         }
         // The world map, the lockpick minigames and the cue ball have sections of their own, as layers.
-        for (on, n) in [(on_map, "map"), (lockpick, "minigame"), (pool_ball, "pool_ball"), (pool_cue, "pool_cue")] {
+        for (on, n) in [(on_map, "map"), (lockpick, "minigame"), (pool_ball, "pool_ball"), (pool_cue, "pool_cue"), (photo, "photo")] {
             if on && k.cfg.has_section(n) && !layers.iter().any(|l| l == n) {
                 layers.push(String::from(n));
             }
@@ -2514,7 +2530,7 @@ mod game {
             }
         }
         let mut zooming = None;
-        if let ([Some(zoom_in), Some(zoom_out)], false) = (zoom_keys, phone_here) {
+        if let ([Some(zoom_in), Some(zoom_out)], false) = (zoom_keys, phone_here || photo) {
             held.retain(|&code| !matches!(code, config::WHEEL_UP | config::WHEEL_DOWN));
             k.wheel_queue = 0;
             k.wheel_until = [0; 2];
@@ -2551,6 +2567,16 @@ mod game {
         }
         k.scope_zooming = zooming;
         for &code in &held {
+            if photo && !k.cfg.binds_in("photo", code) {
+                if let Some(id) = crate::photo::zoom(&k.cfg, code) {
+                    values.insert(id, 1.0);
+                    continue;
+                }
+                // Never switch weapons over the editor.
+                if matches!(code, config::WHEEL_UP | config::WHEEL_DOWN) {
+                    continue;
+                }
+            }
             if phone_here && phone_mouse(code) {
                 continue;
             }
@@ -2803,7 +2829,8 @@ mod game {
         let live = focus.is_some() && state != "menu" && !phone_here && !pad_mode;
         let play_cursor = focus.is_some() && state != "menu";
         let menu_blocks_look = k.picker_open || shop_accept;
-        let native = k.cfg.mouse.camera == CameraMode::Native && crate::LOOK_HOOKED.load(Ordering::Relaxed);
+        let camera_mode = k.photo.camera(k.cfg.mouse.camera);
+        let native = camera_mode == CameraMode::Native && crate::LOOK_HOOKED.load(Ordering::Relaxed);
         camera::NATIVE_Y_FACTOR.store(k.cfg.mouse.vertical_sensitivity.to_bits(), Ordering::Relaxed);
         // With a controller the right stick looks as the game has it: coasting, the vehicle
         // camera swinging back.
@@ -3006,6 +3033,7 @@ mod game {
             }
             if live {
                 let mut cfg_mouse = k.cfg.mouse;
+                cfg_mouse.camera = camera_mode;
                 if menu_blocks_look {
                     // This in-world menu still reports `foot`. Drain camera deltas
                     // while leaving button and scroll-wheel input alone.
@@ -3121,6 +3149,10 @@ mod game {
             }
             k.stats = [0.0; 6];
             k.stats_at = now;
+        }
+
+        if photo && live && !menu_blocks_look {
+            k.photo.pair_vertical(&mut values);
         }
 
         // Publish: every action with a value now or last tick (so "just released" reads right).
@@ -3892,6 +3924,7 @@ mod game {
                 fishing_phase: Default::default(),
                 fishing_fast: false,
                 wheel_queue: 0,
+                photo: Default::default(),
                 scope_zoom: Default::default(),
                 scope_zooming: None,
                 zoom_after: 0,
@@ -4040,6 +4073,16 @@ mod game {
 
         pub fn split_triggers() -> bool {
             SPLIT_TRIGGERS.load(Ordering::Relaxed)
+        }
+
+        static PHOTO_HINT: AtomicBool = AtomicBool::new(false);
+
+        pub fn note_photo_hint() {
+            PHOTO_HINT.store(true, Ordering::Release);
+        }
+
+        pub(crate) fn take_photo_hint() -> bool {
+            PHOTO_HINT.swap(false, Ordering::AcqRel)
         }
 
         pub fn note_trigger_hint() {
