@@ -2272,12 +2272,13 @@ mod game {
             // In this shop context Q reaches the old Tab binding.
             held.retain(|&code| code != 0x09);
         }
+        let picker_was = k.picker_open;
         let picker_ready = world && state == "foot" && shop_ready && !shop_accept
             && !held.contains(&0xA2); // Left Ctrl cancels by default.
         if !picker_ready {
             k.picker_open = false;
             k.picker_scan_at = 0;
-        } else if now >= k.picker_scan_at {
+        } else if now >= k.picker_scan_at || wheel != 0 {
             k.picker_open = picker_is_active(base);
             k.picker_scan_at = now + 80;
         }
@@ -2421,9 +2422,10 @@ mod game {
         // The radio menu's episode list has a section of its own (radiomenu.rs).
         let radio = layers.iter().any(|n| n == "radio");
         hooks::learn::set_tracking(hooks::learn::RADIO_READS, radio);
+        let left_list = picker_was && !k.picker_open;
         // Scroll notches still waiting when the menu closes were for the menu: they don't switch
         // weapons after it.
-        if core::mem::replace(&mut k.radio_was, radio) && !radio {
+        if (core::mem::replace(&mut k.radio_was, radio) && !radio) || left_list {
             held.retain(|&code| !matches!(code, config::WHEEL_UP | config::WHEEL_DOWN));
             k.wheel_queue = 0;
             k.wheel_until = [0; 2];
@@ -2554,7 +2556,7 @@ mod game {
             if phone_here && phone_mouse(code) {
                 continue;
             }
-            let Some(targets) = k.cfg.lookup(&chain, code) else { continue };
+            let Some(targets) = crate::picker::wheel_targets(&k.cfg, &chain, code, k.picker_open) else { continue };
             let pressed = !k.down.get(&code).copied().unwrap_or(false);
             if pressed {
                 new_presses.push((code, targets.to_vec()));
