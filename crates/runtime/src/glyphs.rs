@@ -489,9 +489,11 @@ fn key_now(st: &State, action: &str) -> Option<u16> {
 }
 
 /// Axes whose prompt shows both keys side by side (negative, then positive): the stash's
-/// horizontal axis and the claw's arm.
+/// horizontal axis, the claw arm and the grate cutter.
 fn stash_axis_icons(st: &State, action: &str) -> Option<[u32; 2]> {
-    if !icons::is_paired_axis(action) {
+    if st.state == "foot" && action == "MOVE_LR" {
+        truekeys_controls::runtime::note_grate_prompt(action);
+    } else if !icons::is_paired_axis(action) {
         return None;
     }
     let [left, right] = icons::axis_keys(&st.cfg, st.state, action)?;
@@ -576,6 +578,9 @@ fn pad_icon(icon: u32) -> u32 {
 
 /// The keycap icon for `action` in the current state (None: no key, or no keycap for it).
 fn keycap_for(st: &mut State, action: &str, token: &str) -> Option<u32> {
+    if st.state == "foot" && action == "ATTACK" {
+        truekeys_controls::runtime::note_grate_prompt(action);
+    }
     if icons::fishing_reel_hint(token) {
         log_once("fishing reel hint", format_args!("keycaps: fishing reel {token} -> scroll icon {SCROLL_ICON}"));
         return Some(SCROLL_ICON);
