@@ -96,6 +96,23 @@ class Upgrade(unittest.TestCase):
         text, _ = up.merge(user, old, new)
         self.assertEqual(text, '[options]\nvodka = on\nvodka = off\noverlay_key =\n')
 
+    def test_focus_remaps_keep_the_physical_key_ahead_of_the_helper(self):
+        old = '[native]\nCapsLock = SPECIAL_ABILITY\nF14 = SPECIAL_ABILITY\n[common]\nCapsLock = key:F14\n'
+        new = old + '[options]\nlog = off\n'
+        for key in ('Mouse4', 'Mouse5', 'J'):
+            rows = f'{key} = SHOVE\n{key} = INPUT_SPECIAL_ABILITY  # mine\n'
+            user = f'[native]\n{rows}[native]\nF14 = SPECIAL_ABILITY\n[common]\n{key} = key:F14\n'
+            text, _ = up.merge(user, old, new)
+            self.assertIn(rows + 'F14 = SPECIAL_ABILITY\n', text)
+            self.assertIn(f'{key} = key:F14\n', text)
+            self.assertEqual(up.merge(text, old, new)[0], text)
+        removed = old.replace('F14 = SPECIAL_ABILITY\n', '')
+        self.assertNotIn('F14 = SPECIAL_ABILITY', up.merge(removed, old, new)[0])
+        reversed_pair = old.replace('CapsLock = SPECIAL_ABILITY\nF14 = SPECIAL_ABILITY',
+                                    'F14 = SPECIAL_ABILITY\nCapsLock = SPECIAL_ABILITY')
+        self.assertFalse(up.same_bindings(up.parse(reversed_pair), up.parse(old)))
+        self.assertTrue(up.merge(reversed_pair, old, new)[0].startswith(reversed_pair))
+
     def test_inheritance_matters_on_empty_sections(self):
         old = '[car : vehicle]\n'
         user = '[car : -]\n'

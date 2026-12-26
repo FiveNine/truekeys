@@ -108,13 +108,34 @@ fn common(a: &[Section], b: &[Section]) -> usize {
         .sum()
 }
 
-/// Whether two files bind the same (ignoring comments, spacing and order between different keys).
+// The runtime uses the first native SPECIAL_ABILITY key for the hidden
+// focus mappings. A newly assigned mouse button can otherwise land after
+// the helper when user-only keys are appended to the preset.
+fn focus_sources(lines: &[String]) -> Vec<(usize, String)> {
+    lines.iter().enumerate().filter_map(|(index, line)| {
+        let (key, value) = entry(line)?;
+        value.split(|c: char| c.is_whitespace() || c == ',').any(|word| {
+            let name = word.trim_start_matches("INPUT_").to_ascii_uppercase();
+            name == "SPECIAL_ABILITY" || name.strip_prefix("ID_").is_some_and(|id| id.trim_start_matches('0') == "3B")
+        }).then_some((index, key))
+    }).collect()
+}
+
+fn keep_focus_order(user: &Section, lines: &mut [String]) {
+    let (before, after) = (focus_sources(&user.lines), focus_sources(lines));
+    let ([(_, first), (_, second)], [(a, x), (b, y)]) = (&before[..], &after[..]) else { return };
+    if first == y && second == x && first != second {
+        // Move the key's preceding lines too, preserving their file order.
+        lines[*a..=*b].sort_by_key(|line| !entry(line).is_some_and(|(key, _)| key == *first));
+    }
+}
+
+/// Whether two files have the same bindings, ignoring comments and spacing.
 pub fn same_bindings_text(a: &str, b: &str) -> bool {
     same_bindings(&parse(a), &parse(b))
 }
 
-// Order between keys does not matter. Repeated values of one key are
-// ordered: an option written twice takes its last value.
+// An option written twice takes its last value.
 fn by_key(s: &Section) -> BTreeMap<String, Vec<String>> {
     let mut m = BTreeMap::new();
     for (key, value) in s.entries() {
@@ -124,11 +145,13 @@ fn by_key(s: &Section) -> BTreeMap<String, Vec<String>> {
 }
 
 fn same_bindings(a: &[Section], b: &[Section]) -> bool {
+    let focus = |s: &Section| focus_sources(&s.lines).into_iter().map(|(_, key)| key);
     let names: BTreeSet<&str> = a.iter().chain(b)
         .filter(|s| !s.entries().is_empty() || parent(Some(s)).is_some())
         .map(|s| s.name.as_str()).collect();
     names.into_iter().all(|n| match (find(a, n), find(b, n)) {
-        (Some(x), Some(y)) => parent(Some(x)) == parent(Some(y)) && by_key(x) == by_key(y),
+        (Some(x), Some(y)) => parent(Some(x)) == parent(Some(y)) && by_key(x) == by_key(y)
+            && (n != "native" || focus(x).eq(focus(y))),
         _ => false,
     })
 }
@@ -153,6 +176,7 @@ pub fn merge(user_text: &str, base_text: &str, new_text: &str) -> (String, Vec<(
             out.push(h.clone());
         }
         let keys = u.map(|u| changed_keys(u, b)).unwrap_or_default();
+        let start = out.len();
         let mut lines = sec.lines.clone();
         // Trailing blank lines stay at the section's end, after anything appended.
         let mut tail = Vec::new();
@@ -175,6 +199,9 @@ pub fn merge(user_text: &str, base_text: &str, new_text: &str) -> (String, Vec<(
             rest.sort_by_key(|k| u.first_index(k));
             for k in rest {
                 out.extend(u.user_lines(k));
+            }
+            if sec.name == "native" {
+                keep_focus_order(u, &mut out[start..]);
             }
         }
         out.extend(tail);
@@ -286,6 +313,24 @@ mod tests {
         assert_ne!(lines.len(), first().split_inclusive('\n').count());
         let Outcome::Upgraded { text, .. } = run(&lines.concat()) else { panic!("not upgraded") };
         assert!(!bindings(&text, "foot").iter().any(|(k, _)| k == "Mouse3"));
+    }
+
+    #[test]
+    fn focus_remaps_keep_the_physical_key_ahead_of_the_helper() {
+        let old = "[native]\nCapsLock = SPECIAL_ABILITY\nF14 = SPECIAL_ABILITY\n[common]\nCapsLock = key:F14\n";
+        let new = format!("{old}[options]\nlog = off\n");
+        for key in ["Mouse4", "Mouse5", "J"] {
+            let user = format!("[native]\n{key} = SHOVE\n{key} = INPUT_SPECIAL_ABILITY  # mine\n[native]\nF14 = SPECIAL_ABILITY\n[common]\n{key} = key:F14\n");
+            let (text, _) = merge(&user, old, &new);
+            assert!(text.contains(&format!("{key} = SHOVE\n{key} = INPUT_SPECIAL_ABILITY  # mine\nF14 = SPECIAL_ABILITY\n")), "{text}");
+            assert!(text.contains(&format!("{key} = key:F14\n")));
+            assert_eq!(upgrade(&text, &new, &[("old", old)]), Outcome::Current);
+        }
+        let removed = old.replace("F14 = SPECIAL_ABILITY\n", "");
+        assert!(!merge(&removed, old, &new).0.contains("F14 = SPECIAL_ABILITY"));
+        let reversed = old.replace("CapsLock = SPECIAL_ABILITY\nF14 = SPECIAL_ABILITY", "F14 = SPECIAL_ABILITY\nCapsLock = SPECIAL_ABILITY");
+        assert!(!same_bindings_text(&reversed, old));
+        assert!(merge(&reversed, old, &new).0.starts_with(&reversed));
     }
 
     #[test]
