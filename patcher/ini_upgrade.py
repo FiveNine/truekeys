@@ -22,7 +22,8 @@ The file is rebuilt from the new default (its comments and order) with those key
 file is saved next to it first (truekeys.ini.before-<n>), and nothing is written when the file
 already matches the new default.
 """
-import argparse, collections, os, re, sys
+import argparse, collections, os, re, shutil, sys, tempfile
+from contextlib import ExitStack
 
 HEADER = re.compile(r'^\s*\[\s*([^\]:]+?)\s*(?::\s*([^\]]*?)\s*)?\]\s*(?:#.*)?$')
 
@@ -277,6 +278,35 @@ def load_defaults(previous_dir, new_text):
     return out
 
 
+def write_upgrade(ini_path, merged):
+    """Keep the live ini in place until both the new file and its backup are complete."""
+    with ExitStack() as cleanup:
+        tmp = tempfile.NamedTemporaryFile(dir=os.path.dirname(os.path.abspath(ini_path)), delete=False)
+        cleanup.callback(os.unlink, tmp.name)
+        with tmp:
+            tmp.write(merged.encode('utf-8'))
+
+        # Reserve the first free backup without overwriting an existing file or link.
+        n = 1
+        while True:
+            backup = f'{ini_path}.before-{n}'
+            try:
+                saved = open(backup, 'xb', opener=lambda path, flags: os.open(path, flags, 0o600))
+                break
+            except (FileExistsError, PermissionError):
+                # Windows can deny access if a directory already occupies this name.
+                if not os.path.lexists(backup):
+                    raise
+                n += 1
+        cleanup.callback(os.unlink, backup)
+        with saved, open(ini_path, 'rb') as original:
+            shutil.copyfileobj(original, saved)
+
+        os.replace(tmp.name, ini_path)
+        cleanup.pop_all()
+        return backup
+
+
 def upgrade(ini_path, new_text, previous_dir, dry_run=False, say=print):
     """Upgrades `ini_path` in place. Returns what happened, for the caller's message."""
     user_text = read(ini_path)
@@ -299,15 +329,7 @@ def upgrade(ini_path, new_text, previous_dir, dry_run=False, say=print):
         say(f'  [{section}] ' + ' '.join(keys))
     if dry_run:
         return 'dry-run'
-    n = 1
-    while os.path.exists(f'{ini_path}.before-{n}'):
-        n += 1
-    backup = f'{ini_path}.before-{n}'
-    os.replace(ini_path, backup)
-    tmp = ini_path + '.tmp'
-    with open(tmp, 'w', encoding='utf-8', newline='') as f:
-        f.write(merged)
-    os.replace(tmp, ini_path)
+    backup = write_upgrade(ini_path, merged)
     say(f'{ini_path}: upgraded to the new default (the old file is {os.path.basename(backup)})')
     return 'upgraded'
 

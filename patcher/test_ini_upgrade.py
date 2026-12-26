@@ -1,5 +1,7 @@
 """Tests for ini_upgrade.py against the real defaults (python3 -m unittest discover patcher)."""
 import os, shutil, tempfile, unittest
+from pathlib import Path
+from unittest.mock import patch
 
 import ini_upgrade as up
 
@@ -33,6 +35,48 @@ class Upgrade(unittest.TestCase):
         self.assertEqual(result, 'upgraded')
         self.assertEqual(text, NEW)
         self.assertTrue(os.path.exists(self.ini + '.before-1'))
+
+    def test_upgrade_skips_existing_files_and_keeps_the_exact_old_bytes(self):
+        old = FIRST.replace('\n', '\r\n').encode('utf-8')
+        Path(self.ini).write_bytes(old)
+        tmp, previous = Path(self.ini + '.tmp'), Path(self.ini + '.before-1')
+        tmp.write_bytes(b'other save')
+        previous.write_bytes(b'older backup')
+        Path(self.ini + '.before-2').mkdir()
+        self.assertEqual(up.upgrade(self.ini, NEW, PREVIOUS, say=lambda _: None), 'upgraded')
+        self.assertEqual(up.read(self.ini), NEW)
+        self.assertTrue(Path(self.ini + '.before-2').is_dir())
+        self.assertEqual(Path(self.ini + '.before-3').read_bytes(), old)
+        self.assertEqual(previous.read_bytes(), b'older backup')
+        self.assertEqual(tmp.read_bytes(), b'other save')
+
+    def test_partial_backup_is_removed_without_touching_the_ini(self):
+        old = FIRST.encode('utf-8')
+        Path(self.ini).write_bytes(old)
+
+        def interrupted(src, dst):
+            dst.write(src.read(10))
+            raise OSError('disk full')
+
+        with patch('shutil.copyfileobj', interrupted), self.assertRaises(OSError):
+            up.upgrade(self.ini, NEW, PREVIOUS, say=lambda _: None)
+        self.assertEqual(Path(self.ini).read_bytes(), old)
+        self.assertEqual(os.listdir(self.dir), ['truekeys.ini'])
+
+    def test_failed_commit_keeps_the_ini_in_place(self):
+        old = FIRST.encode('utf-8')
+        Path(self.ini).write_bytes(old)
+        replace = os.replace
+
+        def refuse_install(src, dst):
+            if dst == self.ini:
+                raise PermissionError('locked')
+            replace(src, dst)
+
+        with patch('os.replace', refuse_install), self.assertRaises(PermissionError):
+            up.upgrade(self.ini, NEW, PREVIOUS, say=lambda _: None)
+        self.assertEqual(Path(self.ini).read_bytes(), old)
+        self.assertEqual(os.listdir(self.dir), ['truekeys.ini'])
 
     def test_users_changes_stay_and_new_bindings_arrive(self):
         old = FIRST.replace('tap_ms = 120', 'tap_ms = 90', 1)
