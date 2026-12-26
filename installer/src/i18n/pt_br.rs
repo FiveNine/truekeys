@@ -674,6 +674,7 @@ pub(super) fn text(en: &str) -> &str {
         "wait" => "aguardar",
         "wheel" => "roda",
         "writing the icon library" => "gravar a biblioteca de ícones",
+        ". Close the game and check write access to the folder and DLL." => ". Feche o jogo e confira as permissões de gravação da pasta e da DLL.",
         "writing truekeys" => "gravar truekeys",
         "writing truekeys.ini" => "gravar truekeys.ini",
         _ => en,
@@ -730,6 +731,7 @@ macro_rules! pt_format {
     ("Turns the {} off: it has no key until you give it one (Add action on any key)") => { "Desativa {} até você atribuir outra tecla pela opção Adicionar ação" };
     ("Unnamed action {}") => { "Ação sem nome {}" };
     ("VODKA: its keyboard mode setting is back as it was ({FILE})") => { "Configuração anterior do teclado do VODKA restaurada ({FILE})" };
+    ("VODKA: check {} (expected a regular bindings file up to 1 MiB including the restore comment)") => { "VODKA: verifique {}. Use um arquivo normal de teclas de até 1 MiB, incluindo o comentário de restauração" };
     ("VODKA: its own keyboard mode is off already ({FILE})") => { "O modo de teclado do VODKA já está desativado ({FILE})" };
     ("VODKA: no longer set up ({INI}: vodka = off)") => { "Compatibilidade com VODKA desativada ({INI}, vodka = off)" };
     ("VODKA: set up ({INI}: vodka = on)") => { "Compatibilidade com VODKA ativada ({INI}, vodka = on)" };
@@ -799,6 +801,8 @@ macro_rules! pt_format {
     ("unknown key {k}") => { "tecla desconhecida {k}" };
     ("unknown pad input {p}") => { "entrada de controle desconhecida {p}" };
     ("via hidden key {key}") => { "pela tecla oculta {key}" };
+    ("keeping the game's FidelityFX loader as {}: {e}") => { "guardar o carregador FidelityFX do jogo como {}. {e}" };
+    ("writing truekeys to {}: {e}") => { "gravar o truekeys em {}. {e}" };
     ("writing truekeys for PengVIn: {e}") => { "erro ao gravar o truekeys para PengVIn. {e}" };
     ("writing {}: {e}") => { "erro ao gravar {}. {e}" };
     ("writing {}: {e}; put Enabled = 0 in it by hand") => { "erro ao gravar {}. {e}. Insira Enabled = 0 nesse arquivo manualmente" };

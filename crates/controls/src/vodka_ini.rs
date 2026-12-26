@@ -4,6 +4,20 @@
 extern crate alloc;
 use self::alloc::string::String;
 
+pub const MAX_BINDINGS: usize = 1 << 20;
+
+/// A launcher may create an empty custom profile or use keys from another VODKA
+/// version. Reject obvious mismatches without keeping a second list of supported keys.
+pub fn flat_profile(text: &str) -> bool {
+    text.trim_start_matches('\u{feff}').lines().all(|line| {
+        let code = line.split('#').next().unwrap_or("").trim();
+        code.is_empty() || code.split_once('=').is_some_and(|(name, value)| {
+            let key = name.trim();
+            !key.is_empty() && !key.starts_with('[') && (!key.eq_ignore_ascii_case("Enabled") || flag(value).is_some())
+        })
+    })
+}
+
 const MARKER: &str = "Enabled = 0  # truekeys; before: ";
 const UNSET: &str = "not set";
 

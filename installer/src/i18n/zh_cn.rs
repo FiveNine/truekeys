@@ -381,6 +381,7 @@ pub(super) fn text(en: &str) -> &str {
         "updated" => "已更新",
         "wait" => "将在游戏关闭后应用",
         "writing the icon library" => "写入按键图标库",
+        ". Close the game and check write access to the folder and DLL." => "。请关闭游戏，检查文件夹及 DLL 的写入权限。",
         "writing truekeys" => "写入 truekeys",
         "writing truekeys.ini" => "写入 truekeys.ini",
         " or " => " 或 ",
@@ -450,6 +451,7 @@ macro_rules! zh_format {
     ("Turns the {} off: it has no key until you give it one (Add action on any key)") => { "关闭“{}”，直到重新分配按键（可在任意键上添加动作）" };
     ("Unnamed action {}") => { "未命名动作 {}" };
     ("VODKA: its keyboard mode setting is back as it was ({FILE})") => { "VODKA：已还原原来的键鼠模式设置（{FILE}）" };
+    ("VODKA: check {} (expected a regular bindings file up to 1 MiB including the restore comment)") => { "VODKA：请检查 {}，应为普通键位配置文件，含还原注释在内不能超过 1 MiB" };
     ("VODKA: its own keyboard mode is off already ({FILE})") => { "VODKA：自带键鼠模式已关闭（{FILE}）" };
     ("VODKA: no longer set up ({INI}: vodka = off)") => { "VODKA：兼容模式已关闭（{INI}：vodka = off）" };
     ("VODKA: set up ({INI}: vodka = on)") => { "VODKA：兼容模式已开启（{INI}：vodka = on）" };
@@ -512,6 +514,8 @@ macro_rules! zh_format {
     ("unknown key {k}") => { "未知按键 {k}" };
     ("unknown pad input {p}") => { "未知手柄输入 {p}" };
     ("via hidden key {key}") => { "经由隐藏键 {key}" };
+    ("keeping the game's FidelityFX loader as {}: {e}") => { "将游戏的 FidelityFX 加载器备份到 {} 时出错：{e}" };
+    ("writing truekeys to {}: {e}") => { "将 truekeys 写入 {} 时出错：{e}" };
     ("writing truekeys for PengVIn: {e}") => { "为 PengVIn 写入 truekeys 时出错：{e}" };
     ("writing {}: {e}") => { "无法写入 {}：{e}" };
     ("writing {}: {e}; put Enabled = 0 in it by hand") => { "写入 {} 时出错：{e}；请手动设置 Enabled = 0" };
