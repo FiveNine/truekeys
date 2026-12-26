@@ -3119,7 +3119,16 @@ mod game {
             None => meter_zero && pressure_button(c),
         };
         let mut let_go = false;
+        let twin_fire = arcade_game.and_then(|game| game.twin_fire(&k.cfg));
+        if let Some((fire, attack)) = twin_fire {
+            if held.contains(&fire) {
+                virt.push(attack);
+            }
+        }
         for &c in &held {
+            if twin_fire.is_some_and(|(fire, attack)| c == fire || c == attack) {
+                continue;
+            }
             if config::is_mouse_button(c) && k.cfg.keybind.iter().any(|(_, kc)| *kc == c) && !layer_binds(c)
                 && !(phone_here && phone_mouse(c)) && arcade_fire_shut != Some(c) {
                 if at_zero(c) {

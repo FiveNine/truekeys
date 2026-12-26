@@ -50,7 +50,8 @@ impl Buttons {
             self.0.clear();
             self.0.extend(held.iter().copied().filter(|&c| {
                 cfg.mouse.arcade_fire_key == Some(c) || cfg.keybind.iter().any(|(name, key)| {
-                    *key == c && name.starts_with("MINIGAME_ARCADE_")
+                    *key == c && (name.starts_with("MINIGAME_ARCADE_")
+                        || (name == "ATTACK" && crate::config::is_mouse_button(c)))
                 })
             }));
         } else if !self.0.is_empty() {
@@ -142,6 +143,19 @@ impl Game {
     /// ATTACK to shoot at all (both confirmed in game).
     pub fn shuts_fire(self) -> bool {
         self == Game::Survivor
+    }
+
+    /// Time Jackers needs ATTACK along with the aim axes. When the player
+    /// moves its fire key, the native mouse press must follow it too. Only
+    /// mouse buttons go through our queue. Leave physical keyboard bindings
+    /// and a deliberately unbound ATTACK alone.
+    pub fn twin_fire(self, cfg: &crate::config::Config) -> Option<(u16, u16)> {
+        if self != Game::Twinshooter || cfg.mouse.arcade_twinshooter_crosshair {
+            return None;
+        }
+        let fire = cfg.mouse.arcade_fire_key?;
+        let attack = cfg.keybind.iter().find_map(|(name, key)| (name == "ATTACK").then_some(*key))?;
+        (fire != attack && crate::config::is_mouse_button(attack)).then_some((fire, attack))
     }
 
     /// The stick pair fed when the game has read none of [`STICK_PAIRS`] yet.
@@ -509,6 +523,33 @@ impl Stick {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remapped_twin_fire_uses_the_configured_native_mouse_button_only() {
+        use crate::config::{Config, key_code};
+        let parse = |fire: &str, attack: &str| {
+            Config::parse(&alloc::format!("[mouse]\narcade_fire_key = {fire}\n[native]\n{attack}")).0
+        };
+        let mut custom = parse("F6", "Mouse4 = ATTACK");
+        let mut held = alloc::vec![key_code("F6").unwrap(), key_code("Mouse4").unwrap()];
+        let mut buttons = Buttons::default();
+        buttons.step(&custom, true, &mut held);
+        buttons.step(&custom, false, &mut held);
+        assert!(held.is_empty(), "both the fire and attack buttons must be released first");
+        let twin = Game::Twinshooter;
+        assert_eq!(twin.twin_fire(&custom), Some((key_code("F6").unwrap(), key_code("Mouse4").unwrap())));
+        for other in [Game::Hunter, Game::Survivor, Game::BeatEmUp] {
+            assert_eq!(other.twin_fire(&custom), None);
+        }
+        custom.mouse.arcade_twinshooter_crosshair = true;
+        assert_eq!(twin.twin_fire(&custom), None);
+        for (fire, attack) in [
+            ("Mouse1", "Mouse1 = ATTACK"), ("", "Mouse1 = ATTACK"),
+            ("F6", "F8 = ATTACK"), ("F6", "Mouse1 = DRAW_WEAPON"),
+        ] {
+            assert_eq!(twin.twin_fire(&parse(fire, attack)), None);
+        }
+    }
 
     #[test]
     fn buttons_follow_native_remaps_and_release_without_a_world_press() {
