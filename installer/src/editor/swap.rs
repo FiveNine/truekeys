@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 
-use super::doc::{Doc, Info, Line};
+use super::doc::{Doc, Info};
 use super::keys::canon_key;
 use super::model::Model;
 
@@ -20,7 +20,7 @@ pub fn native_pairs(text: &str) -> BTreeSet<String> {
             if let Info::Bind(b) = &l.info {
                 let key = canon_key(&b.key).unwrap_or_else(|| b.key.clone());
                 for w in &b.words {
-                    let a = if w.len() >= 6 && w[..6].eq_ignore_ascii_case("INPUT_") { &w[6..] } else { w.as_str() };
+                    let a = if w.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("INPUT_")) { &w[6..] } else { w.as_str() };
                     pairs.insert(format!("{key}|{}", a.to_ascii_uppercase()));
                 }
             }
@@ -39,40 +39,27 @@ pub fn native_diff(from: &str, to: &str) -> (Vec<String>, Vec<String>) {
     (b.difference(&a).cloned().collect(), a.difference(&b).cloned().collect())
 }
 
-/// `target` with its [native] section replaced, line for line, by the one in `current`; false
-/// when either has none (then `target` as it is).
+/// Copy the current native bindings into the proposed live document. Imported
+/// presets may omit [native], repeat it, or end at an empty section header.
 pub fn with_native_from(target: &str, current: &str) -> (String, bool) {
-    let t = Doc::parse(target);
+    let mut t = Doc::parse(target);
     let c = Doc::parse(current);
     let ts: Vec<_> = t.sections().into_iter().filter(|s| s.name == "native").collect();
     let cs: Vec<_> = c.sections().into_iter().filter(|s| s.name == "native").collect();
-    if ts.is_empty() || cs.is_empty() {
+    if ts.is_empty() && cs.is_empty() {
         return (target.to_string(), false);
     }
-    // the target's own line endings
-    let take: Vec<Line> = cs.iter().flat_map(|s| c.lines[s.start..s.end].iter().cloned()).map(|mut l| {
-        l.eol = t.eol.to_string();
-        l
-    }).collect();
-    let drop: BTreeSet<usize> = ts[1..].iter().flat_map(|s| s.header..s.end).collect();
-    let first = &ts[0];
-    let mut lines = Vec::with_capacity(t.lines.len() + take.len());
-    for (i, l) in t.lines.iter().enumerate() {
-        if drop.contains(&i) {
-            continue;
-        }
-        if i == first.start {
-            lines.extend(take.iter().cloned());
-        }
-        if i >= first.start && i < first.end {
-            continue;
-        }
-        lines.push(l.clone());
+    let mut take: Vec<String> = cs.iter().flat_map(|s| c.lines[s.start..s.end].iter().map(|l| l.raw.clone())).collect();
+    if let Some(first) = ts.first() {
+        // Keep headers (including any BOM), but none of the target's bindings.
+        let remove: Vec<_> = ts.iter().flat_map(|s| s.start..s.end).collect();
+        t.remove_lines(&remove);
+        t.insert_lines(first.start, &take);
+    } else {
+        take.insert(0, "[native]".to_string());
+        t.insert_lines(t.lines.len(), &take);
     }
-    if first.start >= t.lines.len() {
-        lines.extend(take);
-    }
-    (Doc { lines, eol: t.eol }.text(), true)
+    (t.text(), true)
 }
 
 /// What to write.
@@ -141,6 +128,30 @@ mod tests {
         let p = plan_swap(Some(CUR), "[options]\nx = 3\n[native]\nF = input_enter  # c\nSpace = JUMP\n[foot]\n", true);
         assert!(p.native_same && p.staged.is_none());
         assert!(plan_swap(None, CUR, true).staged.is_none());
+    }
+
+    #[test]
+    fn live_swap_never_adds_or_removes_a_whole_native_section() {
+        let empty = "\u{feff}[options]\r\nx = 1\r\n[foot]\r\nZ = @LS_UP";
+        let repeated = "[native]\nZ = JUMP\n[native]\nB = ENTER\n[foot]\nQ = COVER\n";
+        let last = "[foot]\nV = COVER\n[native]";
+        for (old, next) in [(empty, CUR), (CUR, empty), (CUR, last), (repeated, empty), (empty, repeated)] {
+            let p = plan_swap(Some(old), next, true);
+            assert!(!p.native_same && same_native(old, &p.write), "{old} -> {next} wrote {}", p.write);
+            assert_eq!(p.staged.as_deref(), Some(next));
+            let closed = plan_swap(Some(old), next, false);
+            assert_eq!((closed.write.as_str(), closed.staged), (next, None));
+        }
+    }
+
+    #[test]
+    fn live_swap_keeps_ordinary_edits_and_handles_unicode_on_invalid_lines() {
+        let old = "[native]\nZ = JUMP\n[foot]\nA = COVER\n";
+        let next = "\u{feff}[foot]\r\nX = COVER";
+        assert_eq!(plan_swap(Some(old), next, true).write, format!("{next}\r\n[native]\r\nZ = JUMP"));
+        let live = plan_swap(Some(next), old, true).write;
+        assert!(live.contains("A = COVER") && native_pairs(&live).is_empty());
+        assert_eq!(native_pairs("[native]\nC = abcde键\n").len(), 1);
     }
 
     #[test]
