@@ -2129,6 +2129,7 @@ mod game {
                 }
             }
         }
+        let entered_foot = state == "foot" && k.state != "foot";
         let menu_changed = (state == "menu") != (k.state == "menu");
         if state != k.state || (in_vehicle && kind != k.kind) {
             let l = alloc::format!("STATE {state}{}", if in_vehicle { alloc::format!(" (kind {kind})") } else { String::new() });
@@ -2773,6 +2774,14 @@ mod game {
             runtime::refresh_interaction_widgets(now, pressed || k.interaction_presses.awaiting_release())
                 .and_then(|visible| k.door.widget_hint(visible))
         } else { None };
+        // The break-in prompt owns its ordinary melee alias. Read it once
+        // here, before guarding a shared firearm reload key.
+        let door_hint = door_widget.or(runtime::take_door_hint());
+        let reload_ready = watch_interactions && keyboard_live && gun && k.hand_raw.flatten().is_some()
+            && !phone_here && !wheel_key && !minigame && !viewfinder && layers.is_empty()
+            && !k.picker_open && !shop_tabs && !shop_accept && !pool_shot && !pool_ball && !pool_cue
+            && !k.pressure_held && !k.fishing_active && door_hint != Some(true) && !k.door.ready();
+        k.interaction_presses.update_reloads(reload_ready, &runtime::INTERACTIONS, now);
         for &code in &held {
             if photo && !k.cfg.binds_in("photo", code) {
                 if let Some(id) = crate::photo::zoom(&k.cfg, code) {
@@ -2797,7 +2806,11 @@ mod game {
                     } else {
                         host::log::line(format_args!("truekeys: {label} prompt, guarding against extra melee until release"));
                     }
+                } else if reload_ready && k.interaction_presses.armed_reload(&k.cfg, &chain, code, now) {
+                    host::log::line(format_args!("truekeys: firearm reload, hold for melee"));
                 }
+            } else if entered_foot && reload_ready {
+                k.interaction_presses.carry_reload(&k.cfg, &chain, code);
             }
             let Some(targets) = crate::picker::route(&k.cfg, code, k.picker_open,
                 k.interaction_presses.lookup(&k.cfg, &chain, code)) else { continue };
@@ -3000,10 +3013,7 @@ mod game {
             && !shop_tabs && !shop_accept && !pool_shot && !pool_ball && !pool_cue
             && !k.pressure_held && !k.fishing_active && !wheel_held && !wheel_open;
         let ready_before = k.door.ready();
-        // Prefer a live widget over another simultaneous icon request.
-        // Consume the resolver hint even when the widget is still visible.
-        let hint = door_widget.or(runtime::take_door_hint());
-        let watch = k.door.observe(door_eligible, hint, hooks::learn::read_within);
+        let watch = k.door.observe(door_eligible, door_hint, hooks::learn::read_within);
         if !ready_before && k.door.ready() {
             k.log.line("DOOR break-in hint confirmed by isolated MELEE_ATTACK_HOLD_ON");
         }

@@ -252,6 +252,9 @@ these copies on Uninstall.
   won't move, raise the meter. For a rev prompt, set the level the engine should hold, then hold W. Q
   opens and closes the vehicle / radio menu, which the mouse works. Motorbike and bicycle lean still
   use the pad's left stick (`Num8` / `Num5`): the game leans only from the stick, a known gap.
+- With a firearm in hand, tap the reload key (R by default) to reload. Hold it
+  past the configured `hold_ms` threshold for a melee strike. A visible action
+  prompt keeps its own timing. This only affects a shared reload and melee key.
 - **Minigames:** while a lockpick minigame is open (slim jim, hotwire) the mouse is the right
   stick and W A S D the left one; a `[minigame]` section goes in front for other keys. The snap gun
   has one stick, on the mouse: move it to find the direction the lock wants, left click pulls the
