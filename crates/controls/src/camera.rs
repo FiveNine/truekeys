@@ -85,12 +85,17 @@ pub(crate) fn share_latched(last_block: usize, block: usize, dt_us: u64, last_ms
     dt_us < 1_500 || (engine_ms != 0 && engine_ms == last_ms && dt_us < 50_000)
 }
 
+/// Each native look block supplies its own horizontal and vertical zoom factors.
+fn native_zoom(enabled: bool, factor: f32) -> f32 {
+    if enabled && factor.is_finite() && (0.02..=2.0).contains(&factor) { factor } else { 1.0 }
+}
+
 #[cfg(not(test))]
 pub use imp::*;
 
 #[cfg(not(test))]
 mod imp {
-use super::{AtomicPair, share_latched};
+use super::{AtomicPair, native_zoom, share_latched};
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
@@ -440,6 +445,8 @@ pub static NATIVE_ON: core::sync::atomic::AtomicBool = core::sync::atomic::Atomi
 /// Radians per count (f32 bits), sensitivities included; and y inverted.
 pub static NATIVE_SCALE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 pub static NATIVE_INVERT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// Whether the mouse delta follows the current camera's zoom (the default).
+pub static NATIVE_ZOOM_SCALE: AtomicBool = AtomicBool::new(true);
 /// Vertical turn speed relative to horizontal (f32 bits; `[mouse] vertical_sensitivity`).
 pub static NATIVE_Y_FACTOR: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0x3F80_0000);
 /// `[mouse] no_coast`: after each look update, the look block's stick-ramp node (`block + 0x340`,
@@ -584,10 +591,8 @@ unsafe extern "system" fn look_pull(block: usize, flag: usize) -> u64 {
     }
     let scale = f32::from_bits(NATIVE_SCALE.load(Ordering::Relaxed));
     let b = block as *mut u8;
-    let zoom = |o: usize| {
-        let z = b.add(o).cast::<f32>().read_unaligned();
-        if z.is_finite() && (0.02..=2.0).contains(&z) { z } else { 1.0 }
-    };
+    let enabled = NATIVE_ZOOM_SCALE.load(Ordering::Relaxed);
+    let zoom = |o: usize| native_zoom(enabled, b.add(o).cast::<f32>().read_unaligned());
     let ydir = if NATIVE_INVERT.load(Ordering::Relaxed) { 1.0 } else { -1.0 };
     let dh = -(dx as f32) * scale * zoom(0x30);
     let dp = ydir * dy as f32 * scale * zoom(0x34) * f32::from_bits(NATIVE_Y_FACTOR.load(Ordering::Relaxed));
@@ -725,6 +730,20 @@ pub fn auto_center_sites(base: usize) -> [host::hooks::CallSite; 1] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_look_respects_zoom_scale() {
+        let (stock, _) = crate::config::Config::parse("");
+        let (off, notes) = crate::config::Config::parse("[mouse]\nzoom_scale = false\n");
+        assert!(notes.is_empty());
+        for factor in [0.02, 0.25, 0.5, 1.0, 2.0] {
+            assert_eq!(native_zoom(stock.mouse.zoom_scale, factor), factor);
+            assert_eq!(native_zoom(off.mouse.zoom_scale, factor), 1.0);
+        }
+        for invalid in [0.0, -1.0, 2.01, f32::INFINITY, f32::NAN] {
+            assert_eq!(native_zoom(true, invalid), 1.0);
+        }
+    }
 
     #[test]
     fn atomic_pair_accumulates_and_drains_signed_deltas_without_carry_leak() {

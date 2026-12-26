@@ -3259,6 +3259,7 @@ mod game {
             }
             camera::NATIVE_SCALE.store((camera::RADIANS_PER_COUNT * mult).to_bits(), Ordering::Relaxed);
             camera::NATIVE_INVERT.store(m.invert_y, Ordering::Relaxed);
+            camera::NATIVE_ZOOM_SCALE.store(m.zoom_scale, Ordering::Relaxed);
             camera::NATIVE_ON.store(true, Ordering::Release);
             if k.wheel_was_open {
                 hooks::set_right_stick(None);
