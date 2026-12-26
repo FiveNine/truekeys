@@ -280,6 +280,42 @@ mod tests {
     }
 
     #[test]
+    fn saving_skips_an_occupied_temp_file() {
+        let (d, mut req) = setup("occupied");
+        let ini = req.folder.join("truekeys.ini");
+        let occupied = req.folder.join(format!(".truekeys.ini.tmp-{}", std::process::id()));
+        std::fs::write(&ini, OLD).unwrap();
+        std::fs::write(&occupied, "other save").unwrap();
+        req.text = NEW.into();
+        let out = apply(&req);
+        assert!(out.error.is_none() && out.changed);
+        assert_eq!(read_checked(&ini).unwrap(), NEW);
+        assert_eq!(read_checked(&backups::list(&req.backups_dir)[0].path).unwrap(), OLD);
+        assert_eq!(read_checked(&occupied).unwrap(), "other save");
+        assert_eq!(req.folder.read_dir().unwrap().count(), 2);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn saving_to_a_locked_file_only_cleans_up_our_own_temp_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (d, mut req) = setup("locked");
+        let ini = req.folder.join("truekeys.ini");
+        let occupied = req.folder.join(format!(".truekeys.ini.tmp-{}", std::process::id()));
+        std::fs::write(&ini, OLD).unwrap();
+        std::fs::write(&occupied, "other save").unwrap();
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(1).open(&ini).unwrap();
+        req.text = NEW.into();
+        assert!(apply(&req).error.is_some());
+        drop(lock);
+        assert_eq!(read_checked(&ini).unwrap(), OLD);
+        assert_eq!(read_checked(&occupied).unwrap(), "other save");
+        assert_eq!(req.folder.read_dir().unwrap().count(), 2);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
     fn closed_game_gets_the_whole_file_after_a_backup() {
         let (d, mut req) = setup("closed");
         std::fs::write(req.folder.join("truekeys.ini"), OLD).unwrap();
