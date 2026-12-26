@@ -655,7 +655,42 @@ impl Config {
                 }
             }
         }
+        cfg.vehicle_replies();
         (cfg, notes)
+    }
+
+    /// Moving the native lock-on in the editor must move the replies with it.
+    /// Older files can bind the layer explicitly, including a shared taxi key.
+    fn vehicle_replies(&mut self) {
+        let Some(vehicle) = self.index("vehicle") else { return };
+        if self.index("talk").is_none() {
+            return;
+        }
+        let mut locks = self.keybind.iter().filter(|(n, _)| n == "INTERACT_LOCKON_VEH");
+        let Some(&(_, key)) = locks.next() else { return };
+        if locks.next().is_some() {
+            return;
+        }
+        let explicit = self.sections[vehicle].binds.iter().any(|(_, ts)| {
+            ts.iter().any(|t| matches!(&t.what, What::Layer(n) if n == "talk"))
+        });
+        if !explicit && self.lookup(&self.chain("vehicle", false), key).is_none() {
+            let mut targets = Vec::new();
+            if parse_target("layer:talk", &[], &mut targets).is_ok() {
+                self.sections[vehicle].binds.push((key, targets));
+            }
+        }
+        // An inherited reply layer must not take the pilot's mouse buttons.
+        let replies: Vec<_> = self.sections[vehicle].binds.iter().filter_map(|(key, ts)| {
+            ts.iter().any(|t| matches!(&t.what, What::Layer(n) if n == "talk")).then_some(*key)
+        }).collect();
+        for key in replies {
+            for state in ["heli", "plane"] {
+                if let Some(i) = self.index(state).filter(|_| !self.binds_in(state, key)) {
+                    self.sections[i].binds.push((key, Vec::new()));
+                }
+            }
+        }
     }
 
     fn option(&mut self, key: &str, value: &str) -> Result<(), String> {
@@ -1307,11 +1342,12 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
         // In a taxi: right mouse button (the driver's options), then E (skip the ride) (#43).
         for state in ["passenger", "car"] {
             let chain = c.chain(state, false);
-            assert_eq!(c.talk_takes(&chain, e, &[rmb]), Some(rmb));
-            // E first: the clicks after it are the replies.
-            assert_eq!(c.talk_takes(&chain, e, &[]), None);
-            assert_eq!(c.talk_takes(&chain, key("W"), &[rmb]), None);
-            assert_eq!(c.with_held_layers(chain, &[], &[e]).1, ["talk"]);
+            assert_eq!(c.talk_takes(&chain, e, &[rmb]), None);
+            assert!(c.with_held_layers(chain.clone(), &[], &[e]).1.is_empty());
+            let lock = key("O");
+            assert_eq!(c.talk_takes(&chain, lock, &[rmb]), Some(rmb));
+            assert_eq!(c.talk_takes(&chain, lock, &[]), None);
+            assert_eq!(c.with_held_layers(chain, &[], &[lock]).1, ["talk"]);
         }
         // G talks to the driver there, as on foot; H is the negative reply.
         for (k, action) in [("G", "INTERACT_LOCKON_POS"), ("H", "INTERACT_LOCKON_NEG")] {
@@ -1443,20 +1479,53 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
     }
 
     #[test]
-    fn vehicle_e_talks_and_g_honks() {
-        // In vehicles E locks on to a person (natively) and, held, makes the mouse buttons the
-        // replies; the horn is on G. One key each: the lock-on is off the Up arrow.
+    fn vehicle_replies_follow_a_single_native_remap_and_stay_out_of_aircraft() {
+        let preset = include_str!("../../../config/truekeys.ini");
+        let custom = preset.replace("O = INTERACT_LOCKON_VEH", "F6 = INTERACT_LOCKON_VEH");
+        let (cfg, notes) = Config::parse(&custom);
+        assert!(notes.is_empty(), "{notes:?}");
+        let key = |name| key_code(name).unwrap();
+        let replies = |cfg: &Config, state, k| cfg.with_held_layers(cfg.chain(state, false), &[], &[key(k)]).1;
+        for state in ["car", "passenger", "motorbike", "bicycle", "boat"] {
+            assert_eq!(replies(&cfg, state, "F6"), ["talk"], "{state}");
+            assert!(replies(&cfg, state, "O").is_empty());
+            assert!(replies(&cfg, state, "E").is_empty());
+        }
+        for state in ["plane", "heli", "foot", "menu"] {
+            assert!(replies(&cfg, state, "F6").is_empty());
+        }
+        let taxi = cfg.chain("passenger", false);
+        assert_eq!(cfg.talk_takes(&taxi, key("F6"), &[key("Mouse2")]), Some(key("Mouse2")));
+        let (manual, _) = Config::parse(&alloc::format!("{custom}\n[vehicle]\nK = layer:talk\n"));
+        assert_eq!(replies(&manual, "car", "K"), ["talk"]);
+        assert!(replies(&manual, "car", "F6").is_empty());
+        assert!(replies(&manual, "heli", "K").is_empty());
+        let (masked, _) = Config::parse(&alloc::format!("{custom}\n[vehicle]\nF6 =\n"));
+        assert!(replies(&masked, "car", "F6").is_empty());
+        let (none, _) = Config::parse(&preset.replace("O = INTERACT_LOCKON_VEH", "# removed"));
+        assert!(replies(&none, "car", "O").is_empty());
+    }
+
+    #[test]
+    fn vehicle_interact_does_not_activate_lock_on_or_replies() {
         let (c, _) = Config::parse(include_str!("../../../config/truekeys.ini"));
         let on = |a: &str, k: &str| c.keybind.iter().any(|(n, kk)| n == a && *kk == key_code(k).unwrap());
-        assert!(on("INTERACT_LOCKON_VEH", "E") && !on("INTERACT_LOCKON_VEH", "Up"));
+        assert!(on("INTERACT_LOCKON_VEH", "O") && !on("INTERACT_LOCKON_VEH", "Up"));
+        assert!(!on("INTERACT_LOCKON_VEH", "E") && on("VEH_FLY_VERTICAL_FLIGHT_MODE", "E"));
         assert!(on("VEH_HORN", "G") && !on("VEH_HORN", "E"));
         let e = key_code("E").unwrap();
-        for state in ["car", "boat", "passenger"] {
-            let t = c.lookup(&c.chain(state, false), e).expect("E in a vehicle");
-            assert!(t.iter().any(|t| matches!(&t.what, What::Layer(n) if n == "talk")), "{state}");
+        let lock = key_code("O").unwrap();
+        for state in ["car", "motorbike", "bicycle", "boat", "passenger", "heli", "plane"] {
+            let chain = c.chain(state, false);
+            let t = c.lookup(&chain, e).expect("E in a vehicle");
+            assert_eq!(t.len(), 1, "{state}");
+            assert_eq!(t[0].what, What::Key(key_code("F22").unwrap()));
+            if !matches!(state, "heli" | "plane") {
+                assert_eq!(c.with_held_layers(chain, &[], &[lock]).1, ["talk"], "{state}");
+            }
         }
         for state in ["heli", "plane"] {
-            let has_talk = c.lookup(&c.chain(state, false), e).is_some_and(|t| t.iter().any(|t| matches!(&t.what, What::Layer(n) if n == "talk")));
+            let has_talk = c.lookup(&c.chain(state, false), lock).is_some_and(|t| t.iter().any(|t| matches!(&t.what, What::Layer(n) if n == "talk")));
             assert!(!has_talk, "{state}: no talk layer");
         }
         let g = key_code("G").unwrap();

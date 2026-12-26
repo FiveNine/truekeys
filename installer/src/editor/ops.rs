@@ -1289,6 +1289,17 @@ mod tests {
     }
 
     #[test]
+    fn moving_vehicle_lock_on_leaves_no_static_reply_key_behind() {
+        let doc = move_word(&def(), "O", "F6", "INTERACT_LOCKON_VEH").unwrap().0;
+        let d = Doc::parse(&doc.text());
+        assert!(native_line(&d, "F6", "INTERACT_LOCKON_VEH").is_some());
+        assert!(native_line(&d, "O", "INTERACT_LOCKON_VEH").is_none());
+        assert!(native_line(&d, "E", "VEH_FLY_VERTICAL_FLIGHT_MODE").is_some());
+        assert_eq!(route(&d, "passenger", "E"), ["key:F22"]);
+        assert!(route(&d, "car", "O").is_empty());
+    }
+
+    #[test]
     fn moving_a_section_line_renames_it() {
         let d = def();
         let fwd = control(&d, "foot", "W", "Move forward");
