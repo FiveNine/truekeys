@@ -72,8 +72,7 @@ pub struct Status {
     pub patched_copies: Vec<PathBuf>,
     /// truekeys.ini says the game runs under VODKA (`vodka = on`).
     pub vodka: bool,
-    /// Every other file truekeys puts in the folder (`truekeys*`, the icon library, temporary
-    /// files): the bindings and their backups, the logs, the dev tools' dumps.
+    /// The icon library, bindings and backups, logs, dev tools' dumps and temporary files.
     pub files: Vec<PathBuf>,
 }
 
@@ -106,8 +105,32 @@ impl Status {
 /// `truekeys-run<n>.log`, the dev tools' `truekeys-*.txt` / `.tsv` dumps, the icon library, and
 /// the temporary files of the installer (`*.truekeys-tmp`) and the runtime (`*.tmp` of those).
 fn truekeys_file(name: &str) -> bool {
+    fn numbered(name: &str, prefix: &str, suffix: &str) -> bool {
+        name.strip_prefix(prefix)
+            .and_then(|rest| rest.strip_suffix(suffix))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    }
+
+    // Someone may have unpacked the installer here, or kept their own named copies.
     let n = name.to_ascii_lowercase();
-    n.starts_with("truekeys") || n.starts_with("input_icons_truekeys") || n.ends_with(".truekeys-tmp")
+    if matches!(
+        n.as_str(),
+        LIBRARY
+            | "truekeys.truekeys-tmp"
+            | "input_icons_truekeys.truekeys-tmp"
+            | "amd_fidelityfx_loader_xbox.truekeys-tmp"
+            | "vcruntime140_1.truekeys-tmp"
+            | "bindings.ini.truekeys-tmp"
+    ) || numbered(&n, "truekeys.ini.before-", "")
+    {
+        return true;
+    }
+    let n = n.strip_suffix(".tmp").unwrap_or(&n);
+    matches!(n, INI | "truekeys.log" | "truekeys-status.txt" | "truekeys-bindings-dump.tsv")
+        || numbered(n, "truekeys-run", ".log")
+        || ["truekeys-dump-", "truekeys-names-", "truekeys-timeline-", "truekeys-menu-tree-"]
+            .iter()
+            .any(|prefix| numbered(n, prefix, ".txt"))
 }
 
 /// The DLL in a slot, against the game's own (`original`) and this installer's (`len`, `sha256`).
@@ -626,12 +649,35 @@ mod tests {
             "truekeys-menu-tree-2.txt",
             "truekeys-bindings-dump.tsv",
             "truekeys.log.tmp",
+            "truekeys-status.txt",
+            "truekeys-status.txt.tmp",
+            "truekeys-menu-tree-12.txt.tmp",
+            "truekeys-bindings-dump.tsv.tmp",
+            "truekeys.ini.tmp",
+            "truekeys.truekeys-tmp",
+            "bindings.ini.truekeys-tmp",
+            "vcruntime140_1.truekeys-tmp",
             "TrueKeys.INI",
             "input_icons_truekeys.truekeys-tmp",
             "amd_fidelityfx_loader_xbox.truekeys-tmp",
             "game_truekeys.exe",
         ];
-        let theirs = ["game.exe", "input_icons.gfx", "settings.ini", "game.log", "amd_fidelityfx_loader_xbox.dll", "vcruntime140_1.dll"];
+        let theirs = [
+            "game.exe",
+            "input_icons.gfx",
+            "settings.ini",
+            "game.log",
+            "amd_fidelityfx_loader_xbox.dll",
+            "vcruntime140_1.dll",
+            "truekeys.exe",
+            "truekeys.dll",
+            "TrueKeys-personal.ini",
+            "truekeys.ini.before-notes",
+            "truekeys-run.log",
+            "truekeys-menu-tree-mine.txt",
+            "input_icons_truekeys-backup.gfx",
+            "unrelated.truekeys-tmp",
+        ];
         for f in ours.iter().chain(&theirs) {
             fs::write(d.join(f), b"x").unwrap();
         }
@@ -644,7 +690,7 @@ mod tests {
             assert!(!d.join(f).exists(), "{f} left behind");
         }
         for f in theirs {
-            assert!(d.join(f).exists(), "{f} removed");
+            assert_eq!(fs::read(d.join(f)).ok().as_deref(), Some(&b"x"[..]), "{f} removed or changed");
         }
         assert!(!inspect(&d).unwrap().anything());
         fs::remove_dir_all(&d).unwrap();
