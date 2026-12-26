@@ -11,6 +11,11 @@
 //! never maps the file. It always maps `vcruntime140_1.dll`, so a second build (`--features
 //! pengvin`) stands in for that one the same way. That one starts truekeys on PengVIn only, and
 //! where it is mapped there the FidelityFX stand-in leaves the start to it.
+//!
+//! Florida Driving Sim (FDS) loads `.dll` mods itself before the title's entry point (0.4.0+);
+//! the `--features fds` build is a plain plugin DLL: no exports and no original loader, and it
+//! takes the mapped title image's base from the `FDS_GAME_IMAGE_BASE` environment variable FDS
+//! sets before loading mods.
 
 use core::ffi::c_void;
 
@@ -55,6 +60,7 @@ extern "system" {
 
 // The exports: build.rs exports each under the original's name (`/EXPORT:ffxQuery=truekeys_ffx_query`),
 // since the import thunks already carry those names. Arguments and results pass through untouched.
+#[cfg(any(feature = "standin", feature = "pengvin"))]
 macro_rules! forward {
     ($export:ident, $original:ident) => {
         #[no_mangle]
@@ -84,11 +90,73 @@ mod exports {
 /// Whether this copy is the one to start truekeys: the PengVIn build on PengVIn, the other one
 /// elsewhere (and on PengVIn when it is the only one there).
 unsafe fn ours_to_start() -> bool {
+    if cfg!(feature = "fds") {
+        return true;
+    }
     let native = truekeys_host::native::detect();
     if cfg!(feature = "pengvin") {
         return native;
     }
     !native || !is_truekeys(GetModuleHandleW(PENGVIN_SLOT.as_ptr()) as usize)
+}
+
+/// The base of the title image FDS mapped, from `FDS_GAME_IMAGE_BASE` (hex, as FDS writes it);
+/// fallback to `GetModuleHandleW(NULL)` when loaded outside FDS's mod loader.
+///
+/// Reads the variable into a stack buffer through the resolved Windows function, without going
+/// through `truekeys_host::sys::env_var`: its `Vec` allocation would run before `win::init`, when
+/// the runtime's own allocator has no heap functions yet.
+#[cfg(feature = "fds")]
+unsafe fn fds_game_base() -> usize {
+    use truekeys_host::win::Lazy;
+    static GET_ENVIRONMENT_VARIABLE_W: Lazy = Lazy::new("kernel32.dll", "GetEnvironmentVariableW");
+    unsafe fn parse(units: &[u16]) -> Option<usize> {
+        fn hex(u: u16) -> Option<usize> {
+            match u {
+                0x30..=0x39 => Some((u - 0x30) as usize),
+                0x41..=0x46 => Some((u - 0x41 + 10) as usize),
+                0x61..=0x66 => Some((u - 0x61 + 10) as usize),
+                _ => None,
+            }
+        }
+        let mut i = 0;
+        while i < units.len() && (units[i] == b' ' as u16 || units[i] == b'\t' as u16) {
+            i += 1;
+        }
+        if i + 2 <= units.len() && units[i] == b'0' as u16 && (units[i + 1] == b'x' as u16 || units[i + 1] == b'X' as u16) {
+            i += 2;
+        }
+        let (mut value, mut any) = (0usize, false);
+        while i < units.len() {
+            let Some(d) = hex(units[i]) else { break; };
+            value = value.wrapping_mul(16).wrapping_add(d);
+            any = true;
+            i += 1;
+        }
+        any.then_some(value)
+    }
+    let get = GET_ENVIRONMENT_VARIABLE_W.get();
+    if get != 0 {
+        let name: [u16; 19] = {
+            let mut n = [0u16; 19];
+            for (dst, &src) in n.iter_mut().zip(b"FDS_GAME_IMAGE_BASE") {
+                *dst = u16::from(src);
+            }
+            n
+        };
+        let mut buf = [0u16; 64];
+        // SAFETY: GetEnvironmentVariableW(name, buffer, size); name is NUL-terminated.
+        let n = unsafe {
+            let call = core::mem::transmute::<usize, extern "system" fn(*const u16, *mut u16, u32) -> u32>(get);
+            call(name.as_ptr(), buf.as_mut_ptr(), buf.len() as u32)
+        } as usize;
+        if n != 0 && n < buf.len() {
+            if let Some(base) = parse(&buf[..n]) {
+                return base;
+            }
+        }
+    }
+    GetModuleHandleW(core::ptr::null()) as usize
 }
 
 const PENGVIN_SLOT: [u16; 19] = {
@@ -135,7 +203,11 @@ unsafe fn patched(base: usize) -> bool {
 pub extern "system" fn truekeys_dll_main(_module: *mut c_void, reason: u32, _reserved: *mut c_void) -> i32 {
     const DLL_PROCESS_ATTACH: u32 = 1;
     if reason == DLL_PROCESS_ATTACH {
-        // SAFETY: the host's GetModuleHandleW(NULL) gives the game's image; its header is mapped.
+        // SAFETY: the host's GetModuleHandleW(NULL) gives the game's image, or FDS names the
+        // image it mapped; its header is mapped either way.
+        #[cfg(feature = "fds")]
+        let base = unsafe { fds_game_base() };
+        #[cfg(not(feature = "fds"))]
         let base = unsafe { GetModuleHandleW(core::ptr::null()) } as usize;
         if base != 0 && unsafe { ours_to_start() && supported(base) && !patched(base) } {
             // SAFETY: written once, before truekeys_start reads it, on the loading thread.

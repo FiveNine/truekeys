@@ -9,24 +9,29 @@ fn main() {
     println!("cargo:rustc-cdylib-link-arg=/NODEFAULTLIB");
     println!("cargo:rustc-cdylib-link-arg=/DYNAMICBASE");
     let on = |feature: &str| std::env::var_os(format!("CARGO_FEATURE_{feature}")).is_some();
+    let (standin, pengvin, fds) = (on("STANDIN"), on("PENGVIN"), on("FDS"));
+    if [standin, pengvin, fds].into_iter().filter(|&on| on).count() > 1 {
+        panic!("one host build per compile: standin, pengvin or fds");
+    }
     // The original DLL's exports, each a jump to the original (standin.rs).
-    let exports: &[(&str, &str)] = match (on("STANDIN"), on("PENGVIN")) {
-        (true, true) => panic!("one stand-in per build: standin or pengvin"),
-        (true, false) => &[
+    let exports: &[(&str, &str)] = match (standin, pengvin, fds) {
+        (true, false, false) => &[
             ("ffxConfigure", "truekeys_ffx_configure"),
             ("ffxCreateContext", "truekeys_ffx_create_context"),
             ("ffxDestroyContext", "truekeys_ffx_destroy_context"),
             ("ffxDispatch", "truekeys_ffx_dispatch"),
             ("ffxQuery", "truekeys_ffx_query"),
         ],
-        (false, true) => &[
+        (false, true, false) => &[
             ("__CxxFrameHandler4", "truekeys_frame_handler4"),
             ("__NLG_Dispatch2", "truekeys_nlg_dispatch2"),
             ("__NLG_Return2", "truekeys_nlg_return2"),
         ],
-        (false, false) => &[],
+        (false, false, true) => &[],
+        (false, false, false) => &[],
+        _ => unreachable!(),
     };
-    if !exports.is_empty() {
+    if standin || pengvin || fds {
         println!("cargo:rustc-cdylib-link-arg=/ENTRY:truekeys_dll_main");
         for (export, internal) in exports {
             println!("cargo:rustc-cdylib-link-arg=/EXPORT:{export}={internal}");

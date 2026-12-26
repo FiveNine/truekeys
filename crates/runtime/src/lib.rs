@@ -17,7 +17,7 @@ extern crate alloc;
 mod config;
 mod glyphs;
 mod icons;
-#[cfg(all(any(feature = "standin", feature = "pengvin"), not(test)))]
+#[cfg(all(any(feature = "standin", feature = "pengvin", feature = "fds"), not(test)))]
 mod standin;
 
 use truekeys_host::{fs, hook, hooks, lock, log, win};
