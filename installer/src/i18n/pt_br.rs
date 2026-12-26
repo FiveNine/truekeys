@@ -236,6 +236,8 @@ pub(super) fn text(en: &str) -> &str {
         "Menu social club" => "Menu do Social Club",
         "Menu social club secondary" => "Menu secundário do Social Club",
         "Menu up" => "Menu • cima",
+        "Photo Studio" => "Estúdio de fotografia",
+        "Rotate the subject or adjust the lamp with the look keys. The secondary menu tab keys control zoom." => "Use as teclas de visão para girar o modelo ou ajustar a luz. Controle o zoom com as teclas das abas secundárias do menu.",
         "Menus" => "Menus",
         "Menus and UI" => "Menus e interface",
         "Middle" => "Meio",

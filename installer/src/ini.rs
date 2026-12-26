@@ -334,6 +334,20 @@ mod tests {
     }
 
     #[test]
+    fn update_adds_studio_keys_without_overwriting_mapped_or_unbound_ones() {
+        let base = include_str!("../../config/previous/059-19ec449.ini");
+        let old = format!("{base}\n[photo : -]\nJ = LOOK_LR*-0.8\nI =\n");
+        let Outcome::Upgraded { text, .. } = run(&old) else { panic!("not upgraded") };
+        let photo = bindings(&text, "photo");
+        assert!(photo.contains(&("J".into(), "LOOK_LR*-0.8".into())));
+        assert!(photo.contains(&("I".into(), String::new())));
+        assert!(photo.contains(&("K".into(), "LOOK_UD*0.65".into())));
+        assert!(photo.contains(&("L".into(), "LOOK_LR*0.65".into())));
+        assert_eq!(photo.len(), 4);
+        assert_eq!(run(&text), Outcome::Current);
+    }
+
+    #[test]
     fn repeated_options_keep_the_effective_last_value() {
         let old = "[options]\nvodka = off\n[options]\nvodka = on\n";
         let user = "[options]\nvodka = on\n[options]\nvodka = off\n";

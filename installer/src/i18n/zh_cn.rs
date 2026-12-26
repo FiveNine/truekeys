@@ -138,6 +138,8 @@ pub(super) fn text(en: &str) -> &str {
         "Map" => "地图",
         "Menu accept" => "菜单确认",
         "Menus and UI" => "菜单与界面",
+        "Photo Studio" => "摄影室",
+        "Rotate the subject or adjust the lamp with the look keys. The secondary menu tab keys control zoom." => "用视角键旋转拍摄对象或调整灯光，用菜单次级标签切换键拉近或拉远。",
         "Menus" => "菜单",
         "Middle click" => "鼠标中键",
         "Middle" => "中键",
