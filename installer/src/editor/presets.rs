@@ -110,6 +110,16 @@ pub fn flight_on_letters(model: &Model, name: &str) -> bool {
     }))
 }
 
+// The stock J releases a grapple on foot. Keep that line intact when adding
+// the aircraft override. Any other native use of either key is a conflict.
+fn flight_native_free(model: &Model, stock: &Model, num: &str, letter: &str) -> bool {
+    let mut native = model.native.iter().filter(|b| b.key == num || b.key == letter);
+    let Some(b) = native.next() else { return true };
+    native.next().is_none() && b.key == "J" && b.ctx == "foot" && !b.generated
+        && b.words == ["MELEE_GRAPPLE_RELEASE"]
+        && stock.native.iter().any(|d| d.key == b.key && d.ctx == b.ctx && !d.generated && d.words == b.words)
+}
+
 /// One undoable edit in the selected aircraft only. A whole-key swap could move
 /// a native control or pull a vehicle's inherited lean into the aircraft.
 pub fn switch_flight_keys(doc: &Doc, state: &'static super::model::State) -> super::ops::OpResult {
@@ -134,7 +144,7 @@ pub fn switch_flight_keys(doc: &Doc, state: &'static super::model::State) -> sup
         });
         // Only our empty numpad masks may be replaced when moving back.
         if !matches!(name, "plane" | "heli") || shared || aliased || m.parent_binds(name, letter)
-            || m.native.iter().any(|b| b.key == num || b.key == letter)
+            || !flight_native_free(&m, &stock, num, letter)
             || m.options.values().chain(m.mouse.values()).any(|o| key_eq(&o.value, num) || key_eq(&o.value, letter))
             || section.binds.iter().filter(|b| b.key == from).count() != 1
             || dest.next().is_some_and(|b| !restore || !m.parent_binds(name, num) || !b.words.is_empty() || !b.comment.is_empty())
@@ -252,6 +262,8 @@ mod tests {
             let m = Model::build(&moved);
             assert!(flight_on_letters(&m, name));
             assert!(!flight_on_letters(&m, other));
+            assert_eq!(crate::editor::swap::native_diff(&ini, &moved.text()), (vec![], vec![]));
+            assert_eq!(key_function(&moved, "foot", "J").as_deref(), Some("Melee grapple release"));
             for (num, key, axis) in FLIGHT {
                 assert_eq!(effective_words(&moved, name, key).unwrap(), [axis]);
                 assert!(effective_words(&moved, name, num).is_none_or(|w| w.is_empty()));
@@ -259,6 +271,30 @@ mod tests {
             }
             assert_eq!(switch_flight_keys(&Doc::parse(&moved.text()), page).unwrap().0.text(), ini);
         }
+    }
+
+    #[test]
+    fn flight_letters_share_only_the_stock_on_foot_release() {
+        let ini = crate::editor::default_ini();
+        let release = "J = MELEE_GRAPPLE_RELEASE";
+        let plane = crate::editor::model::state("plane").unwrap();
+        let moved = switch_flight_keys(&Doc::parse(ini), plane).unwrap().0.text();
+        for input in [ini, &moved] {
+            for replacement in [
+                "J = JUMP", "J = ID_13E", "J = MELEE_GRAPPLE_RELEASE VEH_HORN",
+                "J = MELEE_GRAPPLE_RELEASE\nj = MELEE_GRAPPLE_RELEASE",
+                "# In vehicles\nJ = MELEE_GRAPPLE_RELEASE",
+                "I = MELEE_GRAPPLE_RELEASE", "K = VEH_HORN", "L = JUMP", "Num4 = MELEE_GRAPPLE_RELEASE",
+            ] {
+                let text = input.replacen(release, replacement, 1);
+                let d = Doc::parse(&text);
+                assert!(switch_flight_keys(&d, plane).is_err(), "{replacement}");
+                assert_eq!(d.text(), text);
+            }
+        }
+        let custom = ini.replacen(release, "F7 = MELEE_GRAPPLE_RELEASE", 1);
+        let moved = switch_flight_keys(&Doc::parse(&custom), plane).unwrap().0;
+        assert_eq!(switch_flight_keys(&moved, plane).unwrap().0.text(), custom);
     }
 
     #[test]

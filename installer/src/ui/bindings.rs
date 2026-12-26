@@ -658,17 +658,6 @@ impl BindingsTab {
         self.drawer(ctx, shared);
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::symmetric(24, 18))).show(ctx, |ui| {
             self.header(ui, shared);
-            let state = self.state;
-            if let Some(ed) = self.ed.as_mut().filter(|_| matches!(state.id, "plane" | "heli")) {
-                let label = if presets::flight_on_letters(&ed.model, state.id) {
-                    tr("Move pitch and roll to the numpad")
-                } else {
-                    tr("Move pitch and roll to IJKL")
-                };
-                if ui.button(label).on_hover_text(tr("Only this aircraft. I/K for pitch, J/L for roll.")).clicked() {
-                    ed.edit(shared, |doc| presets::switch_flight_keys(doc, state));
-                }
-            }
             ui.add_space(10.0);
             egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
                 self.board(ui, shared);
@@ -743,7 +732,7 @@ impl BindingsTab {
     }
 
     fn header(&mut self, ui: &mut egui::Ui, shared: &mut Shared) {
-        let Some(ed) = self.ed.as_ref() else { return };
+        let Some(ed) = self.ed.as_mut() else { return };
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
@@ -752,6 +741,13 @@ impl BindingsTab {
                     ui.label(RichText::new(n).color(theme::MUTED).size(13.0));
                 }
             });
+            let state = self.state;
+            if matches!(state.id, "plane" | "heli") {
+                let label = if presets::flight_on_letters(&ed.model, state.id) { tr("Use the numpad") } else { tr("Use IJKL") };
+                if ui.button(label).on_hover_text(tr("Only this aircraft. I/K for pitch, J/L for roll.")).clicked() {
+                    ed.edit(shared, |doc| presets::switch_flight_keys(doc, state));
+                }
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let n = ed.warnings.len();
                 let (text, color) = if n == 0 { (tr("No issues").to_string(), theme::GOOD) } else { (tr_format!("{n} issue{}", if n == 1 { "" } else { "s" }, n = n), theme::WARN) };
