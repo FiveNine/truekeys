@@ -1,7 +1,7 @@
 //! Hot-swap planning. truekeys reads truekeys.ini again within a second while the game runs,
 //! except the [native] lines: those are set up at start-up, and changing them mid-game can crash the
-//! game (README / CONTRIBUTING). So while the game runs a swap writes everything but [native] now
-//! and keeps the [native] in use; the new [native] waits until the game has closed.
+//! game (README / CONTRIBUTING). During play, the native keys and the menu shortcut that
+//! follows the extra option stay together. The complete change waits until the game closes.
 //!
 //! Ported from ClearW0lf's truekeys editor (GPL-3.0-or-later, used here under GPL-3.0).
 
@@ -49,6 +49,7 @@ pub fn with_native_from(target: &str, current: &str) -> (String, bool) {
     if ts.is_empty() && cs.is_empty() {
         return (target.to_string(), false);
     }
+    super::ops::keep_live_menu_shortcut(&mut t, &c);
     let mut take: Vec<String> = cs.iter().flat_map(|s| c.lines[s.start..s.end].iter().map(|l| l.raw.clone())).collect();
     if let Some(first) = ts.first() {
         // Keep headers (including any BOM), but none of the target's bindings.
@@ -128,6 +129,35 @@ mod tests {
         let p = plan_swap(Some(CUR), "[options]\nx = 3\n[native]\nF = input_enter  # c\nSpace = JUMP\n[foot]\n", true);
         assert!(p.native_same && p.staged.is_none());
         assert!(plan_swap(None, CUR, true).staged.is_none());
+    }
+
+    #[test]
+    fn menu_extra_shortcut_waits_with_the_native_key() {
+        let default = crate::editor::default_ini();
+        let moved = super::super::ops::swap_keys(&Doc::parse(default), "menu", "Y", "Z").unwrap().0.text();
+        let first = plan_swap(Some(default), &moved, true);
+        assert_eq!(first.staged.as_deref(), Some(moved.as_str()));
+        assert!(first.write.contains("Tab = key:Y"));
+        assert_eq!(first.write, default);
+
+        let edited = moved.replace("aim_key = Mouse2", "aim_key = Mouse4");
+        let second = plan_swap(Some(&first.write), &edited, true);
+        assert_eq!(second.write, default.replace("aim_key = Mouse2", "aim_key = Mouse4"));
+        assert_eq!(second.staged.as_deref(), Some(edited.as_str()));
+        let closed = plan_swap(Some(&second.write), &edited, false);
+        assert_eq!((closed.write, closed.staged), (edited, None));
+    }
+
+    #[test]
+    fn menu_extra_shortcut_keeps_unrelated_live_edits_and_private_groups() {
+        let current = "[native]\nK = GAME_MENU_EXTRA_OPTION\n[menu : -]\nH = key:K\n";
+        let next = "[native]\nP = GAME_MENU_EXTRA_OPTION\n[groups]\n@Shortcut = key:P   # next\n[menu : -]\nG = @Shortcut\nH =\nJ = tap:key:P\n[foot]\nG = key:P\n";
+        let p = plan_swap(Some(current), next, true);
+        assert_eq!(p.write, next.replace("P = GAME", "K = GAME").replace("@Shortcut = key:P", "@Shortcut = key:K"));
+        assert_eq!(p.staged.as_deref(), Some(next));
+        for target in [next.replace("G = @Shortcut", "G ="), next.replace("G = key:P", "G = hold:@Shortcut")] {
+            assert_eq!(plan_swap(Some(current), &target, true).write, target.replace("P = GAME", "K = GAME"));
+        }
     }
 
     #[test]

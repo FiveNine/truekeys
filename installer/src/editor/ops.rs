@@ -249,6 +249,18 @@ fn menu_shortcut(doc: &Doc, m: &Model, old: &str) -> Option<usize> {
     })
 }
 
+/// While the new native bindings wait, keep the proposed menu shortcut
+/// pointing at the extra option the running game still uses.
+pub(super) fn keep_live_menu_shortcut(target: &mut Doc, current: &Doc) {
+    let (next, live) = (Model::build(target), Model::build(current));
+    let (Some(new), Some(old)) = (menu_extra_key(&next), menu_extra_key(&live)) else { return };
+    if new == old { return; }
+    if let Some(idx) = menu_shortcut(target, &next, new) {
+        // Resolve and edit the same document before replacing any native lines.
+        let _ = target.edit_bind(idx, None, Some(&format!("key:{old}")));
+    }
+}
+
 /// Moves the given actions from one key's [native] lines to another key. A line that loses all its
 /// words just changes key (its comment and place stay); otherwise the words leave it and a new line
 /// for the new key follows it. If nothing is left on the old key, `key:OLD` aliases follow.
