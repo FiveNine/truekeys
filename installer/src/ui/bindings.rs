@@ -291,12 +291,21 @@ impl BindingsTab {
             return;
         };
         let stamp = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-        let reload = folder != self.loaded_folder || shared.ini_generation != self.loaded_generation || self.ed.is_none();
-        if reload {
-            let saved_ours = folder == self.loaded_folder && self.ed.is_some();
+        let saved_ours = folder == self.loaded_folder && self.ed.is_some();
+        if !saved_ours || shared.ini_generation != self.loaded_generation {
+            let written = shared.last_outcome.as_ref().and_then(|out| out.written.as_ref())
+                .filter(|(p, _)| *p == path).map(|(_, live)| live);
+            // A game exit can start the queued native write in the same tick. Finish
+            // the first save against its own result, then check disk when the next one finishes.
+            let current = if saved_ours && shared.busy() {
+                let Some(live) = written else { return };
+                Some(live.clone())
+            } else {
+                crate::app::files::read_text(&path)
+            };
             self.loaded_folder = folder;
             self.loaded_generation = shared.ini_generation;
-            match crate::app::files::read_text(&path) {
+            match current {
                 Some(text) => {
                     // After our own save: keep the history, take the file as the new base.
                     if let (true, Some(ed)) = (saved_ours, self.ed.as_mut()) {
@@ -312,9 +321,7 @@ impl BindingsTab {
                             return;
                         }
                         // A second writer can replace the file before we collect the save result.
-                        let written = shared.last_outcome.as_ref().and_then(|out| out.written.as_ref())
-                            .filter(|(p, _)| *p == path).map(|(_, live)| live).unwrap_or(&ed.base);
-                        if text != *written {
+                        if text != *written.unwrap_or(&ed.base) {
                             self.outside_change = true;
                         }
                         ed.base = text;
@@ -1912,6 +1919,44 @@ mod save_sync {
     fn finish(s: &mut Shared, b: &mut BindingsTab) {
         wait(|| { s.finish_job(); !s.busy() });
         b.sync(s);
+    }
+
+    #[test]
+    fn a_game_exit_can_start_a_second_write_before_the_editor_refreshes() {
+        for case in ["flush", "blocked", "external"] {
+            let (d, mut s, mut b) = fixture(case);
+            s.running = true;
+            b.save(&mut s);
+            let path = d.join("truekeys.ini");
+            wait(|| fs::read_to_string(&path).ok().as_deref() == Some(LIVE));
+            b.open_text("# next draft".into());
+            fs::write(d.join(game::STATUS_FILE), "loads 1\nproblems 0\n").unwrap();
+            wait(|| { s.finish_job(); !s.busy() });
+            assert_eq!(s.pending().as_deref(), Some(NEW));
+            // tick can launch flush_pending immediately after finish_job, before the Bindings view runs.
+            s.running = false;
+            if case == "blocked" {
+                fs::rename(s.backups_dir(), d.join("existing")).unwrap();
+                fs::write(s.backups_dir(), "blocked").unwrap();
+            }
+            s.flush_pending();
+            if case != "blocked" {
+                wait(|| fs::read_to_string(&path).ok().as_deref() == Some(NEW));
+            }
+            b.sync(&mut s);
+            let early = b.outside_change;
+            if case == "external" {
+                fs::write(&path, "# other writer").unwrap();
+            }
+            finish(&mut s, &mut b);
+            assert_eq!(b.ed.as_ref().unwrap().text, "# next draft");
+            assert_eq!(b.ed.as_ref().unwrap().base, fs::read_to_string(&path).unwrap());
+            assert!(b.dirty());
+            assert_eq!(s.pending().is_some(), case == "blocked");
+            assert!(!early, "{case}");
+            assert_eq!(b.outside_change, case == "external", "{case}");
+            fs::remove_dir_all(d).unwrap();
+        }
     }
 
     #[test]
