@@ -92,8 +92,8 @@ pub(crate) fn start_controls() {
 #[cfg(not(test))]
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
-    log::line(format_args!("PANIC: {info}"));
     log::set_enabled(true);
+    log::line(format_args!("PANIC: {info}"));
     loop {
         core::hint::spin_loop();
     }
