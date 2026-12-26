@@ -218,6 +218,49 @@ fn retire_rear_view_shortcut(d: &mut Doc, from: Option<&str>, to: &str) -> Resul
     Ok(true)
 }
 
+// Config::menu_extra_alias uses a plain [menu] shortcut (Tab in the defaults)
+// to the extra option. Its native key is generated, and can also hold a
+// completely unrelated on-foot action. The shortcut follows the option.
+fn menu_extra_key(m: &Model) -> Option<&str> {
+    m.native.iter().find(|n| n.words.iter().any(|w| action_of(w).as_deref() == Some("GAME_MENU_EXTRA_OPTION")))
+        .map(|n| n.key.as_str())
+}
+
+fn menu_shortcut(doc: &Doc, m: &Model, old: &str) -> Option<usize> {
+    let binds = &m.section("menu")?.binds;
+    // The game keeps a key's first position and uses its last definition.
+    binds.iter().find_map(|slot| {
+        let b = binds.iter().rev().find(|b| b.key == slot.key)?;
+        let [word] = b.words.as_slice() else { return None };
+        let Some(name) = word.strip_prefix('@') else {
+            return word.strip_prefix("key:").is_some_and(|key| key_eq(key, old)).then_some(b.idx);
+        };
+        // A private group may wrap the same shortcut. Leave shared, shadowed
+        // and compound groups alone to preserve other controls.
+        let group = m.groups.get(&name.to_ascii_uppercase())?;
+        let [alias] = group.words.as_slice() else { return None };
+        if !key_eq(alias.strip_prefix("key:")?, old) { return None; }
+        let definitions = doc.sections().into_iter().filter(|s| s.name == "groups")
+            .flat_map(|s| s.start..s.end).filter_map(|i| doc.bind_at(i))
+            .filter(|b| b.key.trim_start_matches('@').eq_ignore_ascii_case(name)).count();
+        let uses = (0..doc.lines.len()).filter_map(|i| doc.bind_at(i)).flat_map(|b| &b.words)
+            .filter(|w| super::model::strip_timing(w).eq_ignore_ascii_case(word)).count();
+        (definitions == 1 && uses == 1).then_some(group.idx)
+    })
+}
+
+/// While the new native bindings wait, keep the proposed menu shortcut
+/// pointing at the extra option the running game still uses.
+pub(super) fn keep_live_menu_shortcut(target: &mut Doc, current: &Doc) {
+    let (next, live) = (Model::build(target), Model::build(current));
+    let (Some(new), Some(old)) = (menu_extra_key(&next), menu_extra_key(&live)) else { return };
+    if new == old { return; }
+    if let Some(idx) = menu_shortcut(target, &next, new) {
+        // Resolve and edit the same document before replacing any native lines.
+        let _ = target.edit_bind(idx, None, Some(&format!("key:{old}")));
+    }
+}
+
 /// Moves the given actions from one key's [native] lines to another key. A line that loses all its
 /// words just changes key (its comment and place stay); otherwise the words leave it and a new line
 /// for the new key follows it. If nothing is left on the old key, `key:OLD` aliases follow.
@@ -248,17 +291,21 @@ pub fn move_native_words(doc: &Doc, from: &str, to: &str, words: &[String]) -> R
         // Ordinary aliases follow the main action. At the rear-view shortcut
         // the old key still supplies focus and inspection, even before a
         // player assigns crouch to it (#248).
-        if !after.native.iter().any(|n| key_eq(&n.key, from) && (!n.generated || rear)) {
-            let (d2, count) = retarget_aliases(&d, from, to);
-            d = d2;
-            if count > 0 {
-                notes.push(tr_format!("{count} alias{} of {from} now point at {to}", if count == 1 { "" } else { "es" }, count = count, from = from, to = to));
-            }
-        } else {
-            let aliases = after.sections.iter().flat_map(|s| &s.binds).filter(|b| b.words.iter().any(|w| alias_word_target(w).is_some_and(|k| key_eq(&k, from)))).count();
-            if aliases > 0 {
-                notes.push(tr_format!("{aliases} alias{} still point at {from}, which keeps other actions", if aliases == 1 { "" } else { "es" }, aliases = aliases, from = from));
-            }
+        let ordinary = !after.native.iter().any(|n| key_eq(&n.key, from) && (!n.generated || rear));
+        let shortcut = menu_extra_key(&m).filter(|k| key_eq(k, from)).and_then(|_| menu_shortcut(&d, &after, from));
+        let moves = shortcut.is_some() && menu_extra_key(&after).is_some_and(|k| key_eq(k, to));
+        let (mut count, aliases) = retarget_aliases(&mut d, &after, from, to, |idx| {
+            if Some(idx) == shortcut { moves } else { ordinary }
+        })?;
+        if let Some(idx) = shortcut.filter(|&i| moves && after.groups.values().any(|g| g.idx == i)) {
+            d.edit_bind(idx, None, Some(&format!("key:{to}")))?;
+            count += 1;
+        }
+        if count > 0 {
+            notes.push(tr_format!("{count} alias{} of {from} now point at {to}", if count == 1 { "" } else { "es" }, count = count, from = from, to = to));
+        }
+        if aliases > 0 {
+            notes.push(tr_format!("{aliases} alias{} still point at {from}, which keeps other actions", if aliases == 1 { "" } else { "es" }, aliases = aliases, from = from));
         }
     }
     Ok((d, notes, moved))
@@ -274,13 +321,15 @@ fn alias_word_target(w: &str) -> Option<String> {
     (i == 0 || w.as_bytes()[i - 1] == b':').then(|| w[i + 4..].to_string())
 }
 
-/// Rewrites `key:OLD` words in every section to `key:NEW`; returns how many lines changed.
-pub fn retarget_aliases(doc: &Doc, old: &str, new: &str) -> (Doc, usize) {
-    let m = Model::build(doc);
-    let mut d = doc.clone();
-    let mut count = 0;
+/// Rewrite selected aliases and count the ones that still point at the old key.
+fn retarget_aliases(d: &mut Doc, m: &Model, old: &str, new: &str, follows: impl Fn(usize) -> bool) -> Result<(usize, usize), String> {
+    let (mut count, mut kept) = (0, 0);
     for b in m.sections.iter().flat_map(|s| &s.binds) {
         if !b.words.iter().any(|w| alias_word_target(w).is_some_and(|k| key_eq(&k, old))) {
+            continue;
+        }
+        if !follows(b.idx) {
+            kept += 1;
             continue;
         }
         let words: Vec<String> = b
@@ -291,11 +340,10 @@ pub fn retarget_aliases(doc: &Doc, old: &str, new: &str) -> (Doc, usize) {
                 _ => w.clone(),
             })
             .collect();
-        if d.edit_bind(b.idx, None, Some(&words.join(" "))).is_ok() {
-            count += 1;
-        }
+        d.edit_bind(b.idx, None, Some(&words.join(" ")))?;
+        count += 1;
     }
-    (d, count)
+    Ok((count, kept))
 }
 
 /// Removes the given actions from a key's [native] lines (a line left empty goes).
@@ -715,6 +763,7 @@ pub fn reset_key(doc: &Doc, default: &Doc, state_id: &str, key: &str) -> OpResul
     let dm = Model::build(default);
     let mut d = doc.clone();
     let mut m = Model::build(&d);
+    let old_extra = menu_extra_key(&m).map(str::to_owned);
     let default_pairs = paired_helpers(&dm, state, &k);
     let current_pairs = paired_helpers(&m, state, &k);
     // A local binding or mask belongs to this page. Resetting it must not
@@ -869,6 +918,14 @@ pub fn reset_key(doc: &Doc, default: &Doc, state_id: &str, key: &str) -> OpResul
             set_bind(&d, own, &physical, &join(&keep))?.0
         };
     }
+    if let Some(old) = old_extra {
+        let m = Model::build(&d);
+        if let Some(new) = menu_extra_key(&m).filter(|&k| k != old) {
+            if let Some(idx) = menu_shortcut(&d, &m, &old) {
+                d.edit_bind(idx, None, Some(&format!("key:{new}")))?;
+            }
+        }
+    }
     // [options] keys: one that is on this key in either file goes back to the default's key
     for (name, _, _) in KEY_OPTIONS.iter().filter(|(n, _, _)| key_option_in(n, state)) {
         let m = Model::build(&d);
@@ -926,6 +983,66 @@ mod tests {
         let v=state_view(&m,state(state_id).unwrap());
         v.keys.get(key).and_then(|x|x.controls.iter().find(|c|c.src==Src::Section))
             .map(|c|c.words.clone()).unwrap_or_default()
+    }
+
+    #[test]
+    fn the_menu_shortcut_follows_the_extra_option_across_radar_moves() {
+        let original = def();
+        let check = |d: &Doc, key: &str| {
+            assert!(native_line(d, key, "GAME_MENU_EXTRA_OPTION").is_some());
+            assert_eq!(route(d, "menu", "Tab"), [format!("key:{key}")]);
+        };
+        for menu_first in [true, false] {
+            let mut d = original.clone();
+            let mut edits = [("menu", "Y", "Z"), ("foot", "Z", "Y")];
+            if !menu_first { edits.reverse(); }
+            let mut extra = "Y";
+            for (page, from, to) in edits {
+                d = Doc::parse(&swap_keys(&d, page, from, to).unwrap().0.text());
+                if page == "menu" { extra = to; }
+                check(&d, extra);
+            }
+            assert!(native_line(&d, "Y", "REVEAL_HUD").is_some());
+            let reset = reset_key(&d, &original, "menu", "Y").unwrap().0;
+            check(&reset, "Y");
+            assert!(native_line(&reset, "Y", "REVEAL_HUD").is_some());
+        }
+        let first = swap_keys(&original, "foot", "Z", "Y").unwrap().0;
+        let back = swap_keys(&first, "foot", "Y", "Z").unwrap().0;
+        assert_eq!(back.text(), original.text());
+    }
+
+    #[test]
+    fn menu_shortcut_uses_the_configured_keys_and_preserves_custom_routes() {
+        let original = Doc::parse("[native]\n# menu\nK = GAME_MENU_EXTRA_OPTION\n# foot\nK = REVEAL_HUD\n[menu : -]\nTab = key:K  # dormant\nH = key:k  # my shortcut\nTab = key:F13\nJ = hold:key:K key:F21\n[foot]\nL = key:K\n");
+        let moved = move_word(&original, "K", "P", "GAME_MENU_EXTRA_OPTION").unwrap().0;
+        assert_eq!(moved.text(), original.text().replace("K = GAME_MENU", "P = GAME_MENU").replace("H = key:k", "H = key:P"));
+        let reset = reset_key(&moved, &original, "menu", "K").unwrap().0;
+        assert!(reset.text().contains("Tab = key:K  # dormant"));
+        assert_eq!(route(&reset, "menu", "H"), ["key:K"]);
+        assert_eq!(route(&reset, "menu", "Tab"), ["key:F13"]);
+        assert_eq!(route(&reset, "menu", "J"), ["hold:key:K", "key:F21"]);
+        assert_eq!(route(&reset, "foot", "L"), ["key:K"]);
+    }
+
+    #[test]
+    fn menu_shortcut_group_is_updated_only_when_private_and_unambiguous() {
+        let original = "[native]\n# menu\nY = GAME_MENU_EXTRA_OPTION\n[groups]\n@Option = key:y  # extra\n[menu : -]\nTab = @OPTION\n";
+        let move_it = |s: &str| move_word(&Doc::parse(s), "Y", "Z", "GAME_MENU_EXTRA_OPTION").unwrap().0;
+        let moved = move_it(original);
+        assert_eq!(moved.text(), original.replace("Y = GAME", "Z = GAME").replace("key:y", "key:Z"));
+        let reset = reset_key(&moved, &Doc::parse(original), "menu", "Y").unwrap().0;
+        assert!(reset.text().contains("@Option = key:Y  # extra"));
+        assert_eq!(route(&reset, "menu", "Tab"), ["@OPTION"]);
+        for other in [
+            "[foot]\nG = tap:@option\n",
+            "[groups]\n@Option = key:y\n",
+            "[groups]\n@Reused = @Option\n",
+            "[menu : -]\nTab = key:F13\n",
+        ] {
+            let ini = format!("{original}{other}");
+            assert_eq!(move_it(&ini).text(), ini.replace("Y = GAME", "Z = GAME"));
+        }
     }
 
     #[test]
@@ -1427,8 +1544,9 @@ mod tests {
         let (d3, notes) = set_option(&d, "mouse", "brand_new", "1").unwrap();
         assert_eq!(notes.len(), 1);
         assert_eq!(Model::build(&d3).mouse_option("brand_new"), Some("1"));
-        let (d4, n) = retarget_aliases(&Doc::parse("[foot]\nE = short(0-80):key:F21 hold:key:f21\n"), "F21", "F23");
-        assert_eq!(n, 1);
+        let mut d4 = Doc::parse("[foot]\nE = short(0-80):key:F21 hold:key:f21\n");
+        let m = Model::build(&d4);
+        assert_eq!(retarget_aliases(&mut d4, &m, "F21", "F23", |_| true).unwrap(), (1, 0));
         assert_eq!(d4.lines[1].raw, "E = short(0-80):key:F23 hold:key:F23");
     }
 }
