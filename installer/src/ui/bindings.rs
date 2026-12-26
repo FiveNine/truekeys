@@ -174,6 +174,8 @@ pub struct BindingsTab {
     changes_vs_default: bool,
     /// The file changed outside the app while there were unsaved changes here.
     outside_change: bool,
+    /// Keep edits made after Save, even an undo back to the previous base.
+    saving: bool,
 }
 
 /// Use the picker's action identities for exact INPUT_ names and ID_ aliases.
@@ -232,6 +234,7 @@ impl BindingsTab {
             show_numpad: false,
             changes_vs_default: false,
             outside_change: false,
+            saving: false,
         };
         // Debug builds, for snapshots: TRUEKEYS_SNAPSHOT_STATE=<state id>, TRUEKEYS_SNAPSHOT_KEY=<key>.
         #[cfg(debug_assertions)]
@@ -303,13 +306,17 @@ impl BindingsTab {
             } else {
                 crate::app::files::read_text(&path)
             };
+            let saving = self.saving;
+            // Keep a native edit undone during the hand-off, even when the resulting
+            // draft happens to equal the intermediate live file.
+            self.saving = saving && shared.busy() && shared.last_outcome.as_ref().is_some_and(|out| out.staged.is_some());
             self.loaded_folder = folder;
             self.loaded_generation = shared.ini_generation;
             match current {
                 Some(text) => {
                     // After our own save: keep the history, take the file as the new base.
                     if let (true, Some(ed)) = (saved_ours, self.ed.as_mut()) {
-                        if !ed.dirty() || ed.text == text {
+                        if (!saving && !ed.dirty()) || ed.text == text {
                             self.outside_change = false;
                             ed.base = text.clone();
                             if ed.text != text {
@@ -340,6 +347,9 @@ impl BindingsTab {
                     }
                 }
                 None => {
+                    if saved_ours && (saving || self.dirty()) {
+                        return; // Keep the draft and its history available for a retry.
+                    }
                     self.ed = None;
                     self.load_error = Some(if path.parent().is_some_and(|p| p.is_dir()) {
                         tr("There's no truekeys.ini in the game folder yet. Install truekeys (Install tab), or start the game once: truekeys writes the default file.").into()
@@ -394,6 +404,19 @@ impl BindingsTab {
                 shared.apply(ed.text.clone(), &name, Some(id));
             }
             _ => shared.apply(ed.text.clone(), tr("Bindings"), None),
+        }
+        self.saving = shared.busy();
+    }
+
+    pub(super) fn saved_for_close(&self, shared: &Shared) -> bool {
+        let (Some(ed), Some(out)) = (&self.ed, &shared.last_outcome) else { return false };
+        if self.outside_change || !out.describe().1 {
+            return false;
+        }
+        // A live save may be complete even though [native] still differs from the live file.
+        match &out.staged {
+            Some(text) => *text == ed.text && shared.pending().as_ref() == Some(text),
+            None => !ed.dirty(),
         }
     }
 
@@ -1923,13 +1946,14 @@ mod save_sync {
 
     #[test]
     fn a_game_exit_can_start_a_second_write_before_the_editor_refreshes() {
-        for case in ["flush", "blocked", "external"] {
+        for case in ["flush", "blocked", "external", "reverted"] {
             let (d, mut s, mut b) = fixture(case);
             s.running = true;
             b.save(&mut s);
             let path = d.join("truekeys.ini");
             wait(|| fs::read_to_string(&path).ok().as_deref() == Some(LIVE));
-            b.open_text("# next draft".into());
+            let draft = if case == "reverted" { LIVE } else { "# next draft" };
+            b.open_text(draft.into());
             fs::write(d.join(game::STATUS_FILE), "loads 1\nproblems 0\n").unwrap();
             wait(|| { s.finish_job(); !s.busy() });
             assert_eq!(s.pending().as_deref(), Some(NEW));
@@ -1949,7 +1973,7 @@ mod save_sync {
                 fs::write(&path, "# other writer").unwrap();
             }
             finish(&mut s, &mut b);
-            assert_eq!(b.ed.as_ref().unwrap().text, "# next draft");
+            assert_eq!(b.ed.as_ref().unwrap().text, draft);
             assert_eq!(b.ed.as_ref().unwrap().base, fs::read_to_string(&path).unwrap());
             assert!(b.dirty());
             assert_eq!(s.pending().is_some(), case == "blocked");
@@ -2012,5 +2036,103 @@ mod save_sync {
         let ed = b.ed.as_ref().unwrap();
         assert_eq!((&*ed.text, &*ed.base), ("# later draft", NEW));
         fs::remove_dir_all(d).unwrap();
+    }
+
+    fn saving(s: Shared, b: BindingsTab) -> crate::ui::App {
+        use crate::ui::{install, settings, App, CloseState, Tab};
+        App { tab: Tab::Bindings, shared: s, bindings: b, install: install::InstallTab::new(),
+            settings: settings::SettingsTab::default(), close: CloseState::Saving, #[cfg(debug_assertions)] snapshot: None }
+    }
+
+    fn wants_close(s: Shared, b: BindingsTab) -> bool {
+        let mut app = saving(s, b);
+        let out = egui::Context::default().run(Default::default(), |ctx| app.close_guard(ctx));
+        out.viewport_output.values().flat_map(|v| &v.commands).any(|cmd| matches!(cmd, egui::ViewportCommand::Close))
+    }
+
+    #[test]
+    fn another_close_request_must_wait_for_save_and_close() {
+        let (d, mut s, mut b) = fixture("close-again");
+        b.save(&mut s);
+        b.ed.as_mut().unwrap().undo();
+        let mut app = saving(s, b);
+        let mut input = egui::RawInput::default();
+        input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().events.push(egui::ViewportEvent::Close);
+        let out = egui::Context::default().run(input, |ctx| app.close_guard(ctx));
+        assert!(out.viewport_output[&egui::ViewportId::ROOT].commands.contains(&egui::ViewportCommand::CancelClose));
+        finish(&mut app.shared, &mut app.bindings);
+        assert!(app.bindings.dirty());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_failed_save_keeps_the_draft_and_the_window() {
+        let (d, mut s, mut b) = fixture("failure");
+        fs::write(s.backups_dir(), "blocked").unwrap();
+        b.save(&mut s);
+        finish(&mut s, &mut b);
+        assert!(s.last_outcome.as_ref().unwrap().error.is_some());
+        assert!(b.dirty() && !b.outside_change);
+        assert_eq!(fs::read_to_string(d.join("truekeys.ini")).unwrap(), OLD);
+        assert!(!wants_close(s, b));
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn unreadable_original_keeps_the_draft_for_retry() {
+        let (d, mut s, mut b) = fixture("retry");
+        let path = d.join("truekeys.ini");
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        b.save(&mut s);
+        finish(&mut s, &mut b);
+        assert!(s.last_outcome.as_ref().unwrap().error.is_some());
+        assert!(b.dirty());
+        fs::remove_dir(&path).unwrap();
+        fs::write(&path, OLD).unwrap();
+        b.save(&mut s);
+        finish(&mut s, &mut b);
+        assert_eq!(fs::read_to_string(&path).unwrap(), NEW);
+        assert!(wants_close(s, b));
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn save_and_close_does_not_discard_an_undo_during_the_save() {
+        let (d, mut s, mut b) = fixture("undo");
+        b.save(&mut s);
+        b.ed.as_mut().unwrap().undo();
+        finish(&mut s, &mut b);
+        assert_eq!(fs::read_to_string(d.join("truekeys.ini")).unwrap(), NEW);
+        assert_eq!(b.ed.as_ref().unwrap().text, OLD);
+        assert!(b.dirty() && !b.outside_change);
+        assert!(!wants_close(s, b));
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn save_and_close_checks_the_persisted_queue_and_external_conflicts() {
+        for mode in ["saved", "rejected", "lost", "outside", "edited"] {
+            let (d, mut s, mut b) = fixture(mode);
+            s.running = true;
+            b.save(&mut s);
+            let path = d.join("truekeys.ini");
+            wait(|| fs::read_to_string(&path).ok().as_deref() == Some(LIVE));
+            b.sync(&mut s);
+            if mode == "outside" { fs::write(&path, "# outside").unwrap(); }
+            if mode == "edited" { b.open_text("# newer draft".into()); }
+            let status = if mode == "rejected" { "loads 1\nproblems 1\n" } else { "loads 1\nproblems 0\n" };
+            fs::write(d.join(game::STATUS_FILE), status).unwrap();
+            finish(&mut s, &mut b);
+            if mode == "lost" { fs::remove_file(d.join("pending.ini")).unwrap(); }
+            if mode == "rejected" {
+                assert!(s.last_outcome.as_ref().unwrap().rolled_back);
+                assert_eq!(fs::read_to_string(&path).unwrap(), OLD);
+                assert!(s.pending().is_none());
+            }
+            assert_eq!(b.outside_change, mode == "outside");
+            assert_eq!(wants_close(s, b), mode == "saved", "{mode}");
+            fs::remove_dir_all(d).unwrap();
+        }
     }
 }
