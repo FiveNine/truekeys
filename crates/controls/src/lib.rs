@@ -35,6 +35,8 @@ mod runfiles;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod toast;
 mod ui;
+#[cfg_attr(test, allow(dead_code))]
+mod overlay;
 mod peek;
 mod picker;
 mod weapons;
@@ -560,6 +562,7 @@ mod game {
         status_at: u64,
         cfg_check_at: u64,
         keys: Vec<u16>,
+        overlay: crate::overlay::Switch,
         map_pan_keys: [Option<u16>; 4],
         /// The shop's previous-tab key and the ATM amount keys (Config::shop_prev_tab_key,
         /// Config::atm_amount_keys).
@@ -754,7 +757,15 @@ mod game {
         } else if msg == host::os::WM_KILLFOCUS {
             camera::set_focused(false);
         }
-        if msg == camera::WM_INPUT {
+        // The raw-input thread sleeps during overlay mode. Only the original foreground
+        // game window may latch an exit tap, never an unrelated window of this process.
+        let overlay = crate::overlay::on();
+        if overlay && matches!(msg, 0x0100 | 0x0104 | 0x0201..=0x020D)
+            && HOOKED_HWND.load(Ordering::Acquire) == hwnd as isize && host::os::in_front(hwnd)
+        {
+            crate::confine::overlay_message(msg, wparam, lparam);
+        }
+        if msg == camera::WM_INPUT && !overlay {
             camera::on_main_window_raw_input(lparam);
         }
         // Alt let go on its own opens the window's system menu, which stops the game until Esc:
@@ -762,7 +773,7 @@ mod game {
         if msg == WM_SYSCOMMAND && wparam & 0xFFF0 == SC_KEYMENU && PRESSURE_ALT.load(Ordering::Relaxed) {
             return 0;
         }
-        if msg == host::os::WM_MOUSEWHEEL {
+        if msg == host::os::WM_MOUSEWHEEL && !overlay {
             add_wheel(i32::from(((wparam >> 16) as u16) as i16));
         }
         let r = host::os::call_window_proc(OLD_WNDPROC.load(Ordering::Acquire), hwnd, msg, wparam, lparam);
@@ -1888,9 +1899,52 @@ mod game {
         if host::native::on() {
             native_mouse(k, now);
         }
-        let focus = host::os::focused_window();
+        let window = host::os::focused_window();
+        // Overlay mode (overlay.rs): for the rest of the step the game's window isn't in front, so
+        // no key, click or mouse movement is taken; the cursor is let out below.
+        // Sample buffered clicks and the game's keyboard table before switching.
+        // Either can outlast the OS down bit by a frame.
+        let was_overlay = crate::overlay::on();
+        let switch_focus = window.is_some_and(|h| !was_overlay || host::native::on()
+            || (h as isize == HOOKED_HWND.load(Ordering::Acquire) && host::os::in_front(h)));
+        let exit_tap = was_overlay && crate::confine::take_overlay_tap(k.cfg.overlay_key);
+        let presses = host::os::take_presses();
+        let mut table = host::keys::read_game_keyboard();
+        let overlay_down = |code| {
+            if exit_tap && Some(code) == k.cfg.overlay_key {
+                return true;
+            }
+            if config::is_mouse_button(code) {
+                crate::confine::key_down_or(code, presses >> code & 1 != 0)
+            } else {
+                code < config::WHEEL_UP && (table.0[usize::from(code)] & KEY_DOWN != 0
+                    || host::os::async_key_down(i32::from(code)))
+            }
+        };
+        if let Some(on) = k.overlay.step(k.cfg.overlay_key, switch_focus, overlay_down) {
+            k.overlay.publish();
+            k.log.line(if on { "OVERLAY mode on: the cursor is free, the game gets no keys or clicks" } else { "OVERLAY mode off" });
+            if on {
+                let key = k.cfg.overlay_key.map(config::key_name).unwrap_or_default();
+                // SAFETY: the supported image is mapped at `base`; this is the per-frame step.
+                if let Err(e) = unsafe { crate::toast::post(base, &alloc::format!("Overlay mode: press {key} to go back to the game.")) } {
+                    k.log.line(&alloc::format!("TOAST not shown: {e}"));
+                }
+            }
+        }
+        let overlay = crate::overlay::on();
+        if was_overlay || overlay {
+            let key = k.overlay.exit_key(k.cfg.overlay_key).filter(|_| switch_focus && !host::native::on());
+            crate::confine::watch_overlay(key);
+        }
+        // Discard clicks, motion and wheel input from the last frame owned by the overlay.
+        let presses = if was_overlay { 0 } else { presses };
+        if was_overlay && !overlay {
+            let _ = camera::take();
+        }
+        let focus = window.filter(|_| !overlay);
         camera::set_focused(focus.is_some());
-        if let Some(h) = focus.filter(|_| !host::native::on()) {
+        if let Some(h) = window.filter(|_| !host::native::on()) {
             hook_wheel(h);
             if k.cfg.mouse.camera != CameraMode::Off {
                 camera::start_raw_input_thread();
@@ -1900,6 +1954,7 @@ mod game {
         // stays up for a gap before the next, and at most 2 notches wait (a fast spin is 1-2
         // steps, not a jump through the whole list).
         let wheel_sample = WHEEL.swap(0, Ordering::Relaxed);
+        let wheel_sample = if was_overlay || overlay { 0 } else { wheel_sample };
         let wheel_delta = (wheel_sample >> 32) as i32;
         let wheel = wheel_sample as i32;
         let wheel_pending = k.wheel_queue != 0 || now < k.wheel_next;
@@ -1919,7 +1974,6 @@ mod game {
                 crate::menu::wheel_moved();
             }
         }
-        let mut table = host::keys::read_game_keyboard();
         if host::native::on() {
             for (code, down) in table.0.iter_mut().enumerate() {
                 if crate::native_host::mouse_key(code as u32) {
@@ -1928,13 +1982,16 @@ mod game {
             }
         }
         // Clicks shorter than the time between two steps: down for this step all the same.
-        let presses = host::os::take_presses();
         let mut held: Vec<u16> = Vec::new();
         for &code in &k.keys {
+            // Avoid a second asynchronous read of the switch between sampling and dispatch.
+            if code < config::WHEEL_UP && k.cfg.overlay_key == Some(code) {
+                continue;
+            }
             let down = match code {
                 config::WHEEL_UP => now < k.wheel_until[0],
                 config::WHEEL_DOWN => now < k.wheel_until[1],
-                c if config::is_mouse_button(c) => focus.is_some() && crate::confine::key_down_or(c, c < 32 && presses >> c & 1 != 0),
+                c if config::is_mouse_button(c) => focus.is_some() && crate::confine::game_button(c, presses >> c & 1 != 0, was_overlay),
                 // Extended keys: also as the OS has them (some hosts give the game their scan codes
                 // without the 0xE0, so the game's table has them as numpad keys).
                 c @ (0x21..=0x28 | 0x2D | 0x2E) => {
@@ -2001,8 +2058,12 @@ mod game {
             // The slow work changes the lists: now, in this frame.
             runtime::slow_now();
         }
-        if pad_mode {
+        if pad_mode || overlay {
             held.clear();
+        }
+        if overlay {
+            k.wheel_queue = 0;
+            k.wheel_until = [0; 2];
         }
         // The lists changed their sources: the game files its input listeners again, in every
         // frame until the routing is rebuilt (the slow work set the byte for this one).
@@ -3224,7 +3285,13 @@ mod game {
                 hooks::set_right_stick(None);
             }
         }
-        crate::confine::sync_state(focus, play_cursor, want_out, now);
+        // The overlay may have a window of its own in front: the cursor is the game window's work.
+        let game_window = || HOOKED_HWND.load(Ordering::Relaxed) as host::os::Hwnd;
+        if overlay {
+            crate::confine::sync_state(window.map(|_| game_window()).filter(|h| !h.is_null()), false, true, now);
+        } else {
+            crate::confine::sync_state(focus, play_cursor, want_out, now);
+        }
         match rstick.get() {
             Some(rs) => {
                 hooks::set_right_stick(Some(rs));
@@ -4067,6 +4134,7 @@ mod game {
                 kb_dev: 0xFF,
                 grate: Default::default(),
                 virt_down: Vec::new(),
+                overlay: crate::overlay::Switch::default(),
                 door: Default::default(),
                 talk_shut: Vec::new(),
                 picker_open: false,
