@@ -176,8 +176,17 @@ fn dir_of(p: &[u16]) -> Vec<u16> {
     }
 }
 
+/// The path of the process's exe (the host's, not the game's), from the system. Empty if unknown.
+pub fn process_exe() -> Vec<u16> {
+    module_path(SYS_GET_MODULE_FILE_NAME_W.get(), 0)
+}
+
 /// The folder of module `m` (0 = the process) through the `GetModuleFileNameW` at `f`.
 fn module_dir(f: usize, m: usize) -> Vec<u16> {
+    dir_of(&module_path(f, m))
+}
+
+fn module_path(f: usize, m: usize) -> Vec<u16> {
     if f == 0 {
         return Vec::new();
     }
@@ -187,7 +196,7 @@ fn module_dir(f: usize, m: usize) -> Vec<u16> {
     if n == 0 || n >= buf.len() {
         return Vec::new();
     }
-    dir_of(&buf[..n])
+    buf[..n].to_vec()
 }
 
 /// The base of the image holding this code (the stand-in DLL, or the game for a patched exe).
