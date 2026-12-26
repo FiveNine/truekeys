@@ -110,6 +110,9 @@ pub fn add_action(doc: &Doc, state_id: &str, key: &str, action: &str, to: AddTo)
                     notes.push(tr_format!("{} was on {}: moved, the game takes one key per native action", prettify(&word), key_label(&n.key)));
                 }
             }
+            if up == "LOOK_BEHIND" {
+                retire_rear_view_shortcut(&mut d, rear_view_key(&m), &k)?;
+            }
             let m = Model::build(&d);
             if let Some(n) = m.native.iter().rev().find(|n| key_eq(&n.key, &k) && !n.generated) {
                 if n.words.iter().any(|w| action_of(w).as_deref() == Some(up.as_str())) {
@@ -185,6 +188,36 @@ pub fn get_option(model: &Model, section: &str, key: &str) -> Option<String> {
 
 // ---------- native words ----------
 
+fn foot_shortcut(m: &Model, from: &str, to: &str) -> Option<usize> {
+    let b = m.section("foot")?.binds.iter().rev().find(|b| key_eq(&b.key, to))?;
+    let [word] = b.words.as_slice() else { return None };
+    word.eq_ignore_ascii_case(&format!("key:{from}")).then_some(b.idx)
+}
+
+fn rear_view_key(m: &Model) -> Option<&str> {
+    m.native.iter().find(|n| !n.generated && n.words.iter().any(|w| action_of(w).as_deref() == Some("LOOK_BEHIND")))
+        .map(|n| n.key.as_str())
+}
+
+/// Return whether this is the shipped rear-view pair. Only drop its plain
+/// shortcut. A timed or compound binding is a separate user choice.
+fn retire_rear_view_shortcut(d: &mut Doc, from: Option<&str>, to: &str) -> Result<bool, String> {
+    let defaults = Model::build(&Doc::parse(super::default_ini()));
+    let Some(old) = rear_view_key(&defaults) else { return Ok(false) };
+    if from.is_some_and(|key| !key_eq(key, old)) || foot_shortcut(&defaults, old, to).is_none() {
+        return Ok(false);
+    }
+    let current = Model::build(d);
+    if let Some(idx) = foot_shortcut(&current, old, to) {
+        if fallback_binds(&current, st("foot")?, to) {
+            d.edit_bind(idx, None, Some(""))?;
+        } else {
+            d.remove_lines(&[idx]);
+        }
+    }
+    Ok(true)
+}
+
 /// Moves the given actions from one key's [native] lines to another key. A line that loses all its
 /// words just changes key (its comment and place stay); otherwise the words leave it and a new line
 /// for the new key follows it. If nothing is left on the old key, `key:OLD` aliases follow.
@@ -210,9 +243,12 @@ pub fn move_native_words(doc: &Doc, from: &str, to: &str, words: &[String]) -> R
         }
     }
     if moved > 0 {
+        let rear = set.len() == 1 && set.contains("LOOK_BEHIND") && retire_rear_view_shortcut(&mut d, Some(from), to)?;
         let after = Model::build(&d);
-        // generated lines are only the button's other actions: aliases follow its main function
-        if !after.native.iter().any(|n| key_eq(&n.key, from) && !n.generated) {
+        // Ordinary aliases follow the main action. At the rear-view shortcut
+        // the old key still supplies focus and inspection, even before a
+        // player assigns crouch to it (#248).
+        if !after.native.iter().any(|n| key_eq(&n.key, from) && (!n.generated || rear)) {
             let (d2, count) = retarget_aliases(&d, from, to);
             d = d2;
             if count > 0 {
@@ -863,6 +899,75 @@ mod tests {
         v.keys.get(key).and_then(|x|x.controls.iter().find(|c|c.src==Src::Section))
             .map(|c|c.words.clone()).unwrap_or_default()
     }
+
+    #[test]
+    fn a_direct_rear_view_binding_replaces_its_stock_foot_shortcut_in_either_order() {
+        let original = def();
+        for look_first in [true, false] {
+            for way in ["row", "control", "picker"] {
+                let mut d = original.clone();
+                let mut moves = [("LOOK_BEHIND", "C", "Mouse3"), ("DUCK", "LCtrl", "C")];
+                if !look_first { moves.reverse(); }
+                for (action, from, to) in moves {
+                    let next = match way {
+                        "row" => {
+                            let row = rows_of(&d, "foot", from).into_iter().find(|r| r.kind == RowKind::Action(action.into())).unwrap();
+                            move_row(&d, "foot", from, &row, to)
+                        }
+                        "control" => {
+                            let v = state_view(&Model::build(&d), state("foot").unwrap());
+                            let c = v.keys[from].controls.iter().find(|c| c.src == Src::Native && c.words.iter().any(|w| w == action)).unwrap();
+                            move_control(&d, "foot", c, from, to)
+                        }
+                        _ => add_action(&d, "foot", to, action, AddTo::Native),
+                    }.unwrap().0;
+                    d = Doc::parse(&next.text());
+                }
+                assert!(route(&d, "foot", "Mouse3").is_empty(), "old shortcut survived {way} look_first={look_first}");
+                assert_eq!(route(&d, "map", "Mouse3"), route(&original, "map", "Mouse3"));
+                assert!(native_line(&d, "Mouse3", "LOOK_BEHIND").is_some());
+                assert!(native_line(&d, "C", "LOOK_BEHIND").is_none());
+                for action in ["DUCK", "FOCUS_CAM", "FOCUS_CAM_HOLD"] {
+                    assert!(native_line(&d, "C", action).is_some());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_cleared_rear_view_can_be_assigned_to_its_shortcut_and_reset() {
+        let original = def();
+        let cleared = clear_native_words(&original, "C", &["LOOK_BEHIND".into()]).unwrap().0;
+        let (moved, notes) = add_action(&cleared, "foot", "Mouse3", "LOOK_BEHIND", AddTo::Native).unwrap();
+        assert!(!notes.is_empty());
+        assert!(route(&moved, "foot", "Mouse3").is_empty());
+        for order in [["C", "Mouse3"], ["Mouse3", "C"]] {
+            let mut restored = moved.clone();
+            for key in order {
+                restored = reset_key(&restored, &original, "foot", key).unwrap().0;
+            }
+            assert_eq!(route(&restored, "foot", "Mouse3"), route(&original, "foot", "Mouse3"));
+            assert!(native_line(&restored, "C", "LOOK_BEHIND").is_some());
+            assert!(native_line(&restored, "Mouse3", "LOOK_BEHIND").is_none());
+        }
+    }
+
+    #[test]
+    fn a_custom_middle_button_or_an_earlier_route_stays_intact() {
+        for value in ["hold:key:C", "key:C key:T", "key:J", ""] {
+            let input = set_bind(&def(), "foot", "Mouse3", value).unwrap().0;
+            let moved = move_word(&input, "C", "Mouse3", "LOOK_BEHIND").unwrap().0;
+            assert_eq!(route(&moved, "foot", "Mouse3"), route(&input, "foot", "Mouse3"));
+        }
+        let custom = Doc::parse("[native]\nK = LOOK_BEHIND\nC = DUCK\n[foot]\nMouse3 = key:C\n");
+        let moved = add_action(&custom, "foot", "Mouse3", "LOOK_BEHIND", AddTo::Native).unwrap().0;
+        assert_eq!(route(&moved, "foot", "Mouse3"), ["key:C"]);
+        let input = Doc::parse("[native]\nC = LOOK_BEHIND\n[common]\nMouse3 = key:Y\n[foot]\nMouse3 = key:J\n[foot]\nMouse3 = key:C\n");
+        let moved = move_word(&input, "C", "Mouse3", "LOOK_BEHIND").unwrap().0;
+        assert!(moved.text().contains("Mouse3 = key:Y") && moved.text().contains("Mouse3 = key:J"));
+        assert!(route(&moved, "foot", "Mouse3").is_empty());
+    }
+
     fn focus_moved(doc:&Doc,st:&str) {
         let d=Doc::parse(&doc.text());
         assert!(native_line(&d,"Mouse4","SPECIAL_ABILITY").is_some(), "{st}: missing physical native");
