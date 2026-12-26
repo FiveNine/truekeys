@@ -471,6 +471,7 @@ mod game {
         /// Held keys that don't open [talk] until they are let go: a mouse button it binds was already
         /// held for the game when they went down.
         talk_shut: Vec<u16>,
+        talk_buttons: config::ReplyButtons,
         picker_open: bool,
         picker_scan_at: u64,
         key_taps: Vec<(u16, u64, u64)>,
@@ -2626,10 +2627,16 @@ mod game {
         }
         // Held keys' layers, looked up with the toggled ones in front (a layer's key can name
         // another layer, e.g. [radio] Mouse2 = layer:radio_tabs).
-        let layer_keys: Vec<u16> = held.iter().copied().filter(|&c| !(phone_here && phone_mouse(c)) && !k.talk_shut.contains(&c)).collect();
+        let air_passenger = state == "passenger" && matches!(k.cfg.kind_section(kind), Some("heli" | "plane"));
+        let layer_keys: Vec<u16> = held.iter().copied().filter(|&c| {
+            !(phone_here && phone_mouse(c)) && !k.talk_shut.contains(&c)
+                && !(air_passenger && k.cfg.inherited_reply(&chain, c))
+        }).collect();
         let (with_held, held_layers) = k.cfg.with_held_layers(chain, &layers, &layer_keys);
         chain = with_held;
         layers.extend(held_layers);
+        let replying = !phone_here && layers.iter().any(|n| n == "talk");
+        k.talk_buttons.filter(&k.cfg, &chain, replying, &mut held);
         // The radio menu's episode list has a section of its own (radiomenu.rs).
         let radio = layers.iter().any(|n| n == "radio");
         hooks::learn::set_tracking(hooks::learn::RADIO_READS, radio);
@@ -4189,6 +4196,7 @@ mod game {
                 overlay: crate::overlay::Switch::default(),
                 door: Default::default(),
                 talk_shut: Vec::new(),
+                talk_buttons: Default::default(),
                 picker_open: false,
                 picker_scan_at: 0,
                 key_taps: Vec::new(),

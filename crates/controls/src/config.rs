@@ -525,6 +525,38 @@ fn strip_comment(line: &str) -> &str {
     }
 }
 
+/// A click used to reply must not turn into a fresh shot or aim press
+/// when the lock key is released first. Keep just that click until key-up.
+#[derive(Default)]
+pub struct ReplyButtons {
+    replying: u8,
+    blocked: u8,
+}
+
+impl ReplyButtons {
+    pub fn filter(&mut self, cfg: &Config, chain: &[usize], talking: bool, held: &mut Vec<u16>) {
+        if !talking && self.replying == 0 && self.blocked == 0 {
+            return;
+        }
+        let previous = core::mem::take(self);
+        held.retain(|&key| {
+            if !is_mouse_button(key) {
+                return true;
+            }
+            let bit = 1u8 << key;
+            let reply = talking && matches!(cfg.lookup_with_source(chain, key), Some(("talk", _)));
+            if previous.blocked & bit != 0 || (!reply && previous.replying & bit != 0) {
+                self.blocked |= bit;
+                return false;
+            }
+            if reply {
+                self.replying |= bit;
+            }
+            true
+        });
+    }
+}
+
 impl Config {
     /// The configuration in `text`, and one note per line not understood ("line N: why"). Lines
     /// not understood are left out; everything else still applies.
@@ -939,6 +971,14 @@ impl Config {
                 chain = self.with_layer(chain, n);
             }
         }
+    }
+
+    /// An aircraft passenger uses the passenger chain, unlike the pilot.
+    /// Leave explicit passenger controls alone.
+    pub fn inherited_reply(&self, chain: &[usize], key: u16) -> bool {
+        self.lookup_with_source(chain, key).is_some_and(|(section, targets)| {
+            section == "vehicle" && targets.iter().any(|t| matches!(&t.what, What::Layer(n) if n == "talk"))
+        })
     }
 
     /// The mouse button of `down` (held for the game now) that `key` would let go of by opening
@@ -1476,6 +1516,39 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
                 assert!(t.iter().any(|t| matches!(&t.what, What::Action(n, ..) if n == action)), "{key}, aiming: {aiming}");
             }
         }
+    }
+
+    #[test]
+    fn a_reply_stays_used_until_that_button_is_released() {
+        let cfg = Config::parse(include_str!("../../../config/truekeys.ini")).0;
+        let car = cfg.chain("car", false);
+        let talk = cfg.with_layer(car.clone(), "talk");
+        let mut buttons = ReplyButtons::default();
+        for button in [1, 2] {
+            let mut held = alloc::vec![button];
+            buttons.filter(&cfg, &talk, true, &mut held);
+            assert_eq!(held, [button]);
+            for (chain, talking) in [(&car, false), (&talk, true), (&car, false)] {
+                let mut held = alloc::vec![button, 4, 0x45];
+                buttons.filter(&cfg, chain, talking, &mut held);
+                assert_eq!(held, [4, 0x45]);
+            }
+            buttons.filter(&cfg, &car, false, &mut Vec::new());
+            buttons.filter(&cfg, &car, false, &mut held);
+            assert_eq!(held, [button]);
+        }
+    }
+
+    #[test]
+    fn passenger_overrides_are_distinct_from_inherited_replies() {
+        let preset = include_str!("../../../config/truekeys.ini");
+        let cfg = Config::parse(preset).0;
+        let chain = cfg.chain("passenger", false);
+        assert!(cfg.inherited_reply(&chain, key_code("O").unwrap()));
+        assert!(!cfg.inherited_reply(&chain, key_code("E").unwrap()));
+        let custom = preset.replace("[passenger : vehicle]", "[passenger : vehicle]\nO = layer:talk");
+        let cfg = Config::parse(&custom).0;
+        assert!(!cfg.inherited_reply(&cfg.chain("passenger", false), key_code("O").unwrap()));
     }
 
     #[test]
