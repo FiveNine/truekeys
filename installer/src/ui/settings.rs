@@ -41,6 +41,7 @@ impl SettingsTab {
                     let before = shared.settings.language;
                     ui.selectable_value(&mut shared.settings.language, Language::English, "English");
                     ui.selectable_value(&mut shared.settings.language, Language::SimplifiedChinese, "简体中文");
+                    ui.selectable_value(&mut shared.settings.language, Language::BrazilianPortuguese, "Português (BR, parcial)");
                     if before != shared.settings.language {
                         set(shared.settings.language);
                         shared.save_settings();

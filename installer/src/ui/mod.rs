@@ -596,7 +596,9 @@ mod language_rendering {
         for (lang, expectations) in [
             (crate::i18n::Language::English, ["I use VODKA", "Search actions or keys", "Your presets"]),
             (crate::i18n::Language::SimplifiedChinese, ["我使用 VODKA", "搜索动作或按键", "我的预设"]),
+            (crate::i18n::Language::BrazilianPortuguese, ["Instalar o TrueKeys", "Pesquisar ações ou teclas", "Suas predefinições"]),
         ] {
+          shared.settings.language = lang;
           crate::i18n::set(lang);
           b.refresh_display();
           for (page, expected) in expectations.iter().enumerate() {
@@ -612,6 +614,21 @@ mod language_rendering {
             let mut texts=String::new();
             for clipped in &out.shapes { glyph_text(&clipped.shape,&mut texts); }
             assert!(texts.contains(*expected), "page {page} missing {expected}: {texts}");
+            if page == 2 {
+                for name in ["English", "简体中文", "Português (BR, parcial)"] {
+                    assert!(texts.contains(name), "missing language switch {name}");
+                }
+            }
+            if lang == crate::i18n::Language::BrazilianPortuguese {
+                let labels: &[&str] = match page {
+                    0 => &["Pasta do jogo", "Uso o VODKA"],
+                    1 => &["Modo cinema", "Abrir fechaduras", "Paraquedas"],
+                    _ => &["Idioma", "Desfazer salvamentos rejeitados pelo jogo"],
+                };
+                for label in labels {
+                    assert!(texts.contains(label), "page {page} missing {label}");
+                }
+            }
             if has_cjk { for ch in texts.chars().filter(|c| ('一'..='龯').contains(c)) {
                 for face in [egui::FontId::proportional(15.0),egui::FontId::monospace(15.0)] {
                     assert!(ctx.fonts(|f| f.has_glyph(&face,ch)),"missing {ch}");

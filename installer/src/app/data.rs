@@ -156,6 +156,9 @@ mod tests {
         let s = Settings::parse("language = zh-CN");
         assert_eq!(s.language, SimplifiedChinese);
         assert_eq!(Settings::parse(&s.text()), s);
+        let pt = Settings::parse("language = pt-br");
+        assert_eq!(pt.language, BrazilianPortuguese);
+        assert_eq!(Settings::parse(&pt.text()), pt);
         assert!(!crate::editor::default_ini().contains("language ="));
     }
 

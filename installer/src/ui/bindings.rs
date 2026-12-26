@@ -185,7 +185,7 @@ struct KeySearch {
 
 impl KeySearch {
     fn new(query: &str) -> Self {
-        let text = query.trim().to_ascii_lowercase();
+        let text = query.trim().to_lowercase();
         let action = if text.is_empty() { None } else { actions::find(&text).map(|a| a.index) };
         Self { text, action }
     }
@@ -196,7 +196,7 @@ impl KeySearch {
             || key.to_ascii_lowercase().contains(text)
             || key_label(key).to_ascii_lowercase().contains(text)
             || slot.is_some_and(|s| s.controls.iter().any(|c| {
-                c.label.to_ascii_lowercase().contains(text)
+                c.label.to_lowercase().contains(text)
                     || c.words.iter().any(|w| {
                         w.to_ascii_lowercase().contains(text)
                             || self.action.is_some_and(|id| model::action_of(w)
@@ -1386,10 +1386,10 @@ impl BindingsTab {
             contexts.extend(["any", state.id]);
             let hits: Vec<_> = actions::search(&pk.query, &contexts).into_iter().filter(|a| pk.unnamed || (a.named && a.control != actions::GameControl::None)).take(150).collect();
             // truekeys' own keys ([options]) that count in this state and match the search.
-            let words: Vec<String> = pk.query.split_whitespace().map(str::to_ascii_lowercase).collect();
+            let words: Vec<String> = pk.query.split_whitespace().map(str::to_lowercase).collect();
             let opts: Vec<&(&str, &str, &str)> = model::KEY_OPTIONS
                 .iter()
-                .filter(|(n, l, a)| model::key_option_in(n, state) && words.iter().all(|w| format!("{n} {l} {a} {} {} truekeys", tr(l), tr(a)).to_ascii_lowercase().contains(w.as_str())))
+                .filter(|(n, l, a)| model::key_option_in(n, state) && words.iter().all(|w| format!("{n} {l} {a} {} {} truekeys", tr(l), tr(a)).to_lowercase().contains(w.as_str())))
                 .collect();
             egui::ScrollArea::vertical().max_height(400.0).auto_shrink([false, false]).show(ui, |ui| {
                 if hits.is_empty() && opts.is_empty() {
@@ -1720,6 +1720,16 @@ fn cap_label(label: &str) -> String {
     if let Some(i) = s.find(" / ") {
         s.truncate(i);
     }
+    // Shorten the key faces only. Search, tooltips and the drawer keep the complete label.
+    if crate::i18n::current() == crate::i18n::Language::BrazilianPortuguese {
+        match s.as_str() {
+            "Câmera cinematográfica" => return "Modo cinema".into(),
+            "Resposta positiva ao alvo" => return "Resp. positiva".into(),
+            "Resposta negativa ao alvo" => return "Resp. negativa".into(),
+            "Selecionar modo do radar" => return "Modo do radar".into(),
+            _ => {}
+        }
+    }
     if let Some(rest) = s.strip_prefix("Weapon slot ") {
         return format!("Slot {rest}");
     }
@@ -1785,10 +1795,10 @@ mod language_tests {
     use super::*;
     use crate::i18n::{self, Language};
     #[test]
-    fn keyboard_and_picker_agree_on_canonical_attack_names_in_both_languages() {
+    fn keyboard_and_picker_agree_on_canonical_attack_names_in_all_languages() {
         let id = actions::find("ATTACK").unwrap().index;
         let model = Model::build(&Doc::parse(crate::editor::default_ini()));
-        for lang in [Language::English, Language::SimplifiedChinese, Language::English] {
+        for lang in [Language::English, Language::SimplifiedChinese, Language::BrazilianPortuguese, Language::English] {
             i18n::set(lang);
             let view = model::state_view(&model, model::state("foot").unwrap());
             let attack = Some(&view.keys["Mouse1"]);
@@ -1800,6 +1810,11 @@ mod language_tests {
             assert!(KeySearch::new("mous").matches("Mouse1", attack));
             assert!(KeySearch::new(" ").matches("W", None));
             assert!(!KeySearch::new("INPUT_UNKNOWN_F00").matches("Mouse1", attack));
+            if lang == Language::BrazilianPortuguese {
+                for query in ["câmera", "CÂMERA", "INPUT_CINEMATIC_CAM"] {
+                    assert!(KeySearch::new(query).matches("Esc", view.keys.get("Esc")), "{query}");
+                }
+            }
             if lang == Language::SimplifiedChinese {
                 assert!(KeySearch::new("攻击").matches("Mouse1", attack));
             }
@@ -1815,7 +1830,7 @@ mod language_tests {
         edit.set_text(changed.clone());
         tab.ed = Some(edit);
         let mut previous = None;
-        for lang in [Language::English, Language::SimplifiedChinese, Language::English] {
+        for lang in [Language::English, Language::SimplifiedChinese, Language::BrazilianPortuguese, Language::English] {
             i18n::set(lang);
             tab.refresh_display();
             let e = tab.ed.as_mut().unwrap();
@@ -1833,4 +1848,17 @@ mod language_tests {
         e.redo();
         assert_eq!(e.text, changed);
     }
+}
+
+#[test]
+fn compact_portuguese_caps_keep_full_labels_for_search() {
+    use crate::i18n::{self, Language};
+    let before = i18n::current();
+    i18n::set(Language::BrazilianPortuguese);
+    let camera = tr("Cinematic camera");
+    assert_eq!(cap_label(camera), "Modo cinema");
+    assert_eq!(camera, "Câmera cinematográfica");
+    assert_eq!(cap_label(tr("Interact lock-on positive")), "Resp. positiva");
+    assert_eq!(cap_label(tr("Interact lock-on negative (alt)")), "Resp. negativa");
+    i18n::set(before);
 }

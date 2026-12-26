@@ -48,13 +48,13 @@ impl ActionInfo {
         }).collect()).get(self.name.as_str()).copied()
     }
     pub fn display_label(&self) -> &str {
-        if crate::i18n::is_zh() { self.zh().map_or(&self.label, |t| t.0) } else { &self.label }
+        if crate::i18n::is_zh() { self.zh().map_or(&self.label, |t| t.0) } else { crate::i18n::tr(&self.label) }
     }
     pub fn display_purpose(&self) -> &str {
-        if crate::i18n::is_zh() { self.zh().map_or(&self.purpose, |t| t.1) } else { &self.purpose }
+        if crate::i18n::is_zh() { self.zh().map_or(&self.purpose, |t| t.1) } else { crate::i18n::tr(&self.purpose) }
     }
     pub fn display_context(&self) -> &str {
-        if !crate::i18n::is_zh() { return &self.context; }
+        if !crate::i18n::is_zh() { return crate::i18n::tr(&self.context); }
         match self.context.as_str() {
             "any" => "通用", "wheel" => "轮盘", "vehicle" => "载具", "air" => "飞行器",
             "submarine" => "潜艇", "bicycle" => "自行车", "boat" => "船只", "car" => "汽车",
@@ -143,14 +143,17 @@ pub fn search(query: &str, contexts: &[&str]) -> Vec<&'static ActionInfo> {
     // Accept the same names as find(), including INPUT_X and the numerical
     // alias of an action that now has a name. Keep partial label searches.
     let words: Vec<_> = query.split_whitespace().map(|word| {
-        (word.to_ascii_lowercase(), find(word).map(|a| a.index))
+        (word.to_lowercase(), find(word).map(|a| a.index))
     }).collect();
     let mut hits: Vec<(u8, &ActionInfo)> = all()
         .iter()
         .filter(|a| {
             let (zh, purpose) = a.zh().unwrap_or(("", ""));
             let hay = format!("{} {} {} {} {zh} {purpose}", a.label, a.name, a.purpose, a.context).to_ascii_lowercase();
-            words.iter().all(|(w, index)| *index == Some(a.index) || hay.contains(w.as_str()))
+            let translated = (crate::i18n::current() == crate::i18n::Language::BrazilianPortuguese)
+                .then(|| format!("{} {} {}", a.display_label(), a.display_purpose(), a.display_context()).to_lowercase());
+            words.iter().all(|(w, index)| *index == Some(a.index) || hay.contains(w.as_str())
+                || translated.as_ref().is_some_and(|t| t.contains(w.as_str())))
         })
         .map(|a| {
             let here = contexts.iter().any(|c| a.context.split([',', ' ', '/']).any(|x| x == *c)) || a.context == "any";
@@ -208,6 +211,28 @@ mod tests {
             assert!(search("ID_FFFF", &["foot"]).is_empty());
         }
         i18n::set(Language::English);
+    }
+
+    #[test]
+    fn portuguese_is_opt_in_and_preserves_ids_and_english_fallback() {
+        use crate::i18n::{self, Language};
+        i18n::set(Language::BrazilianPortuguese);
+        assert_eq!(i18n::tr("Bindings"), "Controles");
+        assert_eq!(i18n::tr("Unknown item"), "Unknown item");
+        let jump = find("JUMP").unwrap();
+        assert_eq!(jump.display_label(), "Pular");
+        assert_eq!(jump.display_context(), "geral");
+        let camera = find("CINEMATIC_CAM").unwrap();
+        assert!(search("CÂMERA cinematográfica", &["foot"]).iter().any(|a| a.index == camera.index));
+        assert!(search("GUINAR aeronave", &["air"]).iter().any(|a| a.name == "VEH_FLY_YAW_LEFT"));
+        assert_eq!(jump.display_purpose(), "Pula ou escala.");
+        for query in ["Pular", "Jump", "跳跃", "INPUT_JUMP"] {
+            assert!(search(query, &["foot"]).iter().any(|a| a.name == "JUMP"));
+        }
+        assert!(search("VEÍCULO PRÓXIMO", &["foot"]).iter().any(|a| a.name == "ENTER"));
+        i18n::set(Language::English);
+        assert_eq!(jump.display_label(), "Jump");
+        assert_eq!(i18n::tr("Bindings"), "Bindings");
     }
 
     #[test]
