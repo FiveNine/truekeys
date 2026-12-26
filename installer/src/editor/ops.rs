@@ -1178,6 +1178,22 @@ mod tests {
     }
 
     #[test]
+    fn release_can_move_without_moving_reload_or_grab() {
+        let stock = def();
+        let release = control(&stock, "foot", "J", "Melee grapple release");
+        let (moved, _) = move_control(&stock, "foot", &release, "J", "F6").unwrap();
+        let reopened = Doc::parse(&moved.text());
+        assert!(native_line(&reopened, "J", "MELEE_GRAPPLE_RELEASE").is_none());
+        assert!(native_line(&reopened, "F6", "MELEE_GRAPPLE_RELEASE").is_some());
+        assert_eq!(key_function(&reopened, "foot", "F6").as_deref(), Some("Melee grapple release"));
+        for action in ["RELOAD", "MELEE_GRAPPLE", "MELEE_GRAPPLE_HOLD_ON", "MELEE_GRAPPLE_AUTO_GRAB"] {
+            assert!(native_line(&reopened, "R", action).is_some());
+            assert!(native_line(&reopened, "F6", action).is_none());
+        }
+        assert_eq!(route(&reopened, "foot", "R"), route(&stock, "foot", "R"));
+    }
+
+    #[test]
     fn moving_a_native_control_keeps_its_line() {
         let d = def();
         let jump = control(&d, "foot", "Space", "Jump");

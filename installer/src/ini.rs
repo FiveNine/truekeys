@@ -108,21 +108,35 @@ fn common(a: &[Section], b: &[Section]) -> usize {
         .sum()
 }
 
-// The runtime uses the first native SPECIAL_ABILITY key for the hidden
-// focus mappings. A newly assigned mouse button can otherwise land after
-// the helper when user-only keys are appended to the preset.
-fn focus_sources(lines: &[String]) -> Vec<(usize, String)> {
+// Match the controls parser's separators and the aliases in data/actions.tsv.
+fn words(value: &str) -> impl Iterator<Item = &str> {
+    value.split(|c: char| c.is_whitespace() || c == ',').filter(|s| !s.is_empty())
+}
+
+fn matches_action(word: &str, action: &str) -> bool {
+    let name = word.trim_start_matches("INPUT_").to_ascii_uppercase();
+    let id = name.strip_prefix("ID_").map(|n| n.trim_start_matches('0'));
+    name == action || matches!((id, action),
+        (Some("3B"), "SPECIAL_ABILITY")
+        | (Some("13D"), "MELEE_GRAPPLE") | (Some("13E"), "MELEE_GRAPPLE_RELEASE")
+        | (Some("327"), "MINIGAME_ARCADE_SURVIVOR_SPRINT") | (Some("329"), "MINIGAME_ARCADE_SURVIVOR_MEDKIT"))
+}
+
+// The first native source determines the keycap. Focus also sends its
+// first key to hidden mappings. Keep an existing pair in the user's order
+// when an update appends one of the keys at the end of the section.
+const ORDERED: [&str; 3] = ["MELEE_GRAPPLE_RELEASE", "MINIGAME_ARCADE_SURVIVOR_MEDKIT", "SPECIAL_ABILITY"];
+
+fn sources(lines: &[String], action: &str) -> Vec<(usize, String)> {
     lines.iter().enumerate().filter_map(|(index, line)| {
         let (key, value) = entry(line)?;
-        value.split(|c: char| c.is_whitespace() || c == ',').any(|word| {
-            let name = word.trim_start_matches("INPUT_").to_ascii_uppercase();
-            name == "SPECIAL_ABILITY" || name.strip_prefix("ID_").is_some_and(|id| id.trim_start_matches('0') == "3B")
-        }).then_some((index, key))
+        let found = words(&value).any(|w| matches_action(w, action));
+        found.then_some((index, key))
     }).collect()
 }
 
-fn keep_focus_order(user: &Section, lines: &mut [String]) {
-    let (before, after) = (focus_sources(&user.lines), focus_sources(lines));
+fn keep_source_order(user: &Section, lines: &mut [String], action: &str) {
+    let (before, after) = (sources(&user.lines, action), sources(lines, action));
     let ([(_, first), (_, second)], [(a, x), (b, y)]) = (&before[..], &after[..]) else { return };
     if first == y && second == x && first != second {
         // Move the key's preceding lines too, preserving their file order.
@@ -145,13 +159,13 @@ fn by_key(s: &Section) -> BTreeMap<String, Vec<String>> {
 }
 
 fn same_bindings(a: &[Section], b: &[Section]) -> bool {
-    let focus = |s: &Section| focus_sources(&s.lines).into_iter().map(|(_, key)| key);
+    let source_keys = |s: &Section, action: &str| sources(&s.lines, action).into_iter().map(|(_, key)| key);
     let names: BTreeSet<&str> = a.iter().chain(b)
         .filter(|s| !s.entries().is_empty() || parent(Some(s)).is_some())
         .map(|s| s.name.as_str()).collect();
     names.into_iter().all(|n| match (find(a, n), find(b, n)) {
         (Some(x), Some(y)) => parent(Some(x)) == parent(Some(y)) && by_key(x) == by_key(y)
-            && (n != "native" || focus(x).eq(focus(y))),
+            && (n != "native" || ORDERED.iter().all(|a| source_keys(x, a).eq(source_keys(y, a)))),
         _ => false,
     })
 }
@@ -160,6 +174,83 @@ fn changed_keys(user: &Section, base: Option<&Section>) -> BTreeSet<String> {
     let u = by_key(user);
     let b = base.map(by_key).unwrap_or_default();
     u.keys().chain(b.keys()).filter(|k| u.get(*k) != b.get(*k)).cloned().collect()
+}
+
+// An edited [native] key keeps all its lines. If one word moved to
+// separate it from another action, copying the old line can put it on
+// both keys again. Limit this to the two splits with known conflicts.
+fn separate_native(lines: &mut Vec<String>, start: usize, user: &[Section], base: &Section, new: &Section, defaults: &[Section], changed: &BTreeSet<String>) {
+    let Some(u) = find(user, "native") else { return };
+    let keys = |s: &Section, action: &str| -> BTreeSet<String> {
+        sources(&s.lines, action).into_iter().map(|(_, key)| key.to_ascii_uppercase()).collect()
+    };
+    for (action, other) in [
+        ("MELEE_GRAPPLE_RELEASE", "MELEE_GRAPPLE"),
+        ("MINIGAME_ARCADE_SURVIVOR_MEDKIT", "MINIGAME_ARCADE_SURVIVOR_SPRINT"),
+    ] {
+        let (old, next) = (keys(base, action), keys(new, action));
+        if old.len() != 1 || next.len() != 1 || old == next || old.is_disjoint(&keys(base, other)) {
+            continue;
+        }
+        // A deletion, a remap or an already separated pair is intentional.
+        let mut keep = keys(u, action);
+        // A later [native] section can add a personal binding while the
+        // original line still contains both actions. Keep the personal key.
+        let shared = !keep.is_disjoint(&old) && !old.is_disjoint(&keys(u, other));
+        if shared {
+            keep.retain(|key| !old.contains(key));
+        }
+        if shared && keep.is_empty() {
+            keep = next;
+            let dest = keep.first().unwrap();
+            let alias = format!("KEY:{dest}");
+            let busy = changed.iter().any(|k| k.eq_ignore_ascii_case(dest)) || user.iter().any(|s| {
+                s.entries().iter().any(|(k, v)| {
+                    (matches!(s.name.as_str(), "common" | "foot" | "aim" | "melee")
+                        && k.eq_ignore_ascii_case(dest))
+                        || (s.name == "options" && k.ends_with("_key") && v.eq_ignore_ascii_case(dest))
+                        || (words(v.as_str()).any(|w| w.to_ascii_uppercase().ends_with(&alias))
+                            && !find(defaults, &s.name).is_some_and(|d| d.entries().contains(&(k.clone(), v.clone()))))
+                })
+            });
+            if busy {
+                // Prefer an unused typing key to losing the action. Avoid
+                // aliases, empty masks, hotkeys and both sets of defaults.
+                let mut taken = BTreeSet::new();
+                for (k, v) in user.iter().chain(defaults).flat_map(Section::entries)
+                    .chain(lines[start..].iter().filter_map(|l| entry(l)))
+                {
+                    taken.insert(k.to_ascii_uppercase());
+                    for word in words(v.as_str()) {
+                        taken.insert(word.rsplit(':').next().unwrap_or(word).to_ascii_uppercase());
+                    }
+                }
+                let free = ('A'..='Z').chain('0'..='9').map(String::from)
+                    .chain((0..=9).map(|n| format!("Num{n}")))
+                    .find(|k| !taken.contains(&k.to_ascii_uppercase()));
+                match &free {
+                    Some(key) => lines.push(format!("{key} = {action}   # {dest} is in use")),
+                    None => lines.push(format!("# Assign {action} in the editor. {dest} is in use.")),
+                }
+                keep = free.into_iter().map(|k| k.to_ascii_uppercase()).collect();
+            }
+        }
+        let section = lines.split_off(start);
+        for line in section {
+            if let Some((key, value)) = entry(&line) {
+                let words: Vec<_> = words(&value).collect();
+                if !keep.contains(&key.to_ascii_uppercase()) && words.iter().any(|w| matches_action(w, action)) {
+                    let rest: Vec<_> = words.into_iter().filter(|w| !matches_action(w, action)).collect();
+                    if !rest.is_empty() {
+                        let comment = line.find('#').map_or(String::new(), |i| format!("  {}", &line[i..]));
+                        lines.push(format!("{key} = {}{comment}", rest.join(" ")));
+                    }
+                    continue;
+                }
+            }
+            lines.push(line);
+        }
+    }
 }
 
 /// The new default with the user's changes (relative to `base`) put back; and what was kept,
@@ -200,8 +291,15 @@ pub fn merge(user_text: &str, base_text: &str, new_text: &str) -> (String, Vec<(
             for k in rest {
                 out.extend(u.user_lines(k));
             }
-            if sec.name == "native" {
-                keep_focus_order(u, &mut out[start..]);
+        }
+        if sec.name == "native" {
+            if let Some(base) = b {
+                separate_native(&mut out, start, &user, base, sec, &new, &keys);
+            }
+            if let Some(u) = u {
+                for action in ORDERED {
+                    keep_source_order(u, &mut out[start..], action);
+                }
             }
         }
         out.extend(tail);
@@ -396,6 +494,74 @@ mod tests {
         assert!(merged.contains("Enter = FRONTEND_ACCEPT\nEnter = MAP_MENU_ACCEPT\n"), "{merged}");
         assert!(!merged.contains("Enter = GAME_MENU_ACCEPT"));
         assert!(!same_bindings_text(user, &format!("{base}[mouse]\nsensitivity = 1\n")));
+    }
+
+    #[test]
+    fn moved_release_stays_separate_when_another_word_on_the_old_key_was_edited() {
+        let base = "[native]\nR = RELOAD MELEE_GRAPPLE MELEE_GRAPPLE_RELEASE\n";
+        let new = "[native]\nR = RELOAD MELEE_GRAPPLE\nJ = MELEE_GRAPPLE_RELEASE\n";
+        for (change, expected) in [
+            ("[native]\nR = SHOVE\n", Some("J")),
+            ("[native]\nR = SHOVE\nF7 = MELEE_GRAPPLE_RELEASE\n", Some("F7")),
+            ("[native]\nJ = THROW_CANCEL\n", Some("A")),
+            ("[foot]\nJ = key:G\n", Some("A")),
+            ("[options]\naim_key = J\n", Some("A")),
+            ("[photo : -]\nJ = LOOK_LR*-0.65\n", Some("J")),
+            ("[foot]\nJ = key:A\nb =\n[options]\naim_look_key = C\n", Some("D")),
+        ] {
+            let (out, _) = merge(&format!("{base}{change}"), base, new);
+            let owners: Vec<_> = bindings(&out, "native").into_iter()
+                .filter(|(_, v)| v.split_whitespace().any(|w| w == "MELEE_GRAPPLE_RELEASE"))
+                .map(|(k, _)| k).collect();
+            assert_eq!(owners, expected.into_iter().collect::<Vec<_>>(), "{out}");
+            assert!(out.contains(change.lines().last().unwrap()));
+        }
+        for own in ["", "F6 = MELEE_GRAPPLE_RELEASE\n"] {
+            let custom = format!("[native]\nR = MELEE_GRAPPLE\n{own}");
+            let (out, _) = merge(&custom, base, new);
+            assert!(same_bindings_text(&out, &custom), "{out}");
+        }
+    }
+
+    #[test]
+    fn an_unchanged_pair_keeps_its_source_order_across_native_sections() {
+        let old = "[native]\nLShift = MINIGAME_ARCADE_SURVIVOR_SPRINT MINIGAME_ARCADE_SURVIVOR_MEDKIT\n";
+        let new = format!("{old}J = MELEE_GRAPPLE_RELEASE\n");
+        let custom = "[native]\nF6 = INPUT_ID_329\n";
+        for user in [format!("{custom}{old}"), format!("{old}{custom}")] {
+            let (out, _) = merge(&user, old, &new);
+            assert!(same_bindings_text(&out, &format!("{user}J = MELEE_GRAPPLE_RELEASE\n")));
+            assert_eq!(out.find("F6 =").unwrap() < out.find("LShift =").unwrap(), user.starts_with(custom), "{out}");
+            assert_eq!(upgrade(&out, &new, &[("old", old)]), Outcome::Current);
+        }
+    }
+
+    #[test]
+    fn split_actions_honor_numeric_names_and_comma_separated_targets() {
+        let old = "[native]\nR = MELEE_GRAPPLE MELEE_GRAPPLE_RELEASE\nLShift = MINIGAME_ARCADE_SURVIVOR_SPRINT MINIGAME_ARCADE_SURVIVOR_MEDKIT\n";
+        let new = "[native]\nR = MELEE_GRAPPLE\nJ = MELEE_GRAPPLE_RELEASE\nLShift = MINIGAME_ARCADE_SURVIVOR_SPRINT\nC = MINIGAME_ARCADE_SURVIVOR_MEDKIT\n";
+        let user = "[native]\nR = RELOAD,ID_13d,INPUT_ID_0013E # mine\nLShift = ID_327,ID_329\n[foot]\nX = tap:key:J,key:A\n";
+        let (text, _) = merge(user, old, new);
+        assert!(text.contains("R = RELOAD ID_13d  # mine\n"), "{text}");
+        assert!(text.contains("B = MELEE_GRAPPLE_RELEASE"), "{text}");
+        assert!(text.contains("LShift = ID_327\nC = MINIGAME_ARCADE_SURVIVOR_MEDKIT\n"), "{text}");
+        assert!(text.contains("X = tap:key:J,key:A\n"));
+        assert_eq!(upgrade(&text, new, &[("old", old)]), Outcome::Current);
+        let custom = format!("{old}[native]\nF7 = ID_013E\n");
+        let (text, _) = merge(&custom, old, new);
+        assert!(text.contains("F7 = ID_013E\n") && !text.contains("MELEE_GRAPPLE_RELEASE"), "{text}");
+    }
+
+    #[test]
+    fn two_conflicting_destinations_choose_distinct_unused_keys() {
+        let old = "[native]\nR = MELEE_GRAPPLE MELEE_GRAPPLE_RELEASE\nLShift = MINIGAME_ARCADE_SURVIVOR_SPRINT MINIGAME_ARCADE_SURVIVOR_MEDKIT\n";
+        let new = "[native]\nR = MELEE_GRAPPLE\nJ = MELEE_GRAPPLE_RELEASE\nLShift = MINIGAME_ARCADE_SURVIVOR_SPRINT\nC = MINIGAME_ARCADE_SURVIVOR_MEDKIT\n[map : -]\nA = key:B\n";
+        let user = format!("{old}J = SHOVE\nC = THROW_CANCEL\n");
+        let (out, _) = merge(&user, old, new);
+        assert!(out.contains("J = SHOVE\n") && out.contains("C = THROW_CANCEL\n"), "{out}");
+        assert!(out.contains("D = MELEE_GRAPPLE_RELEASE"), "{out}");
+        assert!(out.contains("E = MINIGAME_ARCADE_SURVIVOR_MEDKIT"), "{out}");
+        assert_eq!(upgrade(&out, new, &[("old", old)]), Outcome::Current);
     }
 
     #[test]

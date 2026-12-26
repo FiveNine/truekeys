@@ -90,18 +90,28 @@ def by_key(section):
     return result
 
 
-def focus_sources(lines):
-    """The first SPECIAL_ABILITY source drives the runtime's hidden focus mappings."""
+# Match native control aliases in data/actions.tsv.
+ACTION_IDS = {'3B': 'SPECIAL_ABILITY', '13D': 'MELEE_GRAPPLE', '13E': 'MELEE_GRAPPLE_RELEASE',
+              '327': 'MINIGAME_ARCADE_SURVIVOR_SPRINT', '329': 'MINIGAME_ARCADE_SURVIVOR_MEDKIT'}
+ORDERED = ('MELEE_GRAPPLE_RELEASE', 'MINIGAME_ARCADE_SURVIVOR_MEDKIT', 'SPECIAL_ABILITY')
+
+
+def matches(word, action):
+    name = re.sub(r'^(?:INPUT_)+', '', word).upper()
+    return name == action or (name.startswith('ID_') and ACTION_IDS.get(name[3:].lstrip('0')) == action)
+
+
+def sources(lines, action):
+    """The first native key drives keycaps and hidden focus mappings."""
     for i, line in enumerate(lines):
         e = entry(line)
-        if e and any(re.fullmatch(r'(?:INPUT_)*(?i:SPECIAL_ABILITY|ID_0*3B)', w)
-                     for w in e[1].replace(',', ' ').split()):
+        if e and any(matches(w, action) for w in e[1].replace(',', ' ').split()):
             yield i, e[0]
 
 
-def keep_focus_order(user, lines, start):
-    before = [key for _, key in focus_sources(user.lines)]
-    after = list(focus_sources(lines[start:]))
+def keep_source_order(user, lines, start, action):
+    before = [key for _, key in sources(user.lines, action)]
+    after = list(sources(lines[start:], action))
     if len(after) == 2 and before == [after[1][1], after[0][1]] and before[0] != before[1]:
         # Keep all earlier lines of a remapped key in order.
         lo, hi = start + after[0][0], start + after[1][0] + 1
@@ -109,20 +119,76 @@ def keep_focus_order(user, lines, start):
 
 
 def same_bindings(a, b):
-    def focus(section):
-        return [key for _, key in focus_sources(section.lines)]
+    def source_keys(section, action):
+        return [key for _, key in sources(section.lines, action)]
 
     sa, sb = by_name(a), by_name(b)
     names = {s.name for s in a + b if s.entries() or parent(s) is not None}
     return all(n in sa and n in sb and parent(sa[n]) == parent(sb[n])
                and by_key(sa[n]) == by_key(sb[n])
-               and (n != 'native' or focus(sa[n]) == focus(sb[n])) for n in names)
+               and (n != 'native' or all(source_keys(sa[n], a) == source_keys(sb[n], a) for a in ORDERED)) for n in names)
 
 
 def changed_keys(user, base):
     """Keys whose lines differ between the user's section and the base's (added, removed, edited)."""
     u, b = by_key(user), by_key(base)
     return {k for k in u.keys() | b.keys() if u.get(k) != b.get(k)}
+
+
+def separate_native(lines, start, user, base, new, defaults, changed):
+    """Keep a moved action off its former shared key, even when its other words were edited."""
+    def keys(section, action):
+        return {k.upper() for _, k in sources(section.lines, action)}
+
+    u = user['native']
+    for action, other in [('MELEE_GRAPPLE_RELEASE', 'MELEE_GRAPPLE'),
+                          ('MINIGAME_ARCADE_SURVIVOR_MEDKIT', 'MINIGAME_ARCADE_SURVIVOR_SPRINT')]:
+        old, new_keys = keys(base, action), keys(new, action)
+        if len(old) != 1 or len(new_keys) != 1 or old == new_keys or old.isdisjoint(keys(base, other)):
+            continue
+        keep = keys(u, action)
+        shared = not old.isdisjoint(keep) and not old.isdisjoint(keys(u, other))
+        if shared:
+            keep -= old
+        if shared and not keep:
+            keep = new_keys
+            dest, = keep
+
+            busy = any(k.upper() == dest for k in changed) or any(
+                (s.name in ('common', 'foot', 'aim', 'melee') and k.upper() == dest)
+                or (s.name == 'options' and k.endswith('_key') and v.upper() == dest)
+                or (any(w.upper().endswith('KEY:' + dest) for w in v.replace(',', ' ').split())
+                    and not any(d.name == s.name and (k, v) in d.entries() for d in defaults))
+                for s in user.values() for k, v in s.entries()
+            )
+            if busy:
+                # Protect aliases, empty masks, hotkeys and the incoming preset.
+                taken = set()
+                entries = [e for s in list(user.values()) + defaults for e in s.entries()]
+                entries.extend(filter(None, map(entry, lines[start:])))
+                for k, v in entries:
+                    taken.add(k.upper())
+                    taken.update(w.rsplit(':', 1)[-1].upper() for w in v.replace(',', ' ').split())
+                keys_to_try = list('ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789') + [f'Num{n}' for n in range(10)]
+                free = next((k for k in keys_to_try if k.upper() not in taken), None)
+                if free:
+                    lines.append(f'{free} = {action}   # {dest} is in use')
+                else:
+                    lines.append(f'# Assign {action} in the editor. {dest} is in use.')
+                keep = {free.upper()} if free else set()
+        native = lines[start:]
+        del lines[start:]
+        for line in native:
+            e = entry(line)
+            if e and e[0].upper() not in keep:
+                words = e[1].replace(',', ' ').split()
+                rest = [w for w in words if not matches(w, action)]
+                if len(rest) != len(words):
+                    if rest:
+                        comment = '  #' + line.split('#', 1)[1] if '#' in line else ''
+                        lines.append(f"{e[0]} = {' '.join(rest)}{comment}")
+                    continue
+            lines.append(line)
 
 
 def merge(user_text, base_text, new_text):
@@ -158,9 +224,12 @@ def merge(user_text, base_text, new_text):
             got = user_lines(u, key)
             out.extend(got)
             placed.add(key)
+        if sec.name == 'native' and u is not None and b is not None:
+            separate_native(out, start, su, b, sec, new, keys)
         out.extend(tail)
         if sec.name == 'native' and u is not None:
-            keep_focus_order(u, out, start)
+            for action in ORDERED:
+                keep_source_order(u, out, start, action)
         if keys:
             kept.append((sec.name or '(top)', sorted(keys)))
     # Sections only the user has (or the new default dropped but the user changed).

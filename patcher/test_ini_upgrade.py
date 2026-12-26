@@ -88,6 +88,60 @@ class Upgrade(unittest.TestCase):
         self.assertNotIn('Enter = GAME_MENU_ACCEPT', merged)
         self.assertFalse(up.same_bindings(up.parse(user), up.parse(base + '[mouse]\nsensitivity = 1\n')))
 
+    def test_native_split_preserves_remaps_deletions_and_unrelated_words(self):
+        for action, other in [('MELEE_GRAPPLE_RELEASE', 'MELEE_GRAPPLE'),
+                              ('MINIGAME_ARCADE_SURVIVOR_MEDKIT', 'MINIGAME_ARCADE_SURVIVOR_SPRINT')]:
+            old = f'[native]\nR = {other} {action}\n'
+            new = f'[native]\nR = {other}\nJ = {action}\n'
+            for source, expected in [
+                (old + '[native]\nR = SHOVE\n', ['J']),
+                (old + f'[native]\nR = SHOVE\nF7 = {action}\n', ['F7']),
+                (old + '[native]\nJ = THROW_CANCEL\n', ['A']),
+                (old + '[foot]\nJ = key:G\n', ['A']),
+                (old + '[options]\npressure_key = J\n', ['A']),
+                (old + '[photo : -]\nJ = LOOK_LR*-0.65\n', ['J']),
+                (old + '[foot]\nJ = key:A\nb =\n[options]\naim_look_key = C\n', ['D']),
+                (f'[native]\nR = {other}\n', []),
+                (f'[native]\nR = {other}\nF6 = {action}\n', ['F6']),
+            ]:
+                out, _ = up.merge(source, old, new)
+                self.assertEqual([k for k, v in bindings(out, 'native') if action in v.split()], expected, out)
+                self.assertIn(source.splitlines()[-1], out)
+
+    def test_an_unchanged_pair_keeps_its_source_order_across_native_sections(self):
+        old = '[native]\nLShift = MINIGAME_ARCADE_SURVIVOR_SPRINT MINIGAME_ARCADE_SURVIVOR_MEDKIT\n'
+        new = old + 'J = MELEE_GRAPPLE_RELEASE\n'
+        custom = '[native]\nF6 = INPUT_ID_329\n'
+        for user in (custom + old, old + custom):
+            text, _ = up.merge(user, old, new)
+            self.assertEqual(text.index('F6 =') < text.index('LShift ='), user.startswith(custom))
+            self.assertEqual(up.merge(text, old, new)[0], text)
+
+    def test_split_actions_honor_numeric_names_and_comma_separated_targets(self):
+        old = '[native]\nR = MELEE_GRAPPLE MELEE_GRAPPLE_RELEASE\nLShift = MINIGAME_ARCADE_SURVIVOR_SPRINT MINIGAME_ARCADE_SURVIVOR_MEDKIT\n'
+        new = '[native]\nR = MELEE_GRAPPLE\nJ = MELEE_GRAPPLE_RELEASE\nLShift = MINIGAME_ARCADE_SURVIVOR_SPRINT\nC = MINIGAME_ARCADE_SURVIVOR_MEDKIT\n'
+        user = '[native]\nR = RELOAD,ID_13d,INPUT_ID_0013E # mine\nLShift = ID_327,ID_329\n[foot]\nX = tap:key:J,key:A\n'
+        text, _ = up.merge(user, old, new)
+        self.assertIn('R = RELOAD ID_13d  # mine\n', text)
+        self.assertIn('B = MELEE_GRAPPLE_RELEASE', text)
+        self.assertIn('LShift = ID_327\nC = MINIGAME_ARCADE_SURVIVOR_MEDKIT\n', text)
+        self.assertIn('X = tap:key:J,key:A\n', text)
+        self.assertEqual(up.merge(text, old, new)[0], text)
+        custom = old + '[native]\nF7 = ID_013E\n'
+        text, _ = up.merge(custom, old, new)
+        self.assertIn('F7 = ID_013E\n', text)
+        self.assertNotIn('MELEE_GRAPPLE_RELEASE', text)
+
+    def test_two_conflicting_destinations_choose_distinct_unused_keys(self):
+        old = '[native]\nR = MELEE_GRAPPLE MELEE_GRAPPLE_RELEASE\nLShift = MINIGAME_ARCADE_SURVIVOR_SPRINT MINIGAME_ARCADE_SURVIVOR_MEDKIT\n'
+        new = '[native]\nR = MELEE_GRAPPLE\nJ = MELEE_GRAPPLE_RELEASE\nLShift = MINIGAME_ARCADE_SURVIVOR_SPRINT\nC = MINIGAME_ARCADE_SURVIVOR_MEDKIT\n[map : -]\nA = key:B\n'
+        user = old + 'J = SHOVE\nC = THROW_CANCEL\n'
+        out, _ = up.merge(user, old, new)
+        self.assertIn('J = SHOVE\n', out)
+        self.assertIn('C = THROW_CANCEL\n', out)
+        self.assertIn('D = MELEE_GRAPPLE_RELEASE', out)
+        self.assertIn('E = MINIGAME_ARCADE_SURVIVOR_MEDKIT', out)
+
     def test_repeated_options_keep_the_effective_last_value(self):
         old = '[options]\nvodka = off\n[options]\nvodka = on\n'
         user = '[options]\nvodka = on\n[options]\nvodka = off\n'
