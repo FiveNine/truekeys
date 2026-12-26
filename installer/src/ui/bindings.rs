@@ -143,6 +143,8 @@ enum Capture {
 }
 
 pub struct BindingsTab {
+    #[cfg(windows)]
+    live: super::live::Live,
     ed: Option<Editor>,
     load_error: Option<String>,
     loaded_folder: String,
@@ -210,6 +212,8 @@ impl BindingsTab {
     pub fn new() -> Self {
         #[allow(unused_mut)]
         let mut t = BindingsTab {
+            #[cfg(windows)]
+            live: Default::default(),
             ed: None,
             load_error: None,
             loaded_folder: String::new(),
@@ -636,6 +640,16 @@ impl BindingsTab {
 
     pub fn ui(&mut self, ctx: &egui::Context, shared: &mut Shared) {
         self.sync(shared);
+        #[cfg(windows)]
+        if let Some(id) = self.live.poll(ctx, shared.settings.game_folder.trim(), shared.running) {
+            if self.state.id != id && self.drag.is_none() && self.capture.is_none() && self.picker.is_none() && !self.dirty() {
+                if let Some(state) = model::state(id) {
+                    self.state = state;
+                    self.selected = None;
+                    self.expanded.clear();
+                }
+            }
+        }
         self.shortcuts(ctx, shared);
         if self.ed.is_none() {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ctx, |ui| {
@@ -723,6 +737,8 @@ impl BindingsTab {
                             let selected = std::ptr::eq(self.state, s);
                             if side_item(ui, tr(s.label), selected, issues.get(s.id).copied().unwrap_or(0)).clicked() {
                                 self.state = s;
+                                #[cfg(windows)]
+                                { self.live.follow = false; }
                             }
                         }
                         ui.add_space(14.0);
@@ -751,6 +767,16 @@ impl BindingsTab {
                 ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(tr("Search actions or keys")).desired_width(240.0).margin(egui::vec2(10.0, 6.0)));
             });
         });
+        #[cfg(windows)]
+        if self.live.available() {
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut self.live.follow, tr("Follow game"));
+                ui.checkbox(&mut self.live.highlight, tr("Highlight keys"));
+                if self.live.connected() {
+                    theme::pill(ui, tr("Live"), theme::GOOD);
+                }
+            });
+        }
         // Banners: what waits for the game to close; a change made outside the app.
         if let Some(text) = shared.pending() {
             let (added, removed) = crate::editor::swap::native_diff(&ed.base, &text);
@@ -884,6 +910,10 @@ impl BindingsTab {
         let extra = slot.map_or(0, model::extra_count);
         let changed = model::slot_sig(slot) != model::slot_sig(def.keys.get(key));
         let selected = self.selected.as_deref() == Some(key);
+        #[cfg(windows)]
+        let pressed = self.live.pressed(key);
+        #[cfg(not(windows))]
+        let pressed = false;
         let id = ui.id().with(("cap", key));
         let resp = ui.interact(rect, id, Sense::click_and_drag());
         let matches = search.matches(key, slot);
@@ -903,9 +933,15 @@ impl BindingsTab {
             (false, true) => Color32::from_rgb(0x24, 0x29, 0x35),
             (false, false) => theme::CAP_OFF,
         };
-        let edge = if selected && !drop_target { theme::ACCENT } else if bound { theme::CAP_EDGE } else { theme::LINE };
+        let fill = if pressed { Color32::from_rgb(15, 102, 98) } else { fill };
+        let edge = match (pressed, selected && !drop_target, bound) {
+            (true, _, _) => Color32::from_rgb(97, 255, 217),
+            (_, true, _) => theme::ACCENT,
+            (_, _, true) => theme::CAP_EDGE,
+            _ => theme::LINE,
+        };
         let r = CornerRadius::same(7);
-        p.rect(rect, r, fill.gamma_multiply(dim), Stroke::new(if selected && !drop_target { 2.0_f32 } else { 1.0_f32 }, edge.gamma_multiply(dim)), egui::StrokeKind::Inside);
+        p.rect(rect, r, fill.gamma_multiply(dim), Stroke::new(if pressed || selected && !drop_target { 2.0_f32 } else { 1.0_f32 }, edge.gamma_multiply(dim)), egui::StrokeKind::Inside);
         if drop_target {
             // Where it lands: a dashed accent outline, as the web editor had.
             let q = rect.shrink(1.5);
@@ -919,9 +955,9 @@ impl BindingsTab {
             p.rect_filled(bar, CornerRadius::same(2), cat_color(c.cat).gamma_multiply(dim));
         }
         let text_x = rect.left() + if bound { 10.0 } else { 7.0 };
-        let name_color = if bound { theme::MUTED } else { theme::CAP_OFF_TEXT };
+        let name_color = if pressed { Color32::WHITE } else if bound { theme::MUTED } else { theme::CAP_OFF_TEXT };
         let label = primary.map(|c| {
-            let color = if c.inherited || (c.alias && !c.internal_alias) { theme::MUTED } else { theme::TEXT };
+            let color = if !pressed && (c.inherited || (c.alias && !c.internal_alias)) { theme::MUTED } else { theme::TEXT };
             let short = cap_label(&c.label);
             (if extra > 0 { format!("{short} +{extra}") } else { short }, color)
         });
@@ -980,6 +1016,8 @@ impl BindingsTab {
         } else {
             resp
         };
+        #[cfg(windows)]
+        if resp.clicked() || resp.drag_started() { self.live.follow = false; }
         if resp.clicked() {
             self.selected = Some(key.to_string());
             self.drawer = Drawer::Key;
@@ -1242,6 +1280,8 @@ impl BindingsTab {
                     if ui.add(theme::ghost(RichText::new(tr("Show")).color(theme::ACCENT))).clicked() {
                         if let Some(s) = model::state(sid) {
                             self.state = s;
+                            #[cfg(windows)]
+                            { self.live.follow = false; }
                         }
                         if let Some(k) = &w.key {
                             self.selected = Some(k.clone());

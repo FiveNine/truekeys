@@ -203,6 +203,20 @@ these copies on Uninstall.
 
 ## Using it
 
+### Live bindings on Windows (ASI)
+
+With the matching Windows editor and ASI running against the same game folder, open **Bindings**.
+**Follow game** selects the active layout, including vehicle types, aiming and the map. Selecting
+a layout or clicking or dragging a key turns following off so you can edit. Check **Follow game**
+to resume. **Highlight keys** independently shows keys, mouse buttons and wheel input in teal.
+Both options start enabled. **Live** indicates a recent update from the focused game.
+
+The ASI and editor exchange the layout and a short-lived key bitmap through session-local shared
+memory. The live view writes no input history to disk. Other runtime builds, including the
+FidelityFX and PengVIn stand-ins, retain the manual layout selector.
+
+### Controls and settings
+
 - **Bindings:** `truekeys.ini` next to the game. Saved changes apply within a second while the
   game runs, except `[native]` lines: change those with the game closed. The file documents its own
   format: besides plain actions a key can carry `tap:` / `tap(from-to):` (timed taps), `toggle:`

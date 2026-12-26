@@ -3,6 +3,8 @@
 
 use crate::i18n::tr;
 pub mod bindings;
+#[cfg(windows)]
+mod live;
 pub mod install;
 pub mod logo;
 pub mod settings;
@@ -261,8 +263,14 @@ impl Shared {
 
     /// Looks at the game every 2 s.
     fn poll(&mut self, ctx: &egui::Context) {
-        if self.last_poll.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
-            return;
+        // An early repaint (e.g. a toast or focus change) consumes the previous timer.
+        // Always re-arm it even when the game was checked a moment ago.
+        if let Some(last) = self.last_poll {
+            let remaining = Duration::from_secs(2).saturating_sub(last.elapsed());
+            if !remaining.is_zero() {
+                ctx.request_repaint_after(remaining);
+                return;
+            }
         }
         self.last_poll = Some(Instant::now());
         let f = self.settings.game_folder.trim();

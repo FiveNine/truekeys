@@ -18,6 +18,8 @@ extern crate alloc;
 #[cfg(not(test))]
 extern crate truekeys_host as host;
 
+#[cfg(all(feature = "live", windows, not(test)))]
+mod live;
 mod camera;
 #[cfg_attr(test, allow(dead_code))]
 mod config;
@@ -431,6 +433,8 @@ mod game {
     }
 
     struct Controls {
+        #[cfg(all(feature = "live", windows))]
+        live: crate::live::Publisher,
         /// The host's mouse keys were filtered from the keyboard device (once, at the first attach).
         kb_filtered: bool,
         /// "Keyboard device not registered" was logged.
@@ -2015,6 +2019,10 @@ mod game {
             }
         }
 
+        // Capture before menu handling consumes clicks and movement keys.
+        #[cfg(all(feature = "live", windows))]
+        let live_input = k.live.capture(focus.is_some(), &table.0, &held);
+
         // The device in use (`host_pad = auto`, device.rs): the keyboard and mouse, until the host
         // writes pad input while they are quiet (a controller); then the controller, until a key,
         // a mouse button, a wheel notch or the mouse moving. The spare keys (F13-F24) are the
@@ -2646,6 +2654,10 @@ mod game {
         if episodes {
             chain = k.cfg.with_layer(chain, "radio_episodes");
             layers.push(String::from("radio_episodes"));
+        }
+        #[cfg(all(feature = "live", windows))]
+        if let Some(keys) = live_input {
+            k.live.publish(binding_state, layers.iter().map(String::as_str), aim, wheel_key, keys);
         }
         runtime::set_layers(&layers);
         let frame = hooks::learn::next_frame();
@@ -4132,6 +4144,8 @@ mod game {
                 }
             }
             let mut state = Controls {
+                #[cfg(all(feature = "live", windows))]
+                live: crate::live::Publisher::new(&sys::exe_dir()),
                 log,
                 hashes,
                 cfg: Config::default(),
