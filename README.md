@@ -104,7 +104,11 @@ and **Uninstall** takes both back:
 - `Enabled = 0` in `bindings.ini` in the game folder, which is where VODKA keeps its bindings. Only
   that one line changes, with a comment holding the line that was there.
 - `vodka = on` in `truekeys.ini`. With it, truekeys checks the bindings file VODKA really uses each
-  time the game starts (VODKA's launcher passes it to the game). If you picked another bindings file
+  time the game starts (VODKA's launcher passes it to the game; with another launcher, the one beside
+  VODKA's exe or in its data folder). For direct launches of vodka.exe or vodka-continued.exe,
+  truekeys checks the folder above a bin directory first. It only edits an existing, recognized
+  VODKA profile. For a minimal or relocated profile, set LARP_MNK_BINDINGS explicitly.
+  If you picked another bindings file
   in VODKA's launcher, or switched VODKA's mode back on in its menu, truekeys switches it off there
   and shows a note in the game asking you to restart once.
 

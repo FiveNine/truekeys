@@ -98,6 +98,7 @@ pub fn exe_dir() -> Vec<u16> {
 }
 
 static EXE_DIR: crate::lock::Lock<Option<Vec<u16>>> = crate::lock::Lock::new(None);
+static SYS_GET_LAST_ERROR: Lazy = Lazy::new("kernel32.dll", "GetLastError");
 static SYS_GET_MODULE_FILE_NAME_W: Lazy = Lazy::new("kernel32.dll", "GetModuleFileNameW");
 static GET_COMMAND_LINE_W: Lazy = Lazy::new("kernel32.dll", "GetCommandLineW");
 static GET_CURRENT_DIRECTORY_W: Lazy = Lazy::new("kernel32.dll", "GetCurrentDirectoryW");
@@ -176,8 +177,17 @@ fn dir_of(p: &[u16]) -> Vec<u16> {
     }
 }
 
+/// The path of the process's exe (the host's, not the game's), from the system. Empty if unknown.
+pub fn process_exe() -> Vec<u16> {
+    module_path(SYS_GET_MODULE_FILE_NAME_W.get(), 0)
+}
+
 /// The folder of module `m` (0 = the process) through the `GetModuleFileNameW` at `f`.
 fn module_dir(f: usize, m: usize) -> Vec<u16> {
+    dir_of(&module_path(f, m))
+}
+
+fn module_path(f: usize, m: usize) -> Vec<u16> {
     if f == 0 {
         return Vec::new();
     }
@@ -187,7 +197,7 @@ fn module_dir(f: usize, m: usize) -> Vec<u16> {
     if n == 0 || n >= buf.len() {
         return Vec::new();
     }
-    dir_of(&buf[..n])
+    buf[..n].to_vec()
 }
 
 /// The base of the image holding this code (the stand-in DLL, or the game for a patched exe).
@@ -484,6 +494,28 @@ fn attributes_ex(path: &WidePath) -> Option<[u8; 36]> {
     // SAFETY: GetFileAttributesExW(path, GetFileExInfoStandard, &data).
     let ok = unsafe { core::mem::transmute::<usize, extern "system" fn(*const u16, u32, *mut u8) -> i32>(f)(path.as_ptr(), 0, data.as_mut_ptr()) };
     (ok != 0).then_some(data)
+}
+
+/// Resolve a host settings path only through the system's file APIs. Only a
+/// definite file/path-not-found permits trying a lower-priority location.
+pub fn regular_file(path: &WidePath) -> Option<bool> {
+    let (attr, error) = (win::GET_FILE_ATTRIBUTES_EX_W.get(), SYS_GET_LAST_ERROR.get());
+    if attr == 0 || error == 0 || !win::system_files() {
+        return None;
+    }
+    let mut data = [0u8; 36];
+    // SAFETY: GetFileAttributesExW(path, GetFileExInfoStandard, &data) and
+    // GetLastError() immediately after the failed call, on this thread.
+    unsafe {
+        let get = core::mem::transmute::<usize, extern "system" fn(*const u16, u32, *mut u8) -> i32>(attr);
+        let last = core::mem::transmute::<usize, extern "system" fn() -> u32>(error);
+        if get(path.as_ptr(), 0, data.as_mut_ptr()) == 0 {
+            return matches!(last(), 2 | 3).then_some(false);
+        }
+    }
+    let flags = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+    // FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT
+    (flags & (0x10 | 0x400) == 0).then_some(true)
 }
 
 /// The file's attributes (`None` when it doesn't exist).
