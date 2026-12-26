@@ -152,6 +152,9 @@ pub fn set_focused(focused: bool) {
     let was = RAW_FOCUSED.swap(focused, Ordering::Relaxed);
     if was && !focused {
         RAW_DELTA.clear();
+        MOVED.store(0, Ordering::Relaxed);
+        // A window can lose and regain focus between two input frames.
+        FOCUS_LOST.store(true, Ordering::Release);
     }
 }
 
@@ -350,8 +353,12 @@ pub fn add_counts(dx: i32, dy: i32) {
 /// the counts themselves: tells the step that the mouse is in use (device.rs).
 static MOVED: AtomicU32 = AtomicU32::new(0);
 
-pub fn take_moved() -> u32 {
-    MOVED.swap(0, Ordering::Relaxed)
+static FOCUS_LOST: AtomicBool = AtomicBool::new(false);
+
+/// Return motion since the last step and whether the wake interval was interrupted.
+pub fn take_moved() -> (u32, bool) {
+    let interrupted = FOCUS_LOST.swap(false, Ordering::Acquire);
+    (MOVED.swap(0, Ordering::Relaxed), interrupted)
 }
 
 /// Mouse counts since the last call.

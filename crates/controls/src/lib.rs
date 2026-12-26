@@ -2037,7 +2037,7 @@ mod game {
             k.log.line("DEVICE host_pad = auto needs the pad hooks, the input update hook and the supported build's listener registry, which are not all there: the host's pad is ignored");
         }
         let switched = if auto && auto_ok {
-            k.device.step(now, keys_down, moved, pad_seen && focus.is_some())
+            k.device.sample(now, focus.is_some(), keys_down, moved, pad_seen)
         } else {
             k.device.reset()
         };
