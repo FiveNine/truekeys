@@ -12,11 +12,35 @@
 //! writes only the list's head, and the game's attach goes by the tail, so attaching the keyboard
 //! (lib.rs, KEYBIND) replaces it.
 
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 /// The keys PengVIn makes of the mouse.
 pub fn mouse_key(code: u32) -> bool {
     (0x7C..=0x82).contains(&code)
+}
+
+/// Merges keyboard keys reported by the native host (`key_down`) into the game's keyboard `table`
+/// when the host's `GameInput` did not deliver them (e.g. PengVIn with `keyboard_mouse = false`).
+/// Returns the virtual-key codes that were missing from `table` and must be forwarded into the
+/// game's input queue (`push_key`) so `[native]` and hidden bindings receive them too.
+///
+/// Mouse buttons (`< 8`) and spare keys (`F13-F24`, `0x7C..=0x87`) are skipped.
+pub fn merge_native_keys(table: &mut [u8; 256], focused: bool, mut key_down: impl FnMut(u8) -> bool) -> Vec<u16> {
+    let mut forwarded = Vec::new();
+    if !focused {
+        return forwarded;
+    }
+    for vk in 8u8..=255 {
+        if (0x7C..=0x87).contains(&vk) {
+            continue;
+        }
+        if table[usize::from(vk)] & 0x80 == 0 && key_down(vk) {
+            table[usize::from(vk)] |= 0x80;
+            forwarded.push(u16::from(vk));
+        }
+    }
+    forwarded
 }
 
 #[repr(C)]
@@ -88,5 +112,33 @@ mod tests {
             }
         }
         assert!(unsafe { filter_keys([0usize; 3].as_ptr() as usize, mapper, handler) }.is_err());
+    }
+
+    #[test]
+    fn merge_native_keys_fills_missing_and_skips_mouse_and_spare() {
+        let mut table = [0u8; 256];
+        // A key already delivered by GameInput is kept in the table and not re-forwarded.
+        table[0x20] = 0x80;
+        let forwarded = merge_native_keys(&mut table, true, |vk| {
+            matches!(vk, 0x01 | 0x02 | 0x20 | 0x57 | 0x5A | 0xA0 | 0x7C | 0x87 | 0xDE)
+        });
+        assert_eq!(forwarded, alloc::vec![0x57, 0x5A, 0xA0, 0xDE]);
+        assert_eq!(table[0x01], 0);
+        assert_eq!(table[0x02], 0);
+        assert_eq!(table[0x20], 0x80);
+        assert_eq!(table[0x57], 0x80);
+        assert_eq!(table[0x5A], 0x80);
+        assert_eq!(table[0xA0], 0x80);
+        assert_eq!(table[0xDE], 0x80);
+        assert_eq!(table[0x7C], 0);
+        assert_eq!(table[0x87], 0);
+    }
+
+    #[test]
+    fn merge_native_keys_ignores_input_when_unfocused() {
+        let mut table = [0u8; 256];
+        let forwarded = merge_native_keys(&mut table, false, |_| true);
+        assert!(forwarded.is_empty());
+        assert!(table.iter().all(|&b| b == 0));
     }
 }
