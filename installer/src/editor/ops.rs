@@ -226,13 +226,26 @@ fn menu_extra_key(m: &Model) -> Option<&str> {
         .map(|n| n.key.as_str())
 }
 
-fn menu_shortcut(m: &Model, old: &str) -> Option<usize> {
+fn menu_shortcut(doc: &Doc, m: &Model, old: &str) -> Option<usize> {
     let binds = &m.section("menu")?.binds;
     // The game keeps a key's first position and uses its last definition.
     binds.iter().find_map(|slot| {
         let b = binds.iter().rev().find(|b| b.key == slot.key)?;
         let [word] = b.words.as_slice() else { return None };
-        word.strip_prefix("key:").is_some_and(|key| key_eq(key, old)).then_some(b.idx)
+        let Some(name) = word.strip_prefix('@') else {
+            return word.strip_prefix("key:").is_some_and(|key| key_eq(key, old)).then_some(b.idx);
+        };
+        // A private group may wrap the same shortcut. Leave shared, shadowed
+        // and compound groups alone to preserve other controls.
+        let group = m.groups.get(&name.to_ascii_uppercase())?;
+        let [alias] = group.words.as_slice() else { return None };
+        if !key_eq(alias.strip_prefix("key:")?, old) { return None; }
+        let definitions = doc.sections().into_iter().filter(|s| s.name == "groups")
+            .flat_map(|s| s.start..s.end).filter_map(|i| doc.bind_at(i))
+            .filter(|b| b.key.trim_start_matches('@').eq_ignore_ascii_case(name)).count();
+        let uses = (0..doc.lines.len()).filter_map(|i| doc.bind_at(i)).flat_map(|b| &b.words)
+            .filter(|w| super::model::strip_timing(w).eq_ignore_ascii_case(word)).count();
+        (definitions == 1 && uses == 1).then_some(group.idx)
     })
 }
 
@@ -267,10 +280,15 @@ pub fn move_native_words(doc: &Doc, from: &str, to: &str, words: &[String]) -> R
         // the old key still supplies focus and inspection, even before a
         // player assigns crouch to it (#248).
         let ordinary = !after.native.iter().any(|n| key_eq(&n.key, from) && (!n.generated || rear));
-        let shortcut = menu_extra_key(&m).filter(|k| key_eq(k, from)).and_then(|_| menu_shortcut(&after, from));
-        let (count, aliases) = retarget_aliases(&mut d, &after, from, to, |idx| {
-            if Some(idx) == shortcut { menu_extra_key(&after).is_some_and(|k| key_eq(k, to)) } else { ordinary }
+        let shortcut = menu_extra_key(&m).filter(|k| key_eq(k, from)).and_then(|_| menu_shortcut(&d, &after, from));
+        let moves = shortcut.is_some() && menu_extra_key(&after).is_some_and(|k| key_eq(k, to));
+        let (mut count, aliases) = retarget_aliases(&mut d, &after, from, to, |idx| {
+            if Some(idx) == shortcut { moves } else { ordinary }
         })?;
+        if let Some(idx) = shortcut.filter(|&i| moves && after.groups.values().any(|g| g.idx == i)) {
+            d.edit_bind(idx, None, Some(&format!("key:{to}")))?;
+            count += 1;
+        }
         if count > 0 {
             notes.push(tr_format!("{count} alias{} of {from} now point at {to}", if count == 1 { "" } else { "es" }, count = count, from = from, to = to));
         }
@@ -891,7 +909,7 @@ pub fn reset_key(doc: &Doc, default: &Doc, state_id: &str, key: &str) -> OpResul
     if let Some(old) = old_extra {
         let m = Model::build(&d);
         if let Some(new) = menu_extra_key(&m).filter(|&k| k != old) {
-            if let Some(idx) = menu_shortcut(&m, &old) {
+            if let Some(idx) = menu_shortcut(&d, &m, &old) {
                 d.edit_bind(idx, None, Some(&format!("key:{new}")))?;
             }
         }
@@ -993,6 +1011,26 @@ mod tests {
         assert_eq!(route(&reset, "menu", "Tab"), ["key:F13"]);
         assert_eq!(route(&reset, "menu", "J"), ["hold:key:K", "key:F21"]);
         assert_eq!(route(&reset, "foot", "L"), ["key:K"]);
+    }
+
+    #[test]
+    fn menu_shortcut_group_is_updated_only_when_private_and_unambiguous() {
+        let original = "[native]\n# menu\nY = GAME_MENU_EXTRA_OPTION\n[groups]\n@Option = key:y  # extra\n[menu : -]\nTab = @OPTION\n";
+        let move_it = |s: &str| move_word(&Doc::parse(s), "Y", "Z", "GAME_MENU_EXTRA_OPTION").unwrap().0;
+        let moved = move_it(original);
+        assert_eq!(moved.text(), original.replace("Y = GAME", "Z = GAME").replace("key:y", "key:Z"));
+        let reset = reset_key(&moved, &Doc::parse(original), "menu", "Y").unwrap().0;
+        assert!(reset.text().contains("@Option = key:Y  # extra"));
+        assert_eq!(route(&reset, "menu", "Tab"), ["@OPTION"]);
+        for other in [
+            "[foot]\nG = tap:@option\n",
+            "[groups]\n@Option = key:y\n",
+            "[groups]\n@Reused = @Option\n",
+            "[menu : -]\nTab = key:F13\n",
+        ] {
+            let ini = format!("{original}{other}");
+            assert_eq!(move_it(&ini).text(), ini.replace("Y = GAME", "Z = GAME"));
+        }
     }
 
     #[test]
