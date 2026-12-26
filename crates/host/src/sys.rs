@@ -113,6 +113,15 @@ fn find_game_dir() -> Vec<u16> {
             cands.push(d);
         }
     };
+    #[cfg(feature = "larp-game-dir")]
+    if let Some(d) = larp_game_dir() {
+        // A recorded path by itself is not an installation. Never make
+        // an empty or stale directory the first fallback for new files.
+        let attr = win::GET_FILE_ATTRIBUTES_EX_W.get();
+        if exists(attr, &d, "truekeys.ini") || exists(attr, &d, "input_icons_truekeys.gfx") {
+            add(d);
+        }
+    }
     let own = own_base();
     for f in [win::GET_MODULE_FILE_NAME_W.get(), SYS_GET_MODULE_FILE_NAME_W.get()] {
         for m in [crate::hooks::game_base(), 0, own] {
@@ -157,6 +166,52 @@ fn find_game_dir() -> Vec<u16> {
     }
     crate::log::line(format_args!("game folder: none of {} candidates holds truekeys.ini or its icons", cands.len()));
     cands.into_iter().next().unwrap_or_default()
+}
+
+/// LMB 0.9.0 direct launch uses the explicit folder, then a UTF-8
+/// record beside the executable. Leave ambiguous paths to ordinary discovery.
+#[cfg(feature = "larp-game-dir")]
+fn larp_game_dir() -> Option<Vec<u16>> {
+    let exe = module_dir(SYS_GET_MODULE_FILE_NAME_W.get(), 0);
+    larp_folder(env_var("LARP_GAME_DIR"), |name| {
+        if exe.is_empty() || !exists(win::GET_FILE_ATTRIBUTES_EX_W.get(), &exe, name) {
+            return None;
+        }
+        Some(read_file(&WidePath::join(&[&exe], name), 128 * 1024).unwrap_or_default())
+    })
+}
+
+#[cfg(any(feature = "larp-game-dir", test))]
+fn larp_folder(env: Option<Vec<u16>>, mut record: impl FnMut(&str) -> Option<Vec<u8>>) -> Option<Vec<u16>> {
+    let mut dir = match env.filter(|s| !s.is_empty()) {
+        Some(dir) => dir,
+        None => {
+            let bytes = record("larp-game-dir.txt").or_else(|| record("native-vi-game-dir.txt"))?;
+            core::str::from_utf8(&bytes).ok()?.trim_end_matches(['\r', '\n']).encode_utf16().collect()
+        }
+    };
+    let sep = |u| u == b'\\' as u16 || u == b'/' as u16;
+    if dir.len() < 3 || !u8::try_from(dir[0]).ok()?.is_ascii_alphabetic()
+        || dir[1] != b':' as u16 || !sep(dir[2]) || dir.contains(&0) {
+        return None;
+    }
+    if !sep(*dir.last()?) { dir.push(b'\\' as u16); }
+    Some(dir)
+}
+
+#[cfg(test)]
+#[test]
+fn lmb_paths_require_an_absolute_drive_and_follow_host_precedence() {
+    let wide = |s: &str| s.encode_utf16().collect::<Vec<_>>();
+    assert_eq!(larp_folder(Some(wide(r"D:\Games")), |_| panic!()), Some(wide("D:\\Games\\")));
+    assert_eq!(larp_folder(None, |name| {
+        assert_eq!(name, "larp-game-dir.txt");
+        Some("E:\\游戏\r\n".as_bytes().to_vec())
+    }), Some(wide("E:\\游戏\\")));
+    assert_eq!(larp_folder(None, |name| (name == "native-vi-game-dir.txt").then(|| b"E:/Data/".to_vec())), Some(wide("E:/Data/")));
+    for bad in [b"".as_slice(), b"relative", b"C:relative", b"C:/game\0wrong", b"C:/game\xff"] {
+        assert!(larp_folder(None, |_| Some(bad.to_vec())).is_none());
+    }
 }
 
 trait WideEq {

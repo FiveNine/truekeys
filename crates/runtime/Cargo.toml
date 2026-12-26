@@ -20,6 +20,9 @@ standin = []
 pengvin = []
 # Test builds only: every hook through a jump stub (truekeys-host force-stubs).
 force-stubs = ["truekeys-host/force-stubs"]
+# Build the runtime as a standalone .asi plugin (loaded by ViceHook / ASI loader in mods\,
+# e.g. for larp-more-better v0.9.0 native larp.exe where amd_fidelityfx_loader_xbox.dll is not imported).
+asi = ["truekeys-host/larp-game-dir"]
 
 [dependencies]
 truekeys-host = { path = "../host" }
