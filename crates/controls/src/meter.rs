@@ -51,17 +51,37 @@ pub fn spec_split(levels: [f32; 2], key: &str) -> String {
 const SIDES: [(&str, &str); 2] = [("LEFT", "MOUSE UP / DOWN"), ("RIGHT", "MOUSE SIDEWAYS")];
 const GAP: f32 = 36.0;
 
+/// A trigger at or below this level is released. Shared with the input path.
+pub const RELEASED_AT: f32 = 0.02;
+
+fn displayed_level(level: f32) -> f32 {
+    if !level.is_finite() || level >= 1.0 {
+        1.0
+    } else if level <= RELEASED_AT {
+        0.0
+    } else {
+        level
+    }
+}
+
+// Full-pressure prompts need a real 1.0. With 500 counts a single count
+// below full (0.998) must not be advertised as full by nearest rounding.
+pub fn reported_percent(level: f32) -> u32 {
+    let shown = displayed_level(level);
+    if shown == 1.0 { 100 } else { ((shown * 100.0 + 0.5) as u32).min(99) }
+}
+
 /// `level` in percent, ending at `x`.
 fn percent(s: &mut String, level: f32, x: f32, baseline: f32, size: f32) {
     let mut pct = String::new();
-    let _ = write!(pct, "{}%", (level * 100.0 + 0.5) as u32);
+    let _ = write!(pct, "{}%", reported_percent(level));
     text(s, EDGE, 1.0, &pct, x, baseline, size, Align::Right);
 }
 
 /// A bar filled to `level`, with marks at a quarter, half and three quarters.
 fn bar(s: &mut String, level: f32, x0: f32, x1: f32, y0: f32, y1: f32) {
     rect(s, TRACK, 1.0, x0, y0, x1, y1);
-    let fx = x0 + (x1 - x0) * level;
+    let fx = x0 + (x1 - x0) * displayed_level(level);
     if fx > x0 + 0.5 {
         rect(s, EDGE, 1.0, x0, y0, fx, y1);
     }
@@ -429,6 +449,21 @@ mod tests {
             let (adv, contours) = glyph(c).unwrap_or_else(|| panic!("no letter {c}"));
             assert!(adv > 0 && !contours.is_empty(), "{c}");
         }
+    }
+
+    #[test]
+    fn percent_agrees_with_full_and_released_triggers() {
+        assert_eq!(reported_percent(1.0), 100);
+        for steps in 1..500 {
+            let level = 1.0 - steps as f32 / 500.0;
+            assert!(reported_percent(level) < 100);
+        }
+        assert_eq!(reported_percent(0.998), 99);
+        assert_eq!(reported_percent(0.556), 56);
+        assert_eq!(reported_percent(RELEASED_AT), 0);
+        assert_eq!(reported_percent(RELEASED_AT + 0.002), 2);
+        assert_eq!(spec(0.018, "LAlt", false), spec(0.0, "LAlt", false));
+        assert_eq!(spec_split([0.02, 0.001], "LAlt"), spec_split([0.0, 0.0], "LAlt"));
     }
 
     #[test]

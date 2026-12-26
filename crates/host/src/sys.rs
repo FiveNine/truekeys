@@ -14,6 +14,7 @@ static FIND_CLOSE: Lazy = Lazy::new("kernel32.dll", "FindClose");
 
 const GENERIC_WRITE: u32 = 0x4000_0000;
 const FILE_SHARE_READ: u32 = 1;
+const CREATE_NEW: u32 = 1;
 const CREATE_ALWAYS: u32 = 2;
 const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
 const INVALID: usize = usize::MAX;
@@ -283,6 +284,10 @@ pub struct File(usize);
 impl File {
     /// Creates (or truncates) the file.
     pub fn create(path: &WidePath) -> Option<File> {
+        Self::open_for_write(path, CREATE_ALWAYS)
+    }
+
+    fn open_for_write(path: &WidePath, disposition: u32) -> Option<File> {
         let f = win::CREATE_FILE_W.get();
         if f == 0 {
             return None;
@@ -294,12 +299,12 @@ impl File {
                 GENERIC_WRITE,
                 FILE_SHARE_READ,
                 0,
-                CREATE_ALWAYS,
+                disposition,
                 FILE_ATTRIBUTE_NORMAL,
                 0,
             )
         };
-        (h != INVALID && h != 0).then_some(File(h))
+        (h != INVALID && h != 0).then(|| File(h))
     }
 
     /// Writes all of `data`.
@@ -373,6 +378,36 @@ pub fn env_var(name: &str) -> Option<Vec<u16>> {
 /// The whole file, up to `max` bytes.
 pub fn read_file(path: &WidePath, max: usize) -> Option<Vec<u8>> {
     crate::fs::read_path(path.as_ptr(), max)
+}
+
+/// For user-owned settings. Never truncate the target on a failed rename.
+/// None means create only, including when the first read could not establish
+/// whether a file exists. The comparison narrows races but is not a lock.
+pub fn write_file_checked(path: &WidePath, previous: Option<&[u8]>, data: &[u8]) -> bool {
+    let mv = MOVE_FILE_EX_W.get();
+    if mv == 0 {
+        return false;
+    }
+    let tmp = path.with_suffix(".truekeys-runtime-tmp");
+    let Some(mut file) = File::open_for_write(&tmp, CREATE_NEW) else {
+        return false;
+    };
+    let written = file.write(data);
+    file.flush();
+    drop(file);
+    let matches = written && read_file(&tmp, data.len()).as_deref() == Some(data)
+        && previous.is_none_or(|old| read_file(path, old.len()).as_deref() == Some(old));
+    // MOVEFILE_WRITE_THROUGH, plus MOVEFILE_REPLACE_EXISTING only for a file
+    // that we successfully read and rechecked.
+    let flags = if previous.is_some() { 8 | 1 } else { 8 };
+    // SAFETY: MoveFileExW's documented signature. Both paths are NUL terminated.
+    if matches && unsafe {
+        core::mem::transmute::<usize, extern "system" fn(*const u16, *const u16, u32) -> i32>(mv)(tmp.as_ptr(), path.as_ptr(), flags)
+    } != 0 {
+        return true;
+    }
+    delete_file(&tmp);
+    false
 }
 
 /// Writes `data` to a temporary file and moves it over `path` (else writes `path` directly).
