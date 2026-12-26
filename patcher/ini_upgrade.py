@@ -233,6 +233,8 @@ def merge(user_text, base_text, new_text):
                 keep_source_order(u, out, start, action)
         if keys:
             kept.append((sec.name or '(top)', sorted(keys)))
+        if u is not None and b is not None:
+            migrate_vehicle_reply(out, start, u, b, sec, user, new)
     # Sections only the user has (or the new default dropped but the user changed).
     new_names = {s.name for s in new}
     for sec in user:
@@ -249,6 +251,73 @@ def merge(user_text, base_text, new_text):
     if new_text.endswith('\n') and not text.endswith('\n'):
         text += '\n'
     return text, kept
+
+
+def migrate_vehicle_reply(out, start, u, base, new, user, defaults):
+    """Move the old E shortcut without duplicating or dropping a personal lock key."""
+    lock = 'INTERACT_LOCKON_VEH'
+    target = {'native': lock, 'vehicle': 'LAYER:TALK'}.get(new.name)
+    if not target:
+        return
+
+    def words(v):
+        return v.replace(',', ' ').split()
+
+    def matches(word, name):
+        text = re.sub('^(?:INPUT_)+', '', word).upper()
+        return text == name or (name == lock and re.fullmatch(r'ID_0*213', text))
+
+    def keys(section, name):
+        return {k.upper() for k, v in section.entries() if any(matches(w, name) for w in words(v))}
+
+    if keys(base, target) != {'E'}:
+        return
+    keep = keys(u, target)
+    if target == lock:
+        if keys(new, lock) != {'O'} or 'E' not in keys(base, 'VEH_FLY_VERTICAL_FLIGHT_MODE'):
+            return
+        if 'E' in keep:
+            keep.remove('E')
+            if not keep:
+                states = ('native', 'common', 'vehicle', 'car', 'motorbike', 'bicycle', 'boat', 'passenger')
+                busy = any((s.name in states and k.upper() == 'O')
+                           or (s.name == 'options' and k.endswith('_key') and v.upper() == 'O')
+                           or any(w.upper().endswith('KEY:O') for w in words(v))
+                           for s in user for k, v in s.entries())
+                if busy:
+                    taken = set()
+                    entries = [e for s in user + defaults for e in s.entries()]
+                    entries.extend(e for e in map(entry, out[start:]) if e)
+                    for key, value in entries:
+                        taken.add(key.upper())
+                        taken.update(w.rsplit(':', 1)[-1].upper() for w in words(value))
+                    choices = list('ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789') + [f'Num{i}' for i in range(10)]
+                    free = next((k for k in choices if k.upper() not in taken), None)
+                    if free:
+                        keep.add(free.upper())
+                    line = (f'{free} = {lock}   # O is in use' if free
+                            else f'# Assign {lock} in the editor. O is in use.')
+                    end = len(out)
+                    while end > start and not out[end - 1].strip():
+                        end -= 1
+                    out.insert(end, line)
+                else:
+                    keep.add('O')
+    elif not keys(new, target) and 'E' in keys(base, 'KEY:F22') and 'E' in keys(u, 'KEY:F22'):
+        keep.discard('E')
+    else:
+        return
+    old = out[start:]
+    del out[start:]
+    for line in old:
+        e = entry(line)
+        if e and e[0].upper() not in keep and any(matches(w, target) for w in words(e[1])):
+            rest = [w for w in words(e[1]) if not matches(w, target)]
+            if rest:
+                comment = '  ' + line[line.index('#'):] if '#' in line else ''
+                out.append(f"{e[0]} = {' '.join(rest)}{comment}")
+            continue
+        out.append(line)
 
 
 def user_lines(section, key):

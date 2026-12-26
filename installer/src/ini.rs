@@ -307,6 +307,9 @@ pub fn merge(user_text: &str, base_text: &str, new_text: &str) -> (String, Vec<(
             let name = if sec.name.is_empty() { "(top)".to_string() } else { sec.name.clone() };
             kept.push((name, keys.into_iter().collect()));
         }
+        if let (Some(u), Some(b)) = (u, b) {
+            migrate_vehicle_reply(&mut out, start, u, b, sec, &user, &new);
+        }
     }
     // Sections only the user has (or the new default dropped but the user changed).
     for sec in &user {
@@ -328,6 +331,95 @@ pub fn merge(user_text: &str, base_text: &str, new_text: &str) -> (String, Vec<(
         text.push('\n');
     }
     (text, kept)
+}
+
+// Edited lines normally replace the whole default for a key. When lock-on
+// moved off E, that could restore it on E as well, or hide the new key.
+fn migrate_vehicle_reply(out: &mut Vec<String>, start: usize, u: &Section, base: &Section,
+                         new: &Section, user: &[Section], defaults: &[Section]) {
+    const LOCK: &str = "INTERACT_LOCKON_VEH";
+    fn words(v: &str) -> impl Iterator<Item = &str> {
+        v.split(|c: char| c.is_whitespace() || c == ',').filter(|w| !w.is_empty())
+    }
+    fn matches(word: &str, target: &str) -> bool {
+        let name = word.trim_start_matches("INPUT_").to_ascii_uppercase();
+        name == target || (target == LOCK && name.strip_prefix("ID_").is_some_and(|n| n.trim_start_matches('0') == "213"))
+    }
+    let target = match new.name.as_str() {
+        "native" => LOCK,
+        "vehicle" => "LAYER:TALK",
+        _ => return,
+    };
+    let keys = |s: &Section, name: &str| -> BTreeSet<String> {
+        s.entries().into_iter().filter_map(|(k, v)| {
+            words(&v).any(|w| matches(w, name)).then(|| k.to_ascii_uppercase())
+        }).collect()
+    };
+    let old = keys(base, target);
+    let next = keys(new, target);
+    if old.len() != 1 || !old.contains("E") {
+        return;
+    }
+    let mut keep = keys(u, target);
+    if target == LOCK {
+        if next.len() != 1 || !next.contains("O") || !keys(base, "VEH_FLY_VERTICAL_FLIGHT_MODE").contains("E") {
+            return;
+        }
+        // Preserve a custom lock key or an explicit deletion. If the new
+        // default is occupied, find a free key without stealing a hotkey.
+        if keep.remove("E") && keep.is_empty() {
+            let busy = user.iter().any(|s| s.entries().iter().any(|(k, v)| {
+                (matches!(s.name.as_str(), "native" | "common" | "vehicle" | "car" | "motorbike" | "bicycle" | "boat" | "passenger")
+                    && k.eq_ignore_ascii_case("O"))
+                    || (s.name == "options" && k.ends_with("_key") && v.eq_ignore_ascii_case("O"))
+                    || words(v).any(|w| w.to_ascii_uppercase().ends_with("KEY:O"))
+            }));
+            if busy {
+                let mut taken = BTreeSet::new();
+                for (k, v) in user.iter().chain(defaults).flat_map(Section::entries)
+                    .chain(out[start..].iter().filter_map(|l| entry(l)))
+                {
+                    taken.insert(k.to_ascii_uppercase());
+                    for word in words(&v) {
+                        taken.insert(word.rsplit(':').next().unwrap_or(word).to_ascii_uppercase());
+                    }
+                }
+                let free = ('A'..='Z').chain('0'..='9').map(String::from)
+                    .chain((0..=9).map(|n| format!("Num{n}")))
+                    .find(|k| !taken.contains(&k.to_ascii_uppercase()));
+                let line = match free {
+                    Some(key) => {
+                        keep.insert(key.to_ascii_uppercase());
+                        format!("{key} = {LOCK}   # O is in use")
+                    }
+                    None => format!("# Assign {LOCK} in the editor. O is in use."),
+                };
+                let end = out.iter().rposition(|l| !l.trim().is_empty()).map_or(start, |i| i + 1);
+                out.insert(end, line);
+            } else {
+                keep = next;
+            }
+        }
+    } else if next.is_empty() && keys(base, "KEY:F22").contains("E") && keys(u, "KEY:F22").contains("E") {
+        // The runtime now follows the lock key. Only remove the old
+        // shortcut still paired with the taxi interaction.
+        keep.remove("E");
+    } else {
+        return;
+    }
+    for line in out.split_off(start) {
+        if let Some((key, value)) = entry(&line) {
+            if !keep.contains(&key.to_ascii_uppercase()) && words(&value).any(|w| matches(w, target)) {
+                let rest: Vec<_> = words(&value).filter(|w| !matches(w, target)).collect();
+                if !rest.is_empty() {
+                    let comment = line.find('#').map_or(String::new(), |i| format!("  {}", &line[i..]));
+                    out.push(format!("{key} = {}{comment}", rest.join(" ")));
+                }
+                continue;
+            }
+        }
+        out.push(line);
+    }
 }
 
 /// What an upgrade comes to.
@@ -567,6 +659,24 @@ mod tests {
     #[test]
     fn current_file_is_left_alone() {
         assert_eq!(run(payload::INI), Outcome::Current);
+    }
+
+    #[test]
+    fn edited_vehicle_interact_no_longer_steals_the_reply_or_overwrites_a_custom_lock() {
+        let old = "[native]\nE = INTERACT_LOCKON_VEH VEH_FLY_VERTICAL_FLIGHT_MODE\n[vehicle]\nE = key:F22 layer:talk\n";
+        let new = "[native]\nE = VEH_FLY_VERTICAL_FLIGHT_MODE\nO = INTERACT_LOCKON_VEH\n[vehicle]\n";
+        let user = old.replace("layer:talk", "layer:talk,key:F16").replace("INTERACT_LOCKON_VEH ", "SHOVE,INPUT_ID_0213 ");
+        let (out, _) = merge(&user, old, new);
+        assert!(out.contains("E = SHOVE VEH_FLY_VERTICAL_FLIGHT_MODE\n"));
+        assert!(out.contains("E = key:F22 key:F16\n"));
+        assert_eq!(out.matches("INTERACT_LOCKON_VEH").count(), 1);
+        let shifted = old.replace("E = INTERACT_LOCKON_VEH ", "K = ID_213\nE = ");
+        let (custom, _) = merge(&shifted, old, new);
+        assert!(custom.contains("K = ID_213\n") && !custom.contains("O = INTERACT_LOCKON_VEH"));
+        let (busy, _) = merge(&format!("{old}O = key:F20\n"), old, new);
+        assert!(busy.contains("O = key:F20\n") && busy.contains("A = INTERACT_LOCKON_VEH"));
+        let (deleted, _) = merge(&old.replace("INTERACT_LOCKON_VEH ", ""), old, new);
+        assert!(!deleted.contains("INTERACT_LOCKON_VEH"));
     }
 
     #[test]

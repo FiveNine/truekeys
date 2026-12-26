@@ -224,6 +224,23 @@ class Upgrade(unittest.TestCase):
         self.assertEqual(text, NEW)
         self.assertFalse(os.path.exists(self.ini + '.before-1'))
 
+    def test_vehicle_replies_leave_the_taxi_key_without_overwriting_a_custom_lock(self):
+        old = '[native]\nE = INTERACT_LOCKON_VEH VEH_FLY_VERTICAL_FLIGHT_MODE\n[vehicle]\nE = key:F22 layer:talk\n'
+        new = '[native]\nE = VEH_FLY_VERTICAL_FLIGHT_MODE\nO = INTERACT_LOCKON_VEH\n[vehicle]\n'
+        user = old.replace('layer:talk', 'layer:talk,key:F16').replace('INTERACT_LOCKON_VEH ', 'SHOVE,INPUT_ID_0213 ')
+        out, _ = up.merge(user, old, new)
+        self.assertIn('E = SHOVE VEH_FLY_VERTICAL_FLIGHT_MODE\n', out)
+        self.assertIn('E = key:F22 key:F16\n', out)
+        self.assertEqual(out.count('INTERACT_LOCKON_VEH'), 1)
+        custom, _ = up.merge(old.replace('E = INTERACT_LOCKON_VEH ', 'K = ID_213\nE = '), old, new)
+        self.assertIn('K = ID_213\n', custom)
+        self.assertNotIn('O = INTERACT_LOCKON_VEH', custom)
+        busy, _ = up.merge(old + 'O = key:F20\n', old, new)
+        self.assertIn('O = key:F20\n', busy)
+        self.assertIn('A = INTERACT_LOCKON_VEH', busy)
+        deleted, _ = up.merge(old.replace('INTERACT_LOCKON_VEH ', ''), old, new)
+        self.assertNotIn('INTERACT_LOCKON_VEH', deleted)
+
     def test_a_section_of_the_users_own_is_kept(self):
         _, text, _ = self.run_upgrade(FIRST + '\n[mine : -]\nK = JUMP\n')
         self.assertIn('[mine : -]', text)
