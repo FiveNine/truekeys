@@ -69,18 +69,17 @@ static REGISTER_RAW_INPUT_DEVICES: Lazy = Lazy::new("user32.dll", "RegisterRawIn
 static GET_MESSAGE_W: Lazy = Lazy::new("user32.dll", "GetMessageW");
 static GET_RAW_INPUT_DEVICE_LIST: Lazy = Lazy::new("user32.dll", "GetRawInputDeviceList");
 static GET_RAW_INPUT_DEVICE_INFO_W: Lazy = Lazy::new("user32.dll", "GetRawInputDeviceInfoW");
-static WINE_GET_VERSION: Lazy = Lazy::new("ntdll.dll", "wine_get_version");
 
-/// Whether a PlayStation controller is connected: a gamepad of Sony's among Windows' raw input
-/// devices, or on Linux (PengVIn, Wine) among the kernel's HID devices. False where the host
-/// hides the controller.
+/// Select the PlayStation prompt pictures when Raw Input shows a Sony pad,
+/// or when the native Linux host finds one in its HID list.
 pub fn sony_pad_connected() -> bool {
-    if sony_pad_in_windows_list() {
-        return true;
-    }
-    // PengVIn has no Windows device list; Wine's may show a mapped controller under another maker.
-    // Both run on Linux, where the kernel's own list has it (system calls: never on Windows).
-    (crate::native::on() || WINE_GET_VERSION.get() != 0) && crate::native::os::sony_pad_in_sysfs()
+    sony_pad_detected(sony_pad_in_windows_list(), crate::native::on(), crate::native::os::sony_pad_in_sysfs)
+}
+
+fn sony_pad_detected(raw_input: bool, native: bool, sysfs: impl FnOnce() -> bool) -> bool {
+    // Even on Linux, Wine/Proton can dispatch PE system calls as NT calls.
+    // Only the native PengVIn host can use the Linux syscall path here.
+    raw_input || (native && sysfs())
 }
 
 fn sony_pad_in_windows_list() -> bool {
@@ -653,6 +652,16 @@ pub fn api() -> Option<&'static Api> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_native_linux_can_fall_back_to_sysfs() {
+        let unexpected = || panic!("unexpected native HID query");
+        assert!(!super::sony_pad_detected(false, false, unexpected));
+        assert!(super::sony_pad_detected(true, false, unexpected));
+        assert!(super::sony_pad_detected(true, true, unexpected));
+        assert!(super::sony_pad_detected(false, true, || true));
+        assert!(!super::sony_pad_detected(false, true, || false));
+    }
+
     #[test]
     fn a_sony_gamepad_is_told_from_other_devices() {
         // Size, HID, vendor, product, version, usage page 1 | usage 5 (gamepad).

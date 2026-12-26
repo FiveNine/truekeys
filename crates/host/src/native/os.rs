@@ -122,8 +122,8 @@ pub(super) fn exe_path(buf: &mut [u8]) -> &[u8] {
 }
 
 /// Whether Linux lists a PlayStation controller (DualShock 4, DualSense, DualSense Edge) among its
-/// HID devices: `HID_ID=bus:vendor:product` in `/sys/class/hidraw/hidrawN/device/uevent`. For hosts
-/// on Linux that have no Windows device list (PengVIn) or don't show the controller's maker (Wine).
+/// HID devices: `HID_ID=bus:vendor:product` in `/sys/class/hidraw/hidrawN/device/uevent`.
+/// Only for the native Linux host (PengVIn).
 pub fn sony_pad_in_sysfs() -> bool {
     (0..32u8).any(|i| {
         let mut path = *b"/sys/class/hidraw/hidraw\0\0\0/device/uevent\0";
