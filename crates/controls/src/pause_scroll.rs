@@ -15,6 +15,13 @@ pub fn watches_action(id: usize) -> bool {
     matches!(id, RIGHT_X | RIGHT_Y | SELECT | LB | RB | MAP_ACCEPT | MAP_ROTATE)
 }
 
+/// A narrow, tall category column at the upper left of the parent
+/// viewport. Allow a small layout inset, independent of screen resolution.
+pub fn category_column([x, y, w, h]: [f32; 4], [cx, cy, cw, ch]: [f32; 4]) -> bool {
+    cw < w * 0.5 && ch > h * 0.5 && ch <= h
+        && (cx - x).abs() < cw * 0.05 && (cy - y).abs() < ch * 0.05
+}
+
 /// Require the tab controls together. Ignore reads from the transition
 /// frame, which can have both the map and the front end reading input.
 pub fn active(read: impl Fn(usize, u32) -> bool) -> bool {
@@ -68,6 +75,19 @@ pub fn axis(cfg: &Config, chain: &[usize], held: &[u16]) -> Option<f32> {
 mod tests {
     use super::*;
     use crate::config::key_code;
+
+    #[test]
+    fn only_an_overlaid_category_column_covers_the_pause_cards() {
+        let cards = [64., 351., 3776., 1458.];
+        let categories = [64., 348., 928., 1253.];
+        for scale in [0.5, 1.0, 2.0] {
+            assert!(category_column(cards.map(|v| v * scale), categories.map(|v| v * scale)));
+        }
+        assert!(!category_column(cards, cards));
+        assert!(!category_column(cards, [1900., 348., 928., 1253.]));
+        assert!(!category_column(cards, [64., 900., 928., 1253.]));
+        assert!(!category_column(cards, [64., 348., 928., 150.]));
+    }
 
     #[test]
     fn character_tab_wins_over_map_camera_but_not_active_map_inputs() {
