@@ -35,6 +35,8 @@ pub struct Outcome {
     pub label: String,
     /// False when the file already said this.
     pub changed: bool,
+    /// The live file this save left behind. It may differ from the requested text while [native] waits.
+    pub written: Option<(PathBuf, String)>,
     /// The full new text, when its [native] part waits for the game to close.
     pub staged: Option<String>,
     /// [native] key = action pairs added / removed by the waiting part.
@@ -146,6 +148,9 @@ pub fn apply(req: &Request) -> Outcome {
             }
         }
         out.verdict = Some(verdict);
+    }
+    if !out.rolled_back {
+        out.written = Some((ini, plan.write));
     }
     out
 }

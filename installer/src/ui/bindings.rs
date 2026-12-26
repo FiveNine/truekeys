@@ -301,6 +301,7 @@ impl BindingsTab {
                     // After our own save: keep the history, take the file as the new base.
                     if let (true, Some(ed)) = (saved_ours, self.ed.as_mut()) {
                         if !ed.dirty() || ed.text == text {
+                            self.outside_change = false;
                             ed.base = text.clone();
                             if ed.text != text {
                                 ed.text = text;
@@ -310,10 +311,17 @@ impl BindingsTab {
                             self.load_error = None;
                             return;
                         }
+                        // A second writer can replace the file before we collect the save result.
+                        let written = shared.last_outcome.as_ref().and_then(|out| out.written.as_ref())
+                            .filter(|(p, _)| *p == path).map(|(_, live)| live).unwrap_or(&ed.base);
+                        if text != *written {
+                            self.outside_change = true;
+                        }
                         ed.base = text;
                         ed.stamp = stamp;
                         return;
                     }
+                    self.outside_change = false;
                     self.ed = Some(Editor::new(text, stamp));
                     self.load_error = None;
                     // Debug builds, for snapshots: TRUEKEYS_SNAPSHOT_SWAP=<a>,<b> swaps two keys on foot.
@@ -333,6 +341,11 @@ impl BindingsTab {
                     });
                 }
             }
+            return;
+        }
+        // The worker can replace the file before finish_job runs. The next generation
+        // will compare the final file with the worker's actual write, including live saves.
+        if shared.busy() {
             return;
         }
         // Changed outside the app (an editor, the game writing its default, another tool)?
@@ -1861,4 +1874,98 @@ fn compact_portuguese_caps_keep_full_labels_for_search() {
     assert_eq!(cap_label(tr("Interact lock-on positive")), "Resp. positiva");
     assert_eq!(cap_label(tr("Interact lock-on negative (alt)")), "Resp. negativa");
     i18n::set(before);
+}
+
+#[cfg(test)]
+mod save_sync {
+    use super::*;
+    use crate::app::{data, game, profiles::Profiles};
+    use std::{fs, path::PathBuf, time::Duration};
+
+    const OLD: &str = "[native]\nSpace = JUMP\n[foot]\nW = MOVE_UD*-1\n";
+    const NEW: &str = "[native]\nLShift = JUMP\n[foot]\nS = MOVE_UD\n";
+    const LIVE: &str = "[native]\nSpace = JUMP\n[foot]\nS = MOVE_UD\n";
+
+    fn fixture(name: &str) -> (PathBuf, Shared, BindingsTab) {
+        let d = std::env::temp_dir().join(format!("truekeys-sync-{name}-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("truekeys.ini"), OLD).unwrap();
+        let settings = data::Settings { game_folder: d.display().to_string(), ..Default::default() };
+        let mut s = Shared { data_dir: d.clone(), settings, profiles: Profiles::load(&d), running: false,
+            last_poll: None, toasts: vec![], hotkeys: None, job: None, last_outcome: None, ini_generation: 0,
+            was_running: None, ctx: egui::Context::default(), show_install: false };
+        let mut b = BindingsTab::new();
+        b.sync(&mut s);
+        b.ed.as_mut().unwrap().stamp = None; // Observe the replacement even on a coarse clock.
+        b.open_text(NEW.into());
+        (d, s, b)
+    }
+
+    fn wait(mut done: impl FnMut() -> bool) {
+        let start = std::time::Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn finish(s: &mut Shared, b: &mut BindingsTab) {
+        wait(|| { s.finish_job(); !s.busy() });
+        b.sync(s);
+    }
+
+    #[test]
+    fn save_before_the_next_tick_is_not_an_external_edit() {
+        let (d, mut s, mut b) = fixture("save");
+        b.save(&mut s);
+        wait(|| fs::read_to_string(d.join("truekeys.ini")).ok().as_deref() == Some(NEW));
+        b.sync(&mut s); // The worker has written but tick hasn't collected the result.
+        let warned = b.outside_change;
+        finish(&mut s, &mut b);
+        assert!(!warned && !b.outside_change && !b.dirty());
+        b.ed.as_mut().unwrap().undo();
+        assert_eq!(b.ed.as_ref().unwrap().text, OLD);
+        assert!(b.dirty());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn external_edit_between_write_and_completion_preserves_the_draft_and_warns() {
+        let (d, mut s, mut b) = fixture("conflict");
+        let path = d.join("truekeys.ini");
+        b.save(&mut s);
+        wait(|| fs::read_to_string(&path).ok().as_deref() == Some(NEW));
+        b.open_text("# newer draft".into());
+        fs::write(&path, "# external").unwrap();
+        finish(&mut s, &mut b);
+        assert!(b.outside_change && b.dirty());
+        let ed = b.ed.as_ref().unwrap();
+        assert_eq!((&*ed.text, &*ed.base), ("# newer draft", "# external"));
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn live_save_and_flush_keep_new_edits_without_a_false_conflict() {
+        let (d, mut s, mut b) = fixture("staged");
+        s.running = true;
+        b.save(&mut s);
+        let path = d.join("truekeys.ini");
+        wait(|| fs::read_to_string(&path).ok().as_deref() == Some(LIVE));
+        b.sync(&mut s);
+        fs::write(d.join(game::STATUS_FILE), "loads 1\nproblems 0\n").unwrap();
+        finish(&mut s, &mut b);
+        assert_eq!(s.pending().as_deref(), Some(NEW));
+        assert_eq!(b.ed.as_ref().unwrap().base, LIVE);
+        assert!(!b.outside_change);
+        s.running = false;
+        s.flush_pending();
+        b.open_text("# later draft".into());
+        wait(|| fs::read_to_string(&path).ok().as_deref() == Some(NEW));
+        b.sync(&mut s);
+        finish(&mut s, &mut b);
+        assert!(s.pending().is_none() && !b.outside_change && b.dirty());
+        let ed = b.ed.as_ref().unwrap();
+        assert_eq!((&*ed.text, &*ed.base), ("# later draft", NEW));
+        fs::remove_dir_all(d).unwrap();
+    }
 }
