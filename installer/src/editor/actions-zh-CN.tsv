@@ -1,0 +1,808 @@
+index	name	label	purpose
+0x001	NEXT_CAMERA	切换至下一视角	依次切换镜头视角。
+0x002	PREV_CAMERA	切换至上一视角
+0x003	SWITCH_CAMERA	切换视角
+0x005	OPEN_PHOTO_MODE	打开拍照模式
+0x006	LOOK_LR	左右观察	镜头水平观察轴（右摇杆）；鼠标直接控制镜头，保险库摄像探头也会读取此轴来转动前端。
+0x007	LOOK_UD	上下观察	镜头垂直观察轴（右摇杆）；鼠标直接控制镜头。
+0x008	LOOK_UP_ONLY	向上看
+0x009	LOOK_DOWN_ONLY	向下看
+0x00a	LOOK_LEFT_ONLY	向左看
+0x00b	LOOK_RIGHT_ONLY	向右看
+0x00c	CINEMATIC_SLOWMO	电影视角慢动作
+0x00d	RADIAL_MENU_NAV_UD	轮盘上下选择	轮盘指针的垂直轴；按住轮盘时用鼠标移动。
+0x00e	RADIAL_MENU_NAV_LR	轮盘左右选择	轮盘指针的水平轴；按住轮盘时用鼠标移动。
+0x00f	RADIAL_MENU_SLOT_NAV_NEXT	下一个轮盘槽位
+0x010	RADIAL_MENU_SLOT_NAV_PREV	上一个轮盘槽位
+0x011	RADIAL_MENU_SLOT_NAV_NEXT_ALTERNATE	下一个轮盘槽位（备用）
+0x012	RADIAL_MENU_SLOT_NAV_PREV_ALTERNATE	上一个轮盘槽位（备用）
+0x013	RADIAL_MENU_SHORTCUT_RUP	轮盘快捷键 Y
+0x014	RADIAL_MENU_SHORTCUT_RDOWN	轮盘快捷键 A
+0x015	RADIAL_MENU_SHORTCUT_RLEFT	轮盘快捷键 X
+0x016	RADIAL_MENU_SHORTCUT_RRIGHT	轮盘快捷键 B
+0x018	SELECT_NEXT_WHEEL	切换至下一个轮盘	手柄 RB 的轮盘翻页动作。未设为原生按键，以免鼠标右键瞄准时持续触发。
+0x019	SELECT_ITEM_WHEEL	选择物品轮盘	物品轮盘的 RB 动作。与轮盘翻页一样，不设原生按键。
+0x01a	QUICK_SELECT_INSPECT	轮盘查看
+0x01b	QUICK_SELECT_SET_FOR_SWAP	设为轮盘快切项
+0x01c	QUICK_SHORTCUT_ABILITIES_MENU	打开能力快捷菜单
+0x01d	QUICK_SELECT_SECONDARY_NAV_NEXT	轮盘副选项：下一项
+0x01e	QUICK_SELECT_SECONDARY_NAV_PREV	轮盘副选项：上一项
+0x01f	QUICK_SELECT_TOGGLE_SHORTCUT_ITEM	切换轮盘快捷物品
+0x020	QUICK_SELECT_PUT_AWAY_ROD	收起鱼竿
+0x021	EMOTES_FAVORITE	收藏表情动作
+0x022	EMOTES_MANAGE	管理表情动作
+0x023	EMOTES_SLOT_NAV_NEXT	下一个表情动作槽位
+0x024	SELECT_NEXT_WEAPON	选择下一件武器	装备下一件武器。
+0x025	SELECT_PREV_WEAPON	选择上一件武器	装备上一件武器。
+0x026	SKIP_SEQUENCE	跳过片段
+0x027	SKIP_CUTSCENE	跳过过场动画	按住跳过过场动画。
+0x028	CHARACTER_WHEEL	角色轮盘
+0x029	SWITCH_CHARACTER	切换角色
+0x02a	SHOW_SWITCH_CHARACTER	显示角色切换
+0x02c	VEHICLE_CALLOUT	呼叫载具
+0x02d	MULTIPLAYER_INFO	多人游戏信息
+0x02e	VIEWFINDER_ENTER	进入取景器
+0x02f	VIEWFINDER_TAKE_PHOTO	使用取景器拍照
+0x030	SPRINT	冲刺	按住冲刺。
+0x031	JUMP	跳跃	跳跃或攀爬。
+0x032	ENTER	进入载具	进入最近的载具（手柄 Y 键）。
+0x033	ATTACK	攻击	使用手中武器；空手时挥拳。
+0x034	AIM	瞄准	瞄准武器（LT）。
+0x035	DRAW_WEAPON	拔出武器	拔出已装备的武器。
+0x036	CONCEAL_WEAPON	隐藏武器
+0x037	LOOK_BEHIND	向后看	向角色身后看（R3）。
+0x038	PHONE	手机	掏出手机（十字键上）。
+0x039	PHONE_RESPOND	回应来电或消息
+0x03a	PHONE_CAMERA_TAP	轻按手机相机	轻按十字键上；长按呼出 PHONE_CAMERA（Waink 应用），属于动作表以外的映射。
+0x03b	SPECIAL_ABILITY	特殊能力	专注模式，对应同时按下 L3 和 R3。
+0x03c	SPECIAL_ABILITY_ACTION	特殊能力动作
+0x03d	AMBIENT_INSPECT	查看环境物件
+0x03e	PING	标记地点	标记视野内的事物（R3）。
+0x03f	PING_SP	标记地点（单人）
+0x040	PING_REMOVE_OBJECTIVE	移除目标标记
+0x041	MOVE_LR	左右移动	步行时左摇杆的水平轴。
+0x042	MOVE_UD	前后移动	步行时左摇杆的垂直轴（向上为 -1）。
+0x043	MOVE_UP_ONLY	向前移动	步行摇杆向前的半轴（0 到 1）。
+0x044	MOVE_DOWN_ONLY	向后移动	步行摇杆向后的半轴（0 到 1）。
+0x045	MOVE_LEFT_ONLY	向左移动	步行摇杆向左的半轴（0 到 1）。
+0x046	MOVE_RIGHT_ONLY	向右移动	步行摇杆向右的半轴（0 到 1）。
+0x047	DUCK	蹲下	蹲下（手柄 B 键）。
+0x048	TOGGLE_HOLSTER	切换收起武器	收起或拔出武器（轻按 LB）。
+0x049	VEH_TOGGLE_HOLSTER	在载具中切换收起武器
+0x04a	OPEN_WHEEL_MENU	打开轮盘	按住打开武器轮盘（LB）。
+0x04b	OPEN_VEHICLE_TRUNK_MENU	打开后备厢菜单
+0x04c	QUICK_SWAP_WEAPON	快速切换武器
+0x04d	PICKUP	拾取	拾起掉落的武器（LB）。
+0x04e	IGNITE	点燃
+0x04f	SNIPER_ZOOM	狙击镜变焦
+0x050	SNIPER_ZOOM_IN_ONLY	放大狙击镜	望远镜读取的放大动作；瞄准时滚轮会同时触发它和瞄准镜变焦。
+0x051	SNIPER_ZOOM_OUT_ONLY	缩小狙击镜	望远镜读取的缩小动作；瞄准时滚轮会同时触发它和瞄准镜变焦。
+0x052	SNIPER_ZOOM_IN_SECONDARY	放大狙击镜（副按键）	放大瞄准镜或望远镜。
+0x053	SNIPER_ZOOM_OUT_SECONDARY	缩小狙击镜（副按键）	缩小瞄准镜或望远镜。
+0x054	TOGGLE_WEAPON_SCOPE	切换瞄准镜
+0x055	TAG_TARGET	标记目标
+0x056	COVER	进入掩体	进入或离开掩体（RB）。
+0x057	COVER_AIM	掩体瞄准
+0x058	COVER_TRANSITION	切换掩体
+0x059	RELOAD	装填弹药	装填弹药（手柄 X 键）。
+0x05a	TALK	交谈	与人交谈（十字键右）。
+0x05b	DETONATE	引爆	引爆已放置的炸药（十字键右）。
+0x05c	HUD_SPECIAL	HUD 特殊功能
+0x05d	ARREST	逮捕
+0x05f	ACCURATE_AIM	精确瞄准	通过瞄具精确瞄准（瞄准时按 L3）。
+0x060	SWITCH_SHOULDER	切换持枪肩位	将镜头切换至另一侧肩位。
+0x061	ITEM_HAND_SWAP	换手持物
+0x062	IRON_SIGHT	机械瞄具
+0x063	AIM_IN_AIR	空中瞄准
+0x064	SWITCH_FIRING_MODE	切换射击模式
+0x065	CONTEXT	情境互动	步行时的互动提示（十字键右）。
+0x066	CONTEXT_SECONDARY	次要情境互动
+0x067	WEAPON_SPECIAL	武器特殊动作
+0x068	WEAPON_SPECIAL_TWO	武器特殊动作 2
+0x069	DIVE	潜水	游泳时潜入水下。
+0x06a	DROP_WEAPON	丢弃武器
+0x06b	DROP_AMMO	丢弃弹药
+0x06c	WEAPON_SUB_ACTION	水下武器动作
+0x06d	QUICK_THROW	快速投掷	投出当前装备的投掷物。
+0x06e	QUICK_THROW_AIM	瞄准快速投掷	瞄准快速投掷（RB）。
+0x06f	THROW_CANCEL	取消投掷
+0x070	FOCUS_CAM	镜头聚焦
+0x071	FOCUS_CAM_HOLD	按住聚焦镜头
+0x072	INSPECT_ZOOM	查看时缩放
+0x073	ITEM_INSPECT_ZOOM	查看物品时缩放
+0x074	INSPECT_LR	左右查看	转动正在查看的物品，如雕像（屏幕提示 W A S D）。
+0x075	INSPECT_UD	上下查看	上下转动正在查看的物品（屏幕提示 W A S D）。
+0x076	THROWABLE_TOGGLE_OVER_UNDER	切换上手／下手投掷
+0x077	THROWABLE_INCREASE_THROW_SPEED	提高投掷速度
+0x078	THROWABLE_DECREASE_THROW_SPEED	降低投掷速度
+0x079	THROWABLE_ACTION	投掷物动作
+0x07a	DYNAMIC_SCENARIO	动态情境互动
+0x07b	DYNAMIC_REST_SCENARIO	动态休息互动	开始限时休息互动（手柄 B 键）。
+0x07c	PLAYER_MENU	玩家菜单
+0x07d	PLAYER_TASKLOG	玩家任务日志
+0x07e	OPEN_EMOTE_WHEEL	打开表情动作轮盘
+0x07f	EMOTE_GROUP_LINK	联动群体表情动作
+0x080	EMOTE_GROUP_LINK_HORSE	联动骑马群体表情动作
+0x081	REVEAL_HUD	显示 HUD	显示隐藏的 HUD。
+0x082	SELECT_RADAR_MODE	选择雷达模式	轻按显示小地图（十字键下）。
+0x083	MAINTAIN_RADAR_MODE	保持雷达模式	按住时，雷达会显示附近地点（长按十字键下）。
+0x084	SIMPLE_RADAR	简易雷达
+0x085	EXPAND_RADAR	展开雷达
+0x086	REGULAR_RADAR	常规雷达
+0x087	TOGGLE_HAND_HOLD	切换牵手
+0x088	SURRENDER	投降
+0x089	STOP_LEADING_ANIMAL	停止牵引动物
+0x08a	CINEMATIC_CAM	电影镜头
+0x08b	CINEMATIC_CAM_EXIT	退出电影镜头
+0x08c	CINEMATIC_CAM_HOLD	按住启用电影镜头
+0x08d	CINEMATIC_CAM_CHANGE_SHOT	切换电影镜头画面
+0x08e	CINEMATIC_CAM_UD	电影镜头上下移动
+0x08f	CINEMATIC_CAM_UP_ONLY	电影镜头上移
+0x090	CINEMATIC_CAM_DOWN_ONLY	电影镜头下移
+0x091	CINEMATIC_CAM_LR	电影镜头左右移动
+0x092	ANIMAL_PLAY_DEAD	动物装死
+0x093	CONTEXT_A	情境互动 A
+0x094	CONTEXT_B	情境互动 B
+0x095	CONTEXT_X	情境互动 X
+0x096	CONTEXT_Y	情境互动 Y	要求按手柄 Y 键的提示。
+0x097	CONTEXT_LT	情境互动 LT	要求按左扳机的提示，健身活动会读取此动作。
+0x098	CONTEXT_RT	情境互动 RT	要求按右扳机的提示，健身活动会读取此动作。
+0x099	CONTEXT_ACTION	执行情境动作
+0x09a	VEH_MOVE_LR	载具左右移动	载具摇杆水平轴，用于转向和滚转。
+0x09b	VEH_MOVE_UD	载具上下移动	载具摇杆垂直轴。
+0x09c	VEH_MOVE_UP_ONLY	载具向上移动	载具摇杆向上半轴（前倾），包含在 @LEAN_FORWARD 中。
+0x09d	VEH_MOVE_DOWN_ONLY	载具向下移动	载具摇杆向下半轴（后倾），包含在 @LEAN_BACK 中。
+0x09e	VEH_MOVE_LEFT_ONLY	载具向左移动	载具摇杆的向左半轴。
+0x09f	VEH_MOVE_RIGHT_ONLY	载具向右移动	载具摇杆的向右半轴。
+0x0a0	VEH_GUN_LR	载具武器左右转向
+0x0a1	VEH_GUN_UD	载具武器上下转向
+0x0a2	VEH_AIM	载具瞄准	从载具中瞄准。
+0x0a3	VEH_ATTACK	载具攻击	从载具中射击。
+0x0a4	VEH_RELOAD	载具装填弹药	在载具中装填弹药。
+0x0a5	VEH_ACCELERATE	载具加速	油门（RT）。
+0x0a6	VEH_BRAKE	载具刹车	刹车；停稳后倒车（LT）。
+0x0a7	VEH_DUCK	在载具中俯身	在座位上俯身。
+0x0a8	VEH_HEADLIGHT	载具前灯
+0x0a9	VEH_EXIT	离开载具	离开载具（Y）。
+0x0aa	VEH_HANDBRAKE	载具手刹	拉手刹。
+0x0ab	VEH_HANDBRAKE_ALT	载具手刹（备用）	手刹的第二个动作。
+0x0ac	VEH_AUTODRIVE_TOGGLE	切换自动驾驶
+0x0ad	VEH_NEXT_RADIO	下一个电台	受支持的游戏版本不会读取此动作。
+0x0ae	VEH_PREV_RADIO	上一个电台	受支持的游戏版本不会读取此动作。
+0x0af	VEH_NEXT_RADIO_TRACK	下一首电台曲目
+0x0b0	VEH_PREV_RADIO_TRACK	上一首电台曲目
+0x0b1	VEH_HORN	鸣喇叭	鸣喇叭。
+0x0b2	VEH_FLY_THROTTLE_UP	飞行器增加油门	增加直升机或飞机的油门。
+0x0b3	VEH_FLY_THROTTLE_DOWN	飞行器减小油门	减小直升机或飞机的油门。
+0x0b4	VEH_PLANE_THROTTLE_UP	飞机增加油门	增加飞机油门。
+0x0b5	VEH_PLANE_THROTTLE_DOWN	飞机减小油门	减小飞机油门。
+0x0b6	VEH_FLY_YAW_LEFT	飞行器向左偏航	方向舵向左。
+0x0b7	VEH_FLY_YAW_RIGHT	飞行器向右偏航	方向舵向右。
+0x0b8	VEH_PLANE_YAW_LEFT	飞机向左偏航	飞机方向舵向左。
+0x0b9	VEH_PLANE_YAW_RIGHT	飞机向右偏航	飞机方向舵向右。
+0x0ba	VEH_PASSENGER_AIM	乘客瞄准	以乘客身份瞄准。
+0x0bb	VEH_PASSENGER_ATTACK	乘客攻击	以乘客身份射击。
+0x0bc	VEH_STUNT_UD	载具特技上下控制
+0x0bd	VEH_SELECT_NEXT_WEAPON	选择下一件载具武器	选择下一件载具武器。
+0x0be	VEH_SELECT_PREV_WEAPON	选择上一件载具武器	选择上一件载具武器。
+0x0bf	VEH_ROOF	载具车顶
+0x0c0	VEH_JUMP	载具跳跃
+0x0c1	VEH_GRAPPLING_HOOK	载具抓钩
+0x0c2	VEH_SHUFFLE	车内换座	换到下一个座位。
+0x0c3	VEH_TRAVERSAL	攀越载具
+0x0c4	VEH_TRANSITION	载具过渡动作
+0x0c5	VEH_TOGGLE_EXTERIOR	切换载具外部位置
+0x0c6	VEH_DROP_PROJECTILE	载具投放投射物
+0x0c7	VEH_MOUSE_CONTROL_OVERRIDE	覆盖载具鼠标控制
+0x0c8	VEH_QUICK_ABILITY_TAP	轻按载具快捷能力	轻按使用载具快捷能力。
+0x0c9	VEH_QUICK_ABILITY_HOLD	按住载具快捷能力	按住使用载具快捷能力。
+0x0ca	VEH_QUICK_ABILITY_HOLD_DELAYED	延时按住载具快捷能力	长按一段时间后使用载具快捷能力。
+0x0cb	VEH_QUICK_ABILITY_HOLD_TRIGGER	长按触发载具快捷能力	长按时载具快捷能力实际触发的时点。
+0x0d0	VEHICLE_MELEE	载具近战	从载具中向外近战攻击。
+0x0d1	VEH_DETACH	载具脱离
+0x0d2	VEH_TOGGLE_HOOK_ATTACH	切换挂钩连接
+0x0d3	VEH_SMASH_WINDOW	砸碎车窗
+0x0d4	VEH_SLIM_JIM_ABORT	取消车门撬锁
+0x0d5	VEH_RAPPEL	从载具索降
+0x0d6	VEH_ABORT	中止载具动作
+0x0d7	VEH_TRAIN_DECOUPLE	火车解挂
+0x0d8	VEH_PUBLIC_TRANSPORT_EMERGENCY_STOP_ON_DOOR	在车门处紧急停车
+0x0d9	VEH_PUBLIC_TRANSPORT_PRY_OPEN_ON_DOOR	撬开公共交通车门
+0x0da	VEH_FLY_ROLL_LR	飞行器左右滚转	滚转轴。
+0x0db	VEH_FLY_ROLL_LEFT_ONLY	飞行器向左滚转	滚转轴的向左半轴。
+0x0dc	VEH_FLY_ROLL_RIGHT_ONLY	飞行器向右滚转	滚转轴的向右半轴。
+0x0dd	VEH_PLANE_ROLL_LR	飞机左右滚转	飞机的滚转轴。
+0x0de	VEH_PLANE_ROLL_LEFT_ONLY	飞机向左滚转	飞机滚转轴的向左半轴。
+0x0df	VEH_PLANE_ROLL_RIGHT_ONLY	飞机向右滚转	飞机滚转轴的向右半轴。
+0x0e0	VEH_FLY_PITCH_UD	飞行器俯仰	俯仰轴。
+0x0e1	VEH_FLY_PITCH_UP_ONLY	飞行器抬头	俯仰轴的抬头半轴。
+0x0e2	VEH_FLY_PITCH_DOWN_ONLY	飞行器低头	俯仰轴的低头半轴。
+0x0e3	VEH_PLANE_PITCH_UD	飞机俯仰	飞机的俯仰轴。
+0x0e4	VEH_PLANE_PITCH_UP_ONLY	飞机抬头	飞机俯仰轴的抬头半轴。
+0x0e5	VEH_PLANE_PITCH_DOWN_ONLY	飞机低头	飞机俯仰轴的低头半轴。
+0x0e6	VEH_FLY_ATTACK	飞行器攻击	发射机载武器。
+0x0e7	VEH_PLANE_AIM	飞机瞄准	瞄准飞机武器。
+0x0e8	VEH_PLANE_ATTACK	飞机攻击	发射飞机武器。
+0x0e9	VEH_FLY_SELECT_NEXT_WEAPON	选择下一件机载武器	选择下一件机载武器。
+0x0ea	VEH_FLY_SELECT_PREV_WEAPON	选择上一件机载武器	选择上一件机载武器。
+0x0eb	VEH_FLY_SELECT_TARGET_LEFT	选择左侧空中目标	将飞行器的锁定目标移向左侧。
+0x0ec	VEH_FLY_SELECT_TARGET_RIGHT	选择右侧空中目标	将飞行器的锁定目标移向右侧。
+0x0ed	VEH_FLY_VERTICAL_FLIGHT_MODE	切换垂直飞行模式	让垂直起降飞行器在悬停和飞行之间切换。
+0x0ee	VEH_FLY_ATTACK_CAMERA	切换飞行攻击镜头
+0x0ef	VEH_FLY_MOUSE_CONTROL_OVERRIDE	覆盖飞行鼠标控制
+0x0f0	VEH_SUB_MOUSE_CONTROL_OVERRIDE	覆盖潜艇鼠标控制
+0x0f2	VEH_HELI_STRAFE	直升机横移
+0x0f3	VEH_SUB_TURN_LR	潜艇左右转向
+0x0f4	VEH_SUB_TURN_LEFT_ONLY	潜艇左转
+0x0f5	VEH_SUB_TURN_RIGHT_ONLY	潜艇右转
+0x0f6	VEH_SUB_PITCH_UD	潜艇俯仰
+0x0f7	VEH_SUB_PITCH_UP_ONLY	潜艇上仰
+0x0f8	VEH_SUB_PITCH_DOWN_ONLY	潜艇下俯
+0x0f9	VEH_SUB_THROTTLE_UP	潜艇增加油门
+0x0fa	VEH_SUB_THROTTLE_DOWN	潜艇减小油门
+0x0fb	VEH_SUB_ASCEND	潜艇上浮
+0x0fc	VEH_SUB_DESCEND	潜艇下潜
+0x0fd	VEH_SUB_TURN_HARD_LEFT	潜艇急左转
+0x0fe	VEH_SUB_TURN_HARD_RIGHT	潜艇急右转
+0x0ff	VEH_PUSHBIKE_PEDAL	自行车蹬踏	踩踏自行车脚踏。
+0x100	VEH_PUSHBIKE_PEDAL_ALT	自行车蹬踏（备用）	另一种蹬踏动作。
+0x101	VEH_PUSHBIKE_SPRINT	自行车冲刺
+0x102	VEH_PUSHBIKE_SPRINT_ALT	自行车冲刺（备用）	加力蹬踏。
+0x103	VEH_PUSHBIKE_FRONT_BRAKE	自行车前刹	自行车前刹（LT；停稳后倒退）。
+0x104	VEH_PUSHBIKE_REAR_BRAKE	自行车后刹	自行车后刹（游戏会读取，尚未观察到明显效果）。
+0x105	VEH_PUSHBIKE_BELL	自行车铃	按响车铃。
+0x106	VEH_PUSHBIKE_JUMP	自行车跳跃	让自行车腾空跳起。
+0x107	VEH_DRAFT_MOVE_UD	畜力车前后移动
+0x108	VEH_DRAFT_TURN_LR	畜力车左右转向
+0x109	VEH_DRAFT_MOVE_UP_ONLY	畜力车前进
+0x10a	VEH_DRAFT_MOVE_DOWN_ONLY	畜力车后退
+0x10b	VEH_DRAFT_TURN_LEFT_ONLY	畜力车左转
+0x10c	VEH_DRAFT_TURN_RIGHT_ONLY	畜力车右转
+0x10d	VEH_DRAFT_ACCELERATE	畜力车加速
+0x10e	VEH_DRAFT_BRAKE	畜力车刹车
+0x10f	VEH_DRAFT_AIM	畜力车瞄准
+0x110	VEH_DRAFT_ATTACK	畜力车攻击
+0x111	VEH_DRAFT_SWITCH_DRIVERS	畜力车更换驾驶者
+0x112	VEH_BOAT_TURN_LR	船只左右转向	船只转向轴。
+0x113	VEH_BOAT_TURN_LEFT_ONLY	船只左转	船只转向的向左半轴。
+0x114	VEH_BOAT_TURN_RIGHT_ONLY	船只右转	船只转向的向右半轴。
+0x115	VEH_BOAT_ACCELERATE	船只加速	船只油门。
+0x116	VEH_OAR_DRIVEN_BOAT_ACCELERATE	划桨船加速	向前划船。
+0x117	VEH_OAR_DRIVEN_BOAT_SPRINT	划桨船冲刺
+0x118	VEH_BOAT_BRAKE	船只减速	让船减速或倒退。
+0x119	VEH_BOAT_AIM	船上瞄准	从船上瞄准。
+0x11a	VEH_BOAT_ATTACK	船上攻击	从船上射击。
+0x11b	VEH_DOCK	靠泊
+0x11c	VEH_UNDOCK	离泊
+0x11d	VEH_UNDOCK_FROM_ACCELERATE	加速离泊
+0x11e	VEH_UNDOCK_FROM_REVERSE	倒退离泊
+0x11f	VEH_BOAT_STRAFE	船只横移
+0x120	VEH_BOAT_STRAFE_LEFT	船只向左横移
+0x121	VEH_BOAT_STRAFE_RIGHT	船只向右横移
+0x122	VEH_CAR_TURN_LR	汽车左右转向	汽车转向轴。
+0x123	VEH_CAR_TURN_LEFT_ONLY	汽车左转	汽车转向的向左半轴。
+0x124	VEH_CAR_TURN_RIGHT_ONLY	汽车右转	汽车转向的向右半轴。
+0x125	VEH_CAR_ACCELERATE	汽车加速	汽车油门（RT）。
+0x126	VEH_CAR_BRAKE	汽车刹车	汽车刹车；停稳后倒车（LT）。
+0x127	VEH_CAR_AIM	车内瞄准	从汽车中瞄准。
+0x128	VEH_CAR_ATTACK	车内攻击	从汽车中射击。
+0x129	VEH_CAR_BOOST	汽车动力加速	汽车动力加速。
+0x12a	VEH_DRIVE_ASSIST	驾驶辅助
+0x12b	VEH_COUNTER_JACKING	反制劫车
+0x12c	VEH_HANDCART_ACCELERATE	手推车加速
+0x12d	VEH_HANDCART_BRAKE	手推车刹车
+0x12e	VEH_WHEELCHAIR_ACCELERATE	轮椅加速
+0x12f	VEH_WHEELCHAIR_HANDBRAKE	轮椅手刹
+0x130	VEH_ARTICULATED_ARM_STICK	控制铰接机械臂
+0x131	VEH_ARTICULATED_ARM_ATTACHMENT	操作机械臂附件	使用机械爪或铰接臂抓取、释放物品。
+0x132	VEH_ARTICULATED_ARM_MOVE_UD	机械臂上下移动	上下移动机械爪或铰接臂，与左摇杆的 VEH_MOVE_UD 一同读取。
+0x133	MELEE_STRAFE	近战横移	在格斗中锁定对手（LT）。
+0x134	MELEE_ATTACK_HOLD_ON	按住近战攻击	长按近战攻击。
+0x135	MELEE_ATTACK	近战攻击	挥拳或击打。
+0x136	MELEE_ATTACK_LIGHT	近战轻击	轻拳或轻击。
+0x137	MELEE_ATTACK_HEAVY	近战重击	重拳或重击。
+0x138	MELEE_ATTACK_COMBO	近战连击	打出连击中的下一击。
+0x139	MELEE_FIRE	近战开火	手柄 RT 上的近战动作。
+0x13a	MELEE_FIRE_HOLD_ON	按住近战开火	按住 RT 的近战动作。
+0x13b	MELEE_BLOCK	近战格挡
+0x13c	MELEE_COUNTER	近战反击
+0x13d	MELEE_GRAPPLE	近战擒抱	空手时擒住他人。
+0x13e	MELEE_GRAPPLE_RELEASE	松开擒抱	松开擒住的人。
+0x13f	MELEE_GRAPPLE_AUTO_GRAB	自动擒抱	擒住角色身边的人。
+0x140	MELEE_GRAPPLE_HOLD_ON	按住维持擒抱	继续擒住对方。
+0x141	MELEE_GRAPPLE_ATTACK	擒抱攻击	拳击被擒住的人。
+0x142	MELEE_GRAPPLE_ATTACK_HOLD_ON	按住擒抱攻击	按住攻击被擒住的人。
+0x143	MELEE_GRAPPLE_ATTACK_LIGHT	擒抱轻击	轻击被擒住的人。
+0x144	MELEE_GRAPPLE_ATTACK_HEAVY	擒抱重击	重击被擒住的人。
+0x145	MELEE_GRAPPLE_TURN	擒抱转身
+0x146	MELEE_GRAPPLE_MOVE_UP	擒抱向前移动
+0x147	MELEE_GRAPPLE_MOVE_DOWN	擒抱向后移动
+0x148	MELEE_GRAPPLE_MOVE_LEFT	擒抱向左移动
+0x149	MELEE_GRAPPLE_MOVE_RIGHT	擒抱向右移动
+0x14a	MELEE_STANCE_LEFT	近战姿势向左
+0x14b	MELEE_STANCE_RIGHT	近战姿势向右
+0x14c	MELEE_STANCE_UD	近战姿势上下调整
+0x14d	MELEE_STANCE_UP	近战姿势向上
+0x14e	MELEE_STANCE_DOWN	近战姿势向下
+0x14f	PARACHUTE_DEPLOY	打开降落伞
+0x150	PARACHUTE_DETACH	脱离降落伞	切离降落伞。
+0x151	PARACHUTE_TURN_LR	降落伞左右转向	降落伞转向轴。
+0x152	PARACHUTE_TURN_LEFT_ONLY	降落伞左转	降落伞转向的向左半轴。
+0x153	PARACHUTE_TURN_RIGHT_ONLY	降落伞右转	降落伞转向的向右半轴。
+0x154	PARACHUTE_PITCH_UD	降落伞俯仰	降落伞俯仰轴。
+0x155	PARACHUTE_PITCH_UP_ONLY	降落伞上仰	降落伞俯仰的向前半轴。
+0x156	PARACHUTE_PITCH_DOWN_ONLY	降落伞下俯	降落伞俯仰的向后半轴。
+0x157	PARACHUTE_BRAKE_LEFT	降落伞左刹
+0x158	PARACHUTE_BRAKE_RIGHT	降落伞右刹
+0x159	PARACHUTE_SMOKE	降落伞烟雾
+0x15a	PARACHUTE_PRECISION_LANDING	降落伞精准着陆
+0x15b	PARACHUTE_TOGGLE_HOLSTER	降落伞上切换收起武器
+0x15c	PARACHUTE_ATTACK	使用降落伞时攻击
+0x15f	LOCKPICK_LEFT_LR	开锁左摇杆左右移动	开锁小游戏的左摇杆水平轴（车门撬锁、接线启动）。
+0x160	LOCKPICK_LEFT_UD	开锁左摇杆上下移动	开锁小游戏的左摇杆垂直轴（车门撬锁、接线启动）。
+0x161	LOCKPICK_RIGHT_LR	开锁右摇杆左右移动	开锁小游戏的右摇杆水平轴，由鼠标控制。
+0x162	LOCKPICK_RIGHT_UD	开锁右摇杆上下移动	开锁小游戏的右摇杆垂直轴，由鼠标控制。
+0x163	LOCKPICK_L3	开锁：按左摇杆
+0x164	LOCKPICK_R3	开锁：按右摇杆
+0x165	SNAPGUN_LR	开锁枪左右移动	开锁枪单摇杆的水平轴，由鼠标控制；需将摇杆推满并找到正确方向。
+0x166	SNAPGUN_UD	开锁枪上下移动	开锁枪单摇杆的垂直轴，由鼠标控制。
+0x167	STUNT_JUMP_RETRY	重试特技跳跃
+0x168	STUNT_JUMP_AUTO_START	自动开始特技跳跃
+0x169	STUNT_JUMP_CANCEL_CINEMATIC_CAMERA	取消特技跳跃电影镜头
+0x16a	MAP	地图	打开世界地图。
+0x16c	SELECT_WEAPON_UNARMED	选择徒手	GTA V PC 版的武器槽位按键。它在动作表中，但主机版未提供对应控制，因此 truekeys 直接装备指定槽位。
+0x16d	SELECT_WEAPON_MELEE	选择近战武器	GTA V PC 版的武器槽位按键。它在动作表中，但主机版未提供对应控制，因此 truekeys 直接装备指定槽位。
+0x16e	SELECT_WEAPON_HANDGUN	选择手枪	GTA V PC 版的武器槽位按键。它在动作表中，但主机版未提供对应控制，因此 truekeys 直接装备指定槽位。
+0x16f	SELECT_WEAPON_SHOTGUN	选择霰弹枪	GTA V PC 版的武器槽位按键。它在动作表中，但主机版未提供对应控制，因此 truekeys 直接装备指定槽位。
+0x170	SELECT_WEAPON_SMG	选择冲锋枪	GTA V PC 版的武器槽位按键。它在动作表中，但主机版未提供对应控制，因此 truekeys 直接装备指定槽位。
+0x171	SELECT_WEAPON_AUTO_RIFLE	选择自动步枪	GTA V PC 版的武器槽位按键。它在动作表中，但主机版未提供对应控制，因此 truekeys 直接装备指定槽位。
+0x172	SELECT_WEAPON_SNIPER	选择狙击步枪	GTA V PC 版的武器槽位按键。它在动作表中，但主机版未提供对应控制，因此 truekeys 直接装备指定槽位。
+0x173	SELECT_WEAPON_HEAVY	选择重型武器	GTA V PC 版的武器槽位按键。它在动作表中，但主机版未提供对应控制，因此 truekeys 直接装备指定槽位。
+0x174	SELECT_WEAPON_SPECIAL	选择特殊武器	GTA V PC 版的武器槽位按键。它在动作表中，但主机版未提供对应控制，因此 truekeys 直接装备指定槽位。
+0x175	SAVE_REPLAY_CLIP	保存回放片段
+0x176	SPECIAL_ABILITY_PC	特殊能力（PC）
+0x177	CELLPHONE_CANCEL	关闭手机操作
+0x178	SHOP_MENU_LEFT	商店菜单向左	商店菜单向左（如车行）。
+0x179	SHOP_MENU_RIGHT	商店菜单向右	商店菜单向右（如车行）。
+0x17a	SHOP_MENU_STICK_LEFT	商店菜单摇杆向左	商店菜单中将左摇杆向左推。
+0x17b	SHOP_MENU_STICK_RIGHT	商店菜单摇杆向右	商店菜单中将左摇杆向右推。
+0x17c	FRONTEND_DOWN	菜单向下
+0x17d	FRONTEND_UP	菜单向上
+0x17e	FRONTEND_LEFT	菜单向左
+0x17f	FRONTEND_RIGHT	菜单向右
+0x180	FRONTEND_RDOWN	菜单 A 键	菜单中的手柄 A 键（确认）。
+0x181	FRONTEND_RUP	菜单 Y 键
+0x182	FRONTEND_RLEFT	菜单 X 键	菜单中的手柄 X 键。
+0x183	FRONTEND_RRIGHT	菜单 B 键	菜单中的手柄 B 键（返回）。
+0x184	FRONTEND_AXIS_X	菜单水平轴	菜单左摇杆的水平轴。两个半轴需要共享输入来源，因此不使用原生按键，而通过 @LS_* 发送。
+0x185	FRONTEND_AXIS_Y	菜单垂直轴	菜单左摇杆的垂直轴，通过 @LS_* 发送。
+0x186	FRONTEND_SCROLL_AXIS_X	菜单水平滚动轴
+0x187	FRONTEND_SCROLL_AXIS_Y	菜单垂直滚动轴
+0x188	FRONTEND_RIGHT_AXIS_X	菜单右摇杆水平轴
+0x189	FRONTEND_RIGHT_AXIS_Y	菜单右摇杆垂直轴
+0x18a	FRONTEND_PAUSE	暂停	打开暂停菜单。
+0x18b	FRONTEND_PAUSE_ALTERNATE	暂停（备用）
+0x18c	FRONTEND_ACCEPT	菜单确认	在菜单和游戏内界面（如 ATM、商店、选择器）中确认。
+0x18d	FRONTEND_CANCEL	菜单取消	在菜单中返回。
+0x18e	FRONTEND_X	菜单 X 键	菜单 X 键选项；在地图上可添加标记。
+0x18f	FRONTEND_Y	菜单 Y 键
+0x190	FRONTEND_LB	菜单 LB 键	上一个菜单标签页（LB）。
+0x191	FRONTEND_RB	菜单 RB 键	下一个菜单标签页（RB）。
+0x192	FRONTEND_LT	菜单 LT 键
+0x193	FRONTEND_RT	菜单 RT 键
+0x194	FRONTEND_LS	菜单左摇杆	在菜单中按下左摇杆；地图上为重新居中。
+0x195	FRONTEND_RS	菜单右摇杆	在菜单中按下右摇杆；地图上为二维视图。
+0x196	FRONTEND_LEADERBOARD	菜单排行榜
+0x197	FRONTEND_SOCIAL_CLUB	社交俱乐部菜单
+0x198	FRONTEND_SOCIAL_CLUB_SECONDARY	社交俱乐部副菜单
+0x199	FRONTEND_DELETE	菜单删除	删除选中项目，如存档槽或标记。
+0x19a	FRONTEND_ENDSCREEN_ACCEPT	确认结算画面
+0x19b	FRONTEND_ENDSCREEN_EXPAND	展开结算画面
+0x19c	FRONTEND_SELECT	菜单选择
+0x19d	FRONTEND_PHOTO_MODE	菜单拍照模式
+0x19e	FRONTEND_NAV_UP	菜单向上导航	菜单中将左摇杆向上推。
+0x19f	FRONTEND_NAV_DOWN	菜单向下导航	菜单中将左摇杆向下推。
+0x1a0	FRONTEND_NAV_LEFT	菜单向左导航	菜单中将左摇杆向左推。
+0x1a1	FRONTEND_NAV_RIGHT	菜单向右导航	菜单中将左摇杆向右推。
+0x1a2	FRONTEND_MAP_NAV_UP	地图菜单向上
+0x1a3	FRONTEND_MAP_NAV_DOWN	地图菜单向下
+0x1a4	FRONTEND_MAP_NAV_LEFT	地图菜单向左
+0x1a5	FRONTEND_MAP_NAV_RIGHT	地图菜单向右
+0x1a6	FRONTEND_MAP_ZOOM	地图菜单缩放	地图缩放轴；实际使用滚轮以鼠标指针为中心缩放。
+0x1a7	FRONTEND_MAP_ROTATE_UD	地图上下旋转
+0x1a8	FRONTEND_MAP_ROTATE_LR	地图左右旋转
+0x1a9	GAME_MENU_ACCEPT	游戏菜单确认	在游戏自身的菜单和界面中确认，包括 ATM。
+0x1aa	GAME_MENU_CANCEL	游戏菜单取消	在游戏自身的菜单中返回。
+0x1ab	GAME_MENU_OPTION	游戏菜单选项	游戏菜单中的 X 键选项。
+0x1ac	GAME_MENU_EXTRA_OPTION	游戏菜单附加选项	游戏菜单中的 Y 键选项。
+0x1ad	GAME_MENU_UP	游戏菜单向上
+0x1ae	GAME_MENU_DOWN	游戏菜单向下
+0x1af	GAME_MENU_LEFT	游戏菜单向左
+0x1b0	GAME_MENU_RIGHT	游戏菜单向右
+0x1b1	GAME_MENU_TAB_LEFT	上一菜单标签页	游戏菜单的上一标签页（LB）。
+0x1b2	GAME_MENU_TAB_RIGHT	下一菜单标签页	游戏菜单的下一标签页（RB）。
+0x1b3	GAME_MENU_TAB_LEFT_SECONDARY	上一菜单副标签页
+0x1b4	GAME_MENU_TAB_RIGHT_SECONDARY	下一菜单副标签页
+0x1b5	GAME_MENU_SCROLL_FORWARD	菜单向前滚动
+0x1b6	GAME_MENU_SCROLL_BACKWARD	菜单向后滚动
+0x1b7	GAME_MENU_STICK_UP	菜单摇杆向上	游戏菜单中将左摇杆向上推。
+0x1b8	GAME_MENU_STICK_DOWN	菜单摇杆向下	游戏菜单中将左摇杆向下推。
+0x1b9	GAME_MENU_STICK_LEFT	菜单摇杆向左	游戏菜单中将左摇杆向左推。
+0x1ba	GAME_MENU_STICK_RIGHT	菜单摇杆向右	游戏菜单中将左摇杆向右推。
+0x1bb	GAME_MENU_RIGHT_STICK_UP	菜单右摇杆向上
+0x1bc	GAME_MENU_RIGHT_STICK_DOWN	菜单右摇杆向下
+0x1bd	GAME_MENU_RIGHT_STICK_LEFT	菜单右摇杆向左
+0x1be	GAME_MENU_RIGHT_STICK_RIGHT	菜单右摇杆向右
+0x1bf	GAME_MENU_LS	游戏菜单左摇杆
+0x1c0	GAME_MENU_RS	游戏菜单右摇杆
+0x1c1	GAME_MENU_RIGHT_AXIS_X	菜单右摇杆水平轴
+0x1c2	GAME_MENU_RIGHT_AXIS_Y	菜单右摇杆垂直轴	游戏菜单右摇杆的垂直轴；提示将其视为与轮盘 HUD_QUICK_SELECT_RIGHT_AXIS_Y 相同的输入。
+0x1c3	GAME_MENU_LEFT_AXIS_X	菜单左摇杆水平轴	游戏菜单左摇杆的水平轴。
+0x1c4	GAME_MENU_LEFT_AXIS_Y	菜单左摇杆垂直轴	游戏菜单左摇杆的垂直轴；在俱乐部跳舞时，按住右扳机后双手会跟随此轴移动。
+0x1c5	GAME_MENU_TAB_LEFT_ALT	上一菜单标签页（备用）
+0x1c6	GAME_MENU_TAB_RIGHT_ALT	下一菜单标签页（备用）
+0x1c7	GAME_MENU_SELECT	游戏菜单选择
+0x1c8	GAME_MENU_INCREASE_AMOUNT	增加数量	增加数额（ATM、商店）。
+0x1c9	GAME_MENU_DECREASE_AMOUNT	减少数量	减少数额（ATM、商店）。
+0x1ca	GAME_MENU_INCREASE_SLIDER	调高滑块
+0x1cb	GAME_MENU_DECREASE_SLIDER	调低滑块
+0x1cc	QUIT	退出
+0x1cd	DOCUMENT_PAGE_NEXT	文档下一页
+0x1ce	DOCUMENT_PAGE_PREV	文档上一页
+0x1cf	DOCUMENT_SCROLL	滚动文档
+0x1d0	DOCUMENT_SCROLL_UP_ONLY	向上滚动文档
+0x1d1	DOCUMENT_SCROLL_DOWN_ONLY	向下滚动文档
+0x1d2	PREV_WEAPON	上一件武器
+0x1d3	NEXT_WEAPON	下一件武器
+0x1d4	SNIPER_ZOOM_IN	放大狙击镜
+0x1d5	SNIPER_ZOOM_OUT	缩小狙击镜
+0x1d6	SNIPER_ZOOM_IN_ALTERNATE	放大狙击镜（备用）
+0x1d7	SNIPER_ZOOM_OUT_ALTERNATE	缩小狙击镜（备用）
+0x1d8	REPLAY_START_STOP_RECORDING	开始／停止录制回放
+0x1d9	REPLAY_START_STOP_RECORDING_SECONDARY	开始／停止录制回放（副按键）
+0x1da	REPLAY_MARKER_DELETE	删除回放标记
+0x1db	REPLAY_CLIP_DELETE	删除回放片段
+0x1dc	REPLAY_PAUSE	暂停回放
+0x1dd	REPLAY_REWIND	回放倒带
+0x1de	REPLAY_FFWD	回放快进
+0x1df	REPLAY_NEWMARKER	添加回放标记
+0x1e0	REPLAY_RECORD	录制回放
+0x1e1	REPLAY_SCREENSHOT	回放截图
+0x1e2	REPLAY_HIDEHUD	回放隐藏 HUD
+0x1e3	REPLAY_STARTPOINT	回放起点
+0x1e4	REPLAY_ENDPOINT	回放终点
+0x1e5	REPLAY_ADVANCE	回放前进
+0x1e6	REPLAY_BACK	回放后退
+0x1e7	REPLAY_TOOLS	回放工具
+0x1e8	REPLAY_RESTART	重新开始回放
+0x1e9	REPLAY_SHOWHOTKEY	显示回放快捷键
+0x1ea	REPLAY_CYCLEMARKERLEFT	切换至左侧回放标记
+0x1eb	REPLAY_CYCLEMARKERRIGHT	切换至右侧回放标记
+0x1ec	REPLAY_FOVINCREASE	增大回放视野
+0x1ed	REPLAY_FOVDECREASE	减小回放视野
+0x1ee	REPLAY_CAMERAUP	回放镜头上移
+0x1ef	REPLAY_CAMERADOWN	回放镜头下移
+0x1f0	REPLAY_SAVE	保存回放
+0x1f1	REPLAY_TOGGLETIME	回放切换时间
+0x1f2	REPLAY_TOGGLETIPS	切换回放提示
+0x1f3	REPLAY_PREVIEW	回放预览
+0x1f4	REPLAY_TOGGLE_TIMELINE	切换回放时间线
+0x1f5	REPLAY_TIMELINE_PICKUP_CLIP	选取时间线上的片段
+0x1f6	REPLAY_TIMELINE_DUPLICATE_CLIP	复制时间线上的片段
+0x1f7	REPLAY_TIMELINE_PLACE_CLIP	将片段放入时间线
+0x1f8	REPLAY_CTRL	回放控制
+0x1f9	REPLAY_TIMELINE_SAVE	保存回放时间线
+0x1fa	REPLAY_PREVIEW_AUDIO	预览回放音频
+0x200	VEH_DRIVE_LOOK	驾驶视角观察
+0x201	VEH_DRIVE_LOOK2	驾驶视角观察 2
+0x202	VEH_SLOWMO_UD	载具慢动作上下调节
+0x203	VEH_SLOWMO_UP_ONLY	载具慢动作上调
+0x204	VEH_SLOWMO_DOWN_ONLY	载具慢动作下调
+0x205	MAP_MENU_ACCEPT	地图菜单确认	在地图上确认并设置目的地。
+0x206	MAP_MENU_CANCEL	地图菜单取消	从地图界面返回。
+0x207	MAP_MENU_OPTION	地图菜单选项	地图 X 键选项：添加标记。
+0x208	MAP_MENU_EXTRA_OPTION	地图菜单附加选项
+0x209	MAP_MENU_LEFT	地图菜单向左
+0x20a	MAP_MENU_RIGHT	地图菜单向右
+0x20b	MAP_MENU_LS	地图菜单左摇杆	在地图上按下左摇杆以重新居中。
+0x20c	MAP_MENU_RS	地图菜单右摇杆	在地图上按下右摇杆切换二维视图。
+0x20d	MAP_MENU_SELECT	地图菜单选择
+0x20e	MAP_POI	地图兴趣点
+0x20f	POI_CARD_CONTEXTUAL	兴趣点卡片情境操作
+0x210	INTERACT_LOCKON	锁定互动目标	锁定视野中的人物（LT）。
+0x213	INTERACT_LOCKON_VEH	锁定载具互动	在载具中锁定人物（十字键上）。
+0x214	INTERACT_LOCKON_NEG	锁定目标：负面互动	锁定目标时作出负面回应（手柄 X 键）；衣柜换装和轮椅快速反应事件也会读取此动作。
+0x215	INTERACT_LOCKON_POS	锁定目标：正面互动	锁定目标时作出正面回应（手柄 A 键）。
+0x216	INTERACT_LOCKON_NEG_ALTERNATE	锁定目标：负面互动（备用）
+0x218	INTERACT_LOCKON_ROB	锁定目标：抢劫
+0x219	INTERACT_LOCKON_Y	锁定目标互动 Y	锁定人物时的 Y 键选项。
+0x21a	INTERACT_LOCKON_A	锁定目标互动 A
+0x21d	INTERACT_NEG	负面互动	未锁定时的负面回应／X 键提示。
+0x21e	INTERACT_POS	正面互动	未锁定时的正面回应／A 键提示。
+0x21f	INTERACT_OPTION1	互动选项 1
+0x220	INTERACT_OPTION2	互动选项 2
+0x221	INTERACT_LOCKON_TRACK_ANIMAL	锁定并追踪动物
+0x222	INTERACT_LOCKON_TARGET_INFO	查看锁定目标信息
+0x223	INTERACT_LOCKON_STUDY_BINOCULARS	使用望远镜研究目标
+0x224	INTERACT_WILD_ANIMAL	与野生动物互动
+0x225	INTERACT_MIDDLE_FINGER	竖中指
+0x226	EMOTE_ACTION	执行表情动作
+0x227	EMOTE_TAUNT	嘲讽动作
+0x228	EMOTE_GREET	问候动作
+0x229	EMOTE_COMM	交流动作
+0x22a	EMOTE_DANCE	舞蹈动作
+0x22b	EMOTE_TWIRL_GUN_HOLD	按住转枪
+0x22c	EMOTE_TWIRL_GUN_VAR_A	转枪花式 A
+0x22d	EMOTE_TWIRL_GUN_VAR_B	转枪花式 B
+0x22e	EMOTE_TWIRL_GUN_VAR_C	转枪花式 C
+0x22f	EMOTE_TWIRL_GUN_VAR_D	转枪花式 D
+0x230	QUICK_EQUIP_ITEM	快速装备物品
+0x233	CURSOR_ACCEPT_DOUBLE_CLICK	双击确认
+0x234	CURSOR_ACCEPT_HOLD	长按确认
+0x235	CURSOR_ACCEPT	光标确认
+0x236	CURSOR_CANCEL	光标取消
+0x237	CURSOR_CANCEL_DOUBLE_CLICK	双击取消
+0x238	CURSOR_CANCEL_HOLD	长按取消
+0x239	CURSOR_X	光标水平移动
+0x23a	CURSOR_Y	光标垂直移动
+0x23b	CURSOR_SCROLL_UP	滚轮向上
+0x23c	CURSOR_SCROLL_DOWN	滚轮向下
+0x23d	CURSOR_SCROLL_CLICK	单击滚轮
+0x23e	CURSOR_SCROLL_DOUBLE_CLICK	双击滚轮
+0x23f	CURSOR_SCROLL_HOLD	长按滚轮
+0x240	CURSOR_FORWARD_CLICK	单击前进键
+0x241	CURSOR_FORWARD_DOUBLE_CLICK	双击前进键
+0x242	CURSOR_FORWARD_HOLD	长按前进键
+0x243	CURSOR_BACKWARD_CLICK	单击后退键
+0x244	CURSOR_BACKWARD_DOUBLE_CLICK	双击后退键
+0x245	CURSOR_BACKWARD_HOLD	长按后退键
+0x246	ENTER_CHEAT_CODE	输入作弊码
+0x247	MP_TEXT_CHAT_ALL	多人文字聊天：所有人
+0x248	MP_TEXT_CHAT_TEAM	多人文字聊天：队伍
+0x249	MP_TEXT_CHAT_FRIENDS	多人文字聊天：好友
+0x24a	MP_TEXT_CHAT_CREW	多人文字聊天：帮会
+0x24b	PUSH_TO_TALK	按住说话
+0x24c	DROP	放下
+0x24d	PICKUP_CARRIABLE	拾起可搬运物
+0x24e	PICKUP_CARRIABLE2	拾起可搬运物 2
+0x24f	PLACE_CARRIABLE_ONTO_PARENT	将搬运物放回载体
+0x250	PICKUP_CARRIABLE_FROM_PARENT	从载体取下搬运物
+0x251	MERCY_KILL	结束濒死者生命
+0x252	REVIVE	救起
+0x253	HOGTIE	捆绑
+0x254	CARRIABLE_SUICIDE	被扛起时自尽
+0x255	CARRIABLE_BREAK_FREE	被扛起时挣脱
+0x256	INTERACT_HIT_CARRIABLE	击打被扛起者
+0x257	LOOT	搜刮	搜刮尸体或容器（Y）。
+0x258	LOOT2	搜刮 2
+0x259	LOOT3	搜刮 3
+0x25b	LOOT_ALIVE_COMPONENT	搜刮活体部位
+0x25c	FEED_INTERACT	动态消息互动
+0x25d	SHOP_BUY	商店购买
+0x25e	SHOP_SELL	商店出售
+0x25f	SHOP_SPECIAL	商店特殊操作
+0x260	SHOP_BOUNTY	商店悬赏
+0x261	SHOP_INSPECT	商店查看
+0x262	SHOP_CHANGE_CURRENCY	商店切换货币
+0x263	QUICK_USE_ITEM	快速使用物品
+0x264	QUICK_USE_ITEM_ALT	快速使用物品（备用）
+0x265	PROMPT_PAGE_NEXT	下一页提示	显示下一页屏幕提示（RB）。
+0x266	CONSUMABLE_INFO_CARD	消耗品信息卡
+0x27a	MULTIPLAYER_INFO_PLAYERS	多人玩家信息
+0x27b	MULTIPLAYER_DEAD_RESPAWN	多人模式死亡后重生
+0x27c	MULTIPLAYER_DEAD_SWITCH_RESPAWN	多人模式切换重生点
+0x27d	MULTIPLAYER_RACE_RESPAWN	多人竞速重生
+0x27f	MULTIPLAYER_LEADERBOARD_SCROLL_UD	多人排行榜上下滚动
+0x280	SPORTS_ALTERNATE_ATTACK	体育攻击（备用）
+0x281	SPORTS_DETAIL_SIGHT	体育精细瞄准
+0x282	SPORTS_LEFT_AXIS_X	体育左摇杆水平轴	体育活动左摇杆的水平轴。
+0x283	SPORTS_LEFT_AXIS_Y	体育左摇杆垂直轴	体育活动左摇杆的垂直轴。
+0x284	SPORTS_RIGHT_AXIS_X	体育右摇杆水平轴
+0x285	SPORTS_RIGHT_AXIS_Y	体育右摇杆垂直轴
+0x286	SPORTS_DETAIL_SIGHT_ALT_POS	体育精细瞄准正向（备用）
+0x287	SPORTS_DETAIL_SIGHT_ALT_NEG	体育精细瞄准负向（备用）
+0x288	CATCH	接住
+0x289	CATCH_HOLD	按住接取
+0x28a	MINIGAME_QUIT	退出小游戏
+0x28b	MINIGAME_RETRY	重试小游戏
+0x28c	MINIGAME_FISHING_RESET_CAST	钓鱼：重新抛竿	钓鱼时收线以重新抛竿。
+0x28d	MINIGAME_FISHING_RELEASE_FISH	钓鱼：放生
+0x28e	MINIGAME_FISHING_KEEP_FISH	钓鱼：留下渔获
+0x28f	MINIGAME_FISHING_HOOK	钓鱼：提竿上钩	钓鱼时抛竿并提竿上钩（RT）。
+0x290	MINIGAME_FISHING_LEFT_AXIS_X	钓鱼：左摇杆水平轴	钓鱼时左摇杆的水平轴；收线时出现 A／D「控制」提示，通过 @LS_* 输入。
+0x291	MINIGAME_FISHING_LEFT_AXIS_Y	钓鱼：左摇杆垂直轴	钓鱼时左摇杆的垂直轴。
+0x292	MINIGAME_FISHING_RIGHT_AXIS_X	钓鱼：右摇杆水平轴	钓鱼线轮右摇杆的水平轴；抛竿后和收鱼时生效，由滚轮驱动。
+0x293	MINIGAME_FISHING_RIGHT_AXIS_Y	钓鱼：右摇杆垂直轴	钓鱼线轮右摇杆的垂直轴；抛竿后和收鱼时生效，由滚轮驱动。
+0x294	MINIGAME_FISHING_RIGHT_AXIS_DOWN_ONLY	钓鱼：右摇杆下压	钓鱼线轮垂直轴的向下半轴（fishing.rs 的 REEL_DOWN）。
+0x295	MINIGAME_FISHING_LEAN_LEFT	钓鱼：向左倾斜	与鱼搏斗时将鱼竿向左倾；游戏绑定至 LT。
+0x296	MINIGAME_FISHING_LEAN_RIGHT	钓鱼：向右倾斜	与鱼搏斗时将鱼竿向右倾；游戏绑定至 RT。
+0x297	MINIGAME_FISHING_QUICK_EQUIP	钓鱼：快速装备
+0x298	MINIGAME_FISHING_REEL_SPEED_UP	钓鱼：加快收线
+0x299	MINIGAME_FISHING_REEL_SPEED_DOWN	钓鱼：减慢收线
+0x29a	MINIGAME_FISHING_REEL_SPEED_AXIS	钓鱼：收线速度轴
+0x29b	MINIGAME_FISHING_MANUAL_REEL_IN	钓鱼：手动收线
+0x29c	MINIGAME_FISHING_MANUAL_REEL_OUT_MODIFER	钓鱼：手动放线修饰键
+0x29d	MINIGAME_FISHING_CHANGE_LURE	钓鱼：更换鱼饵
+0x29e	FEED_MESSAGE_ACCEPT	动态消息确认	确认动态消息。
+0x29f	FEED_MESSAGE_BACK	返回动态消息
+0x2a0	FEED_MESSAGE_X	动态消息 X 键
+0x2a1	FEED_MESSAGE_Y	动态消息 Y 键
+0x2a2	FEED_MESSAGE_START	动态消息开始键
+0x2a3	PC_FREE_LOOK	PC 自由观察
+0x2a4	FRONTEND_KEYMAPPING_CANCEL	取消菜单按键映射
+0x2a5	ID_2A5	未命名 2A5	用途未知；游戏的步行绑定表将其映射到手柄 Y。
+0x2a6	ID_2A6	未命名 2A6	用途未知；游戏的步行绑定表将其映射到手柄 A。
+0x2a7	ID_2A7	未命名 2A7	用途未知；游戏的步行绑定表将其映射到手柄 X。
+0x2a8	ID_2A8	未命名 2A8	用途未知；游戏的步行绑定表将其映射到手柄 Y。
+0x2a9	ID_2A9	未命名 2A9	用途未知；游戏的步行绑定表将其映射到手柄 A。
+0x2aa	ID_2AA	未命名 2AA	用途未知；游戏的步行绑定表将其映射到手柄 A。
+0x2ab	ID_2AB	未命名 2AB	用途未知；游戏的步行绑定表将其映射到手柄 X。
+0x2ac	ID_2AC	未命名 2AC	用途未知；游戏的步行绑定表将其映射到手柄 LT。
+0x2af	ID_2AF	未命名 2AF	用途未知；游戏的步行绑定表将其映射到手柄 View 键。
+0x2b0	ID_2B0	未命名 2B0	用途未知；游戏的步行绑定表将其映射到手柄 A。
+0x2b1	ID_2B1	未命名 2B1	用途未知；游戏的步行绑定表将其映射到手柄 RT。
+0x2b2	ID_2B2	未命名 2B2	用途未知；游戏的步行绑定表将其映射到手柄 LT。
+0x2b3	ID_2B3	未命名 2B3	用途未知；游戏的步行绑定表将其映射到手柄 A。
+0x2b4	ID_2B4	未命名 2B4	用途未知；游戏的步行绑定表将其映射到手柄 RB。
+0x2b5	ID_2B5	未命名 2B5	用途未知；游戏的步行绑定表将其映射到手柄 RB。
+0x2b6	ID_2B6	未命名 2B6	用途未知；游戏的步行绑定表将其映射到手柄 Y。
+0x2b7	ID_2B7	未命名 2B7	用途未知；游戏的步行绑定表将其映射到手柄 X。
+0x2b8	ID_2B8	未命名 2B8	用途未知；游戏的步行绑定表将其映射到手柄 Y。
+0x2b9	SCRIPT_LEFT_AXIS_X	脚本左摇杆水平轴	脚本活动左摇杆的水平轴（冥想的左侧目标）。
+0x2ba	SCRIPT_LEFT_AXIS_Y	脚本左摇杆垂直轴	脚本活动左摇杆的垂直轴（冥想的左侧目标）。
+0x2bb	SCRIPT_RIGHT_AXIS_X	脚本右摇杆水平轴	脚本活动右摇杆的水平轴（冥想的右侧目标）；冥想中用鼠标移动。
+0x2bc	SCRIPT_RIGHT_AXIS_Y	脚本右摇杆垂直轴	脚本活动右摇杆的垂直轴（冥想的右侧目标）；冥想中用鼠标移动。
+0x2bd	SCRIPT_RUP	脚本 Y 键	脚本活动读取的手柄 Y 键（保险库摄像探头复位）。
+0x2be	SCRIPT_RDOWN	脚本 A 键
+0x2bf	SCRIPT_RLEFT	脚本 X 键
+0x2c0	SCRIPT_RRIGHT	脚本 B 键	脚本活动读取的手柄 B 键（退出保险库摄像探头）。
+0x2c1	SCRIPT_LB	脚本 LB 键
+0x2c2	SCRIPT_RB	脚本 RB 键
+0x2c3	SCRIPT_LT	脚本 LT 键	脚本活动读取的左扳机（健身举重、保险库钻孔、冥想）。
+0x2c4	SCRIPT_RT	脚本 RT 键	脚本活动读取的右扳机（健身举重、保险库钻孔、冥想）。
+0x2c5	SCRIPT_LS	脚本左摇杆
+0x2c6	SCRIPT_RS	脚本右摇杆	脚本活动读取的右摇杆按下动作（保险库摄像探头会读取）。
+0x2c7	SCRIPT_PAD_UP	脚本十字键向上
+0x2c8	SCRIPT_PAD_DOWN	脚本十字键向下
+0x2c9	SCRIPT_PAD_LEFT	脚本十字键向左
+0x2ca	SCRIPT_PAD_RIGHT	脚本十字键向右
+0x2cb	SCRIPT_SELECT	脚本选择
+0x2cc	SCRIPTED_FLY_UD	脚本飞行上下控制
+0x2cd	SCRIPTED_FLY_LR	脚本飞行左右控制
+0x2ce	SCRIPTED_FLY_ZUP	脚本飞行上升
+0x2cf	SCRIPTED_FLY_ZDOWN	脚本飞行下降
+0x2d0	OPEN_POCKET_MENU	打开随身物品菜单
+0x2d1	ID_2D1	未命名 2D1	用途未知；游戏的步行绑定表将其映射到手柄 RB。
+0x2d2	ID_2D2	未命名 2D2	用途未知；步行绑定表映射至十字键左，默认使用左方向键。
+0x2d3	ID_2D3	未命名 2D3	用途未知；步行绑定表映射至十字键右，默认使用右方向键。
+0x2d4	DIVE_ASCEND	潜水上浮
+0x2d5	DANCE	跳舞	俱乐部跳舞时的右扳机动作；按住时，双手跟随行走键移动（GAME_MENU_LEFT_AXIS_Y）。
+0x2d6	DANCE_STRAFE	舞蹈横移
+0x2d7	DANCE_LOCK_STATE	锁定舞蹈状态
+0x2d8	DANCE_TOGGLE_INTIMATE	切换亲密舞蹈
+0x2d9	DANCE_FLOURISH	舞蹈花式
+0x2da	DANCE_MOVE_A	舞步 A
+0x2db	DANCE_MOVE_B	舞步 B
+0x2dc	DANCE_MOVE_C	舞步 C
+0x2dd	DANCE_MOVE_D	舞步 D
+0x2de	DANCE_MOVE_E	舞步 E
+0x2df	MINIGAME_PUZZLE_LT	解谜小游戏 LT 键
+0x2e0	MINIGAME_PUZZLE_RT	解谜小游戏 RT 键
+0x2e1	MINIGAME_PUZZLE_RB	解谜小游戏 RB 键
+0x2e2	MINIGAME_PUZZLE_LB	解谜小游戏 LB 键
+0x2e4	MINIGAME_TOUCH_SWIPE_UP	小游戏触控上滑
+0x2e5	MINIGAME_TOUCH_SWIPE_DOWN	小游戏触控下滑
+0x2e6	MINIGAME_USE_PLUNGER	小游戏使用皮搋子
+0x2e7	MINIGAME_USE_WRENCH	小游戏使用扳手
+0x2e8	MINIGAME_LEFT_ACTION	小游戏左侧动作
+0x2e9	MINIGAME_RIGHT_ACTION	小游戏右侧动作
+0x2ea	MINIGAME_ARCADE_BEAT_EM_UP_PICKUP	街机格斗：拾取
+0x2eb	MINIGAME_ARCADE_BEAT_EM_UP_DROP	街机格斗：丢弃
+0x2ec	MINIGAME_ARCADE_BEAT_EM_UP_DEFEND	街机格斗：防御
+0x2ed	MINIGAME_ARCADE_HUNTER_RELOAD	街机狩猎：装填
+0x2ee	MINIGAME_ARCADE_HUNTER_SHOOT	街机狩猎：射击
+0x2ef	MINIGAME_ARCADE_HUNTER_CROSSHAIR_X	街机狩猎：准星水平轴
+0x2f0	MINIGAME_ARCADE_HUNTER_CROSSHAIR_Y	街机狩猎：准星垂直轴
+0x2f1	MINIGAME_ARCADE_HUNTER_WEAPON_NEXT	街机狩猎：下一武器
+0x2f2	MINIGAME_ARCADE_HUNTER_WEAPON_PREV	街机狩猎：上一武器
+0x2f3	MINIGAME_ARCADE_TWINSHOOTER_RELOAD	街机双摇杆射击：装填
+0x2f4	MINIGAME_ARCADE_TWINSHOOTER_POWER	街机双摇杆射击：能力
+0x2f5	MINIGAME_ARCADE_TWINSHOOTER_WEAPON_NEXT	街机双摇杆射击：下一武器
+0x2f6	MINIGAME_MOVE_LR	小游戏左右移动	在小游戏中移动物体（屏幕提示 W A S D）；保险库摄像探头会读取此动作。
+0x2f7	MINIGAME_MOVE_UD	小游戏上下移动	在小游戏中移动物体，用于推拉保险库摄像探头的线缆。
+0x2f8	ACTIVITY_SHOW_SCOREBOARD	显示活动计分板
+0x2f9	MINIGAME_BARBECUE_FLIP	烧烤小游戏：翻面
+0x2fa	MINIGAME_BARBECUE_PRESS	烧烤小游戏：按压
+0x2fb	MINIGAME_BARBECUE_FLOURISH	烧烤小游戏：花式
+0x2fc	MINIGAME_BARBECUE_SERVE	烧烤小游戏：上菜
+0x2fd	VEHICLE_RESET	重置载具
+0x2fe	MINIGAME_POOL_REPOSITION_CUE_BALL_UD	台球：上下移动母球	台球中放置母球时移动球，调整球杆时移动击球点。
+0x2ff	MINIGAME_POOL_REPOSITION_CUE_BALL_LR	台球：左右移动母球	台球中放置母球时移动球，调整球杆时移动击球点。
+0x300	MINIGAME_POOL_SHOOT_UD	台球：上下调节击球	手柄上下拉杆后击球的轴；没有按键直接发送，屏幕会提示 MINIGAME_POOL_SET_POWER 的按键。
+0x301	MINIGAME_POOL_SET_CUE_BALL_POSITION	台球：确定母球位置	开始放置母球（空格键）。
+0x302	MINIGAME_POOL_ADJUST_AIM_LR	台球：左右微调瞄准	转动球杆调整瞄准。
+0x303	MINIGAME_POOL_RESET_SPIN	台球：重置旋转	在击球视图中重置母球旋转。
+0x304	MINIGAME_POOL_SET_POWER	台球：设置力度	向后拉杆以设定力度。
+0x305	HUD_QUICK_SELECT_RIGHT_AXIS_X	轮盘右摇杆水平轴	武器／电台轮盘右摇杆的水平轴；用鼠标移动指针。
+0x306	HUD_QUICK_SELECT_RIGHT_AXIS_Y	轮盘右摇杆垂直轴	轮盘右摇杆的垂直轴；鼠标移动指针，滚轮切换电台菜单栏目和节目。
+0x307	HUD_QUICK_SELECT_NEXT_WHEEL	下一个轮盘	切换武器轮盘视图（RB）。
+0x308	HUD_QUICK_SELECT_NEXT_ITEM	轮盘下一物品	选择鼠标所指轮盘槽位中的下一件武器或物品（RT）。
+0x309	HUD_QUICK_SELECT_PREV_ITEM	轮盘上一物品	选择鼠标所指轮盘槽位中的上一件武器或物品（LT）。
+0x30a	HUD_QUICK_SELECT_QUICK_USE_PRIMARY	轮盘主快捷使用	轮盘 X 键：使用药物；在电台菜单中选择点播节目。
+0x30b	HUD_QUICK_SELECT_QUICK_USE_SECONDARY	轮盘次快捷使用	轮盘 Y 键：肾上腺素。
+0x30c	HUD_QUICK_SELECT_QUICK_USE_RDOWN	轮盘快捷使用 A	轮盘 A 键：装备指向的物品，或在电台菜单中开关电台。
+0x30d	HUD_QUICK_SELECT_QUICK_USE_RRIGHT	轮盘快捷使用 B
+0x30e	HUD_QUICK_SELECT_ENTER_MODIFY_MODE	进入轮盘修改模式	按住轮盘槽位以打开武器定制。
+0x30f	HUD_QUICK_SELECT_EXIT_MODIFY_MODE	退出轮盘修改模式
+0x310	HUD_QUICK_SELECT_DROP_TARGET	轮盘丢弃目标物品
+0x311	HUD_QUICK_SELECT_DROP_TARGET_LOOT	轮盘丢弃目标战利品
+0x312	HUD_QUICK_SELECT_CHANGE_AMMO	轮盘更换弹药
+0x313	HUD_QUICK_SELECT_TOGGLE_FLASHLIGHT	轮盘切换手电筒
+0x314	HUD_QUICK_SELECT_TOGGLE_SUPPRESSOR	轮盘切换消音器	在轮盘中安装或卸下手枪消音器。
+0x315	HUD_QUICK_SELECT_TOGGLE_STATS	轮盘切换属性显示
+0x316	HUD_QUICK_SELECT_STOW_TARGET	轮盘收起目标物品
+0x317	HUD_QUICK_SELECT_TRAY_LEFT	轮盘托盘向左
+0x318	HUD_QUICK_SELECT_TRAY_RIGHT	轮盘托盘向右
+0x319	HUD_QUICK_SELECT_STICK_LEFT	轮盘摇杆向左
+0x31a	HUD_QUICK_SELECT_STICK_RIGHT	轮盘摇杆向右
+0x31b	HUD_QUICK_SELECT_STICK_UP	轮盘摇杆向上	电台菜单摇杆向上：在「载具／电台／点播」栏目与节目列表中移动。
+0x31c	HUD_QUICK_SELECT_STICK_DOWN	轮盘摇杆向下	电台菜单摇杆向下：在「载具／电台／点播」栏目与节目列表中移动。
+0x31d	MINIGAME_ACTION	通用小游戏动作
+0x31e	HUD_STATS_PAGE_NEXT	HUD 属性下一页
+0x31f	HUD_QUICK_SELECT_AUDIO_UP	轮盘音频向上
+0x320	HUD_QUICK_SELECT_AUDIO_DOWN	轮盘音频向下
+0x321	HUD_QUICK_SELECT_AUDIO_PLAY_PAUSE	轮盘音频播放／暂停
+0x322	BUDDY_WEAPON_HANDOVER	向同伴递交武器
+0x323	GAME_MENU_LEFT_ALT	游戏菜单向左（备用）
+0x324	GAME_MENU_RIGHT_ALT	游戏菜单向右（备用）
+0x325	GAME_MENU_UP_ALT	游戏菜单向上（备用）
+0x326	GAME_MENU_DOWN_ALT	游戏菜单向下（备用）
+0x327	MINIGAME_ARCADE_SURVIVOR_SPRINT	街机生存：冲刺
+0x328	MINIGAME_ARCADE_SURVIVOR_PICKUP	街机生存：拾取
+0x329	MINIGAME_ARCADE_SURVIVOR_MEDKIT	街机生存：医疗包
+0x32a	MINIGAME_ARCADE_PAUSE	街机暂停
+0x32b	VEH_RADIO_ON_OFF	车载电台开关
+0x32c	MINIGAME_ROTATE_LEFT_STICK_X	小游戏旋转左摇杆水平轴	在小游戏中使用左摇杆旋转物体。
+0x32d	MINIGAME_ROTATE_LEFT_STICK_Y	小游戏旋转左摇杆垂直轴	在小游戏中使用左摇杆旋转物体。
+0x32e	MINIGAME_ROTATE_RIGHT_STICK_X	小游戏旋转右摇杆水平轴
+0x32f	MINIGAME_ROTATE_RIGHT_STICK_Y	小游戏旋转右摇杆垂直轴
+0x330	POI_CARD_SWAP	切换兴趣点卡片
+0x331	HUD_CARD_NEXT	下一张 HUD 卡片
+0x332	AMBIENT_INFO_INSPECT	查看环境信息
+0x333	AMBIENT_INFO_INSPECT_ZOOM	放大环境信息
+0x334	MINIGAME_TOPDOWN_AIM_UD	俯视小游戏：上下瞄准
+0x335	MINIGAME_TOPDOWN_AIM_LR	俯视小游戏：左右瞄准
+0x336	FRONTEND_MAP_MOVE_UD	地图菜单上下移动	向上或向下平移世界地图。
+0x337	FRONTEND_MAP_MOVE_LR	地图菜单左右移动	向左或向右平移世界地图。
+0x338	HUD_QUICK_SELECT_TOGGLE_STATS_ALT	轮盘切换属性（备用）
+0x339	HUD_QUICK_SELECT_AUDIO_VOLUME_DECREASE	降低轮盘音量
+0x33a	HUD_QUICK_SELECT_AUDIO_VOLUME_INCREASE	提高轮盘音量
+0x33b	HUD_QUICK_SELECT_AUDIO_VOLUME_CYCLE	循环切换轮盘音量
+0x33c	HUD_QUICK_SELECT_AUDIO_SELECTION_PREV	选择上一段轮盘音频	电台菜单中的上一个电台。
+0x33d	HUD_QUICK_SELECT_AUDIO_SELECTION_NEXT	选择下一段轮盘音频	电台菜单中的下一个电台。
+0x33e	RACE_RESPAWN	竞速重生
+0x33f	RACE_QUIT	退出竞速
+0x340	CONTEXT_ACTION_ALT	情境动作（备用）
+0x341	LADDER_SLIDE	沿梯子滑下
+0x342	WEAPON_SPECIAL_THREE	武器特殊动作 3
+0x343	WEAPON_HOMING_NEW_TARGET	武器锁定新追踪目标
+0x344	SHOVE	推搡
+0x345	SCOPED_DETONATE	通过瞄准镜引爆
+0x346	PHONE_NOTIFICATION_ACCEPT	接受手机通知	接受手机通知。
+0x347	PHONE_NOTIFICATION_REJECT	拒绝手机通知
+0x348	LOCKPICK_SINGLE_STICK_LR	开锁单摇杆左右移动	单环开锁工具摇杆的水平轴，由鼠标控制。
+0x349	LOCKPICK_SINGLE_STICK_UD	开锁单摇杆上下移动	单环开锁工具摇杆的垂直轴，由鼠标控制。
+0x34a	INTERACT_LOCKON_STUDY_BINOCULARS_ALT	望远镜研究锁定目标（备用）
+0x34b	ID_34B	未命名 34B	与 OPEN_WHEEL_MENU 一同绑定在 Tab 上的未命名 LB 动作；轮盘可能需要长按此键才会保持打开。
+0x34c	MINIGAME_SHAVE	刮胡子小游戏
+0x34d	ROBBERY_INSPECT	抢劫：查看
+0x34e	ROBBERY_INSPECT_EXIT	抢劫：退出查看
+0x34f	HUD_QUICK_SELECT_AUDIO_TRACK_SKIP	轮盘音频下一曲	在电台菜单或轮盘中切至下一首曲目。
+0x350	HUD_QUICK_SELECT_AUDIO_TRACK_REVERSE	轮盘音频上一曲
+0x351	VEH_INDICATOR_LEFT	载具左转向灯
+0x352	VEH_INDICATOR_RIGHT	载具右转向灯
+0x353	VEH_HEADLIGHT_NEXT	切换到下一前灯模式	切换车灯档位（轻按手柄 B 键）。
+0x354	ON_FOOT_NEXT_RADIO	步行时切换电台
+0x355	ON_FOOT_RADIO_ON_OFF	步行时开关电台
+0x356	POI_CYCLE_NEXT	下一个兴趣点
+0x357	POI_CYCLE_PREV	上一个兴趣点

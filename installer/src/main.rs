@@ -2,6 +2,9 @@
 //! truekeys.dll beside it, from the release zip) and Linux (one file).
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[macro_use]
+mod i18n;
+
 #[allow(dead_code)] // wired up step by step
 mod app;
 mod core;

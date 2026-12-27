@@ -8,6 +8,7 @@
 //! The file is the user's: only the `Enabled` line changes, with a comment holding the line that
 //! was there, and uninstalling (or installing without the option) puts it back.
 
+use crate::i18n::tr;
 use std::path::Path;
 
 pub const FILE: &str = "bindings.ini";
@@ -75,20 +76,33 @@ pub fn switch_back(text: &str) -> Option<String> {
     Some(out)
 }
 
+/// Like Config::parse, a header must have both brackets. A malformed line
+/// does not end the previous section, and section names are case sensitive.
+fn options_header(code: &str) -> Option<bool> {
+    let body = code.strip_prefix('[')?.strip_suffix(']')?;
+    Some(body.split(':').next()?.trim() == "options")
+}
+
 /// Whether truekeys.ini says the game runs under VODKA (`vodka = on` in [options]).
 pub fn ini_on(ini: &str) -> bool {
     let mut options = false;
-    for l in ini.lines() {
+    let mut on = false;
+    for l in ini.trim_start_matches('\u{feff}').lines() {
         let code = l.split('#').next().unwrap_or("").trim();
-        if code.starts_with('[') {
-            options = code.trim_start_matches('[').trim_end_matches(']').split(':').next().unwrap_or("").trim().eq_ignore_ascii_case("options");
+        if let Some(in_options) = options_header(code) {
+            options = in_options;
         } else if let Some((k, v)) = code.split_once('=').filter(|_| options) {
+            // Repeated valid options are applied in order by the game.
             if k.trim() == "vodka" {
-                return v.trim().eq_ignore_ascii_case("on");
+                match v.trim().to_ascii_lowercase().as_str() {
+                    "on" => on = true,
+                    "off" => on = false,
+                    _ => {}
+                }
             }
         }
     }
-    false
+    on
 }
 
 /// truekeys.ini with `vodka = on` / `off` in [options] (the line replaced, or added under the
@@ -102,8 +116,8 @@ pub fn set_ini(ini: &str, on: bool) -> String {
     let mut at = None;
     for (i, l) in lines.iter().enumerate() {
         let code = l.split('#').next().unwrap_or("").trim();
-        if code.starts_with('[') {
-            options = code.trim_start_matches('[').trim_end_matches(']').split(':').next().unwrap_or("").trim().eq_ignore_ascii_case("options");
+        if let Some(in_options) = options_header(code) {
+            options = in_options;
             if options && header.is_none() {
                 header = Some(i);
             }
@@ -132,7 +146,7 @@ fn read(path: &Path) -> Result<String, String> {
     match std::fs::read_to_string(path) {
         Ok(t) => Ok(t),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Err(e) => Err(format!("reading {}: {e}", path.display())),
+        Err(e) => Err(tr_format!("reading {}: {e}", path.display(), e = e)),
     }
 }
 
@@ -141,12 +155,12 @@ pub fn switch_off_in(dir: &Path, log: &mut Vec<String>) -> Result<(), String> {
     let path = dir.join(FILE);
     let old = read(&path)?;
     let Some(new) = switch_off(&old) else {
-        log.push(format!("VODKA: its own keyboard mode is off already ({FILE})"));
+        log.push(tr_format!("VODKA: its own keyboard mode is off already ({FILE})", FILE = FILE));
         return Ok(());
     };
-    write(&path, &new).map_err(|e| format!("writing {}: {e}; put Enabled = 0 in it by hand", path.display()))?;
-    log.push(format!("VODKA: switched its own keyboard mode off ({FILE}: Enabled = 0)"));
-    log.push("VODKA: if its launcher uses another bindings file, truekeys switches the mode off there at the first start and asks for one restart".into());
+    write(&path, &new).map_err(|e| tr_format!("writing {}: {e}; put Enabled = 0 in it by hand", path.display(), e = e))?;
+    log.push(tr_format!("VODKA: switched its own keyboard mode off ({FILE}: Enabled = 0)", FILE = FILE));
+    log.push(tr("VODKA: if its launcher uses another bindings file, truekeys switches the mode off there at the first start and asks for one restart").into());
     Ok(())
 }
 
@@ -156,11 +170,11 @@ pub fn switch_back_in(dir: &Path, log: &mut Vec<String>) -> Result<(), String> {
     let Some(old) = read(&path)?.into() else { return Ok(()) };
     let Some(new) = switch_back(&old) else { return Ok(()) };
     if new.trim_start_matches('\u{FEFF}').trim().is_empty() {
-        std::fs::remove_file(&path).map_err(|e| format!("removing {}: {e}", path.display()))?;
+        std::fs::remove_file(&path).map_err(|e| tr_format!("removing {}: {e}", path.display(), e = e))?;
     } else {
-        write(&path, &new).map_err(|e| format!("writing {}: {e}", path.display()))?;
+        write(&path, &new).map_err(|e| tr_format!("writing {}: {e}", path.display(), e = e))?;
     }
-    log.push(format!("VODKA: its keyboard mode setting is back as it was ({FILE})"));
+    log.push(tr_format!("VODKA: its keyboard mode setting is back as it was ({FILE})", FILE = FILE));
     Ok(())
 }
 
@@ -194,11 +208,25 @@ mod tests {
         let on = set_ini(ini, true);
         assert!(ini_on(&on) && on.contains("[options]\naim_key = Mouse2\nvodka = on\n"));
         assert_eq!(set_ini(&on, false), ini);
+        let repeated = "\u{feff}[options]\r\nvodka = off\r\nvodka = ON  # host\r\n[foot]\r\nvodka = off\r\n";
+        assert!(ini_on(repeated));
+        assert!(!ini_on(&set_ini(repeated, false)));
+        assert!(ini_on("\u{feff}[options]\nvodka = on\n"));
         let added = set_ini("[options]\ntap_ms = 120\n", true);
         assert_eq!(added, "[options]\nvodka = on\ntap_ms = 120\n");
         assert!(ini_on(&set_ini("[foot]\nW = MOVE_UD*-1\n", true)));
         // The default file has the line.
         assert!(!ini_on(crate::payload::INI) && crate::payload::INI.contains("\nvodka = off\n"));
+    }
+
+    #[test]
+    fn host_uses_only_real_option_headers_for_reads_and_writes() {
+        // The game treats a malformed header as a bad line, and names are case sensitive.
+        let ini = "[options]\nvodka = on\n[Options]\nvodka = off\n";
+        assert!(ini_on(ini));
+        assert_eq!(set_ini(ini, false), "[options]\nvodka = off\n[Options]\nvodka = off\n");
+        assert!(!ini_on("[foot]\n[options\nvodka = on\n"));
+        assert!(ini_on("[options]\n[foot\nvodka = on\nvodka = invalid\n"));
     }
 
     #[test]
