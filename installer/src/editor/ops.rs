@@ -856,6 +856,76 @@ fn check_radio_reset(d: &Doc, m: &Model, dm: &Model, state: &State, key: &str) -
     Ok(())
 }
 
+/// Only undo the local pair written by a whole-key swap. In particular,
+/// the vehicle view can hide an inherited lockpicking action, and a mask
+/// on a passenger's steering key must survive the round trip.
+fn reset_reply_copy(d: &mut Doc, default: &Doc, m: &Model, dm: &Model, state: &State, key: &str) -> Result<bool, String> {
+    if !state.classes.contains(&"vehicle") || state.sections.len() != 1 { return Ok(false); }
+    let own = state.edit_section(m);
+    let (Some(sec), Some(stock)) = (m.section(own), dm.section(own)) else { return Ok(false) };
+    let opens = |model: &Model, words: &[String]| model.expand_words(words).iter()
+        .any(|w| super::model::strip_timing(w).eq_ignore_ascii_case("layer:talk"));
+    let Some(from) = sec.binds.iter().find(|b| {
+        state.effective_bind(dm, &b.key).is_some_and(|s| opens(dm, &s.words))
+    }) else { return Ok(false) };
+    if stock.binds.iter().any(|b| b.key == from.key) { return Ok(false); }
+    let mut copies = sec.binds.iter().filter(|b| b.key != from.key && opens(m, &b.words));
+    let Some(to) = copies.next() else { return Ok(false) };
+    if key != from.key && key != to.key { return Ok(false); }
+    let conflict = || tr("This interaction has a custom binding. Remove the separate action before resetting this key.").to_owned();
+    let lock = |model: &Model, k: &str| {
+        let mut keys = model.native.iter().filter(|n| n.words.iter().any(|w| {
+            super::actions::find(w).is_some_and(|a| a.name == "INTERACT_LOCKON_VEH")
+        }));
+        keys.next().is_some_and(|n| n.key == k) && keys.next().is_none()
+    };
+    if lock(m, &from.key) && inherited_move_copy(d, m, dm, state, &from.key, from.idx) == Some(to.idx) {
+        return Ok(false);
+    }
+    let mut locals = stock.binds.iter().filter(|b| b.key == to.key);
+    let local = locals.next();
+    if copies.next().is_some() || locals.next().is_some() || !lock(dm, &from.key) || !lock(m, &to.key)
+        || sec.binds.iter().filter(|b| b.key == from.key || b.key == to.key).count() != 2
+        || (local.is_none() && from.idx.abs_diff(to.idx) != 1)
+    {
+        return Err(conflict());
+    }
+    let example = swap_keys(default, state.id, &from.key, &to.key)?.0;
+    let shown = Model::build(&example);
+    let order = state.section_order(m);
+    for b in [from, to] {
+        let row = shown.section(own).and_then(|s| s.binds.iter().find(|e| e.key == b.key)).ok_or_else(conflict)?;
+        let parent = order.iter().skip(1).find_map(|name| {
+            m.section(name)?.binds.iter().rev().find(|v| v.key == b.key)
+        });
+        let inherited = b.idx == from.idx || local.is_none();
+        if d.lines[b.idx].raw != example.lines[row.idx].raw
+            || inherited && parent.map(|v| &v.words) != state.effective_bind(dm, &b.key).map(|v| &v.words)
+        {
+            return Err(conflict());
+        }
+    }
+    // Put back only the native lines borrowed from the other key. Resetting
+    // that entire key here could erase unrelated edits made after the swap.
+    let peer = if key == from.key { to } else { from };
+    let borrowed = |w: &String| shown.native.iter().any(|s| s.key == key && s.words.contains(w))
+        && !dm.native.iter().any(|s| s.key == key && s.words.contains(w));
+    for n in m.native.iter().filter(|n| n.key == key && n.words.iter().any(borrowed)) {
+        if !n.words.iter().all(borrowed)
+            || !shown.native.iter().any(|e| e.key == key && example.lines[e.idx].raw == d.lines[n.idx].raw)
+        {
+            return Err(conflict());
+        }
+        d.edit_bind(n.idx, Some(&peer.key), None)?;
+    }
+    if let Some(b) = local.filter(|_| key == from.key) {
+        d.set_line(peer.idx, default.lines[b.idx].raw.clone());
+    } else {
+        d.remove_lines(&[peer.idx]);
+    }
+    Ok(true)
+}
+
 /// A shoulder or sight row moved onto an occupied key leaves an empty
 /// override and an appended alias. Only undo that exact pair of edits.
 fn reset_aim_copy(d: &mut Doc, default: &Doc, m: &Model, dm: &Model, state: &State, key: &str) -> Result<bool, String> {
@@ -953,6 +1023,9 @@ pub fn reset_key(doc: &Doc, default: &Doc, state_id: &str, key: &str) -> OpResul
     let mut m = Model::build(&d);
     let old_extra = menu_extra_key(&m).map(str::to_owned);
     super::vehicle::check_reset(&d, &m, &dm, state_id, &k)?;
+    if reset_reply_copy(&mut d, default, &m, &dm, state, &k)? {
+        m = Model::build(&d);
+    }
     check_radio_reset(&d, &m, &dm, state, &k)?;
     if reset_aim_copy(&mut d, default, &m, &dm, state, &k)? {
         m = Model::build(&d);
@@ -1421,6 +1494,60 @@ mod tests {
             assert_eq!(route(&reset, page, source), route(&default, page, source), "{page}");
             assert_eq!(route(&reset, page, "F11"), route(&default, page, "F11"), "{page}");
         }
+    }
+
+    #[test]
+    fn resetting_either_side_of_a_vehicle_reply_swap_restores_the_pair() {
+        let stock = def();
+        for (page, other) in [
+            ("car", "S"), ("car", "Q"), ("motorbike", "D"), ("passenger", "A"),
+            ("boat", "A"), ("bicycle", "Q"), ("car", "F"), ("car", "X"),
+        ] {
+            for (a, b) in [("E", other), (other, "E")] {
+                let moved = swap_keys(&stock, page, a, b).unwrap().0;
+                let saved = Doc::parse(&moved.text());
+                for first in [a, b] {
+                    let reset = reset_key(&saved, &stock, page, first).unwrap().0;
+                    for k in [a, b] {
+                        assert_eq!(route(&reset, page, k), route(&stock, page, k), "{page} {first} {k}");
+                    }
+                    assert!(crate::editor::swap::same_native(&reset.text(), &stock.text()), "{page} {first}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn resetting_one_vehicle_key_preserves_the_other_keys_personal_edits() {
+        let stock = def();
+        let moved = swap_keys(&stock, "car", "E", "F").unwrap().0.text();
+        for (first, peer) in [("E", "F"), ("F", "E")] {
+            let native = format!("{peer} = VEH_HORN # mine");
+            let local = format!("{peer} = key:F21 # boat");
+            let foot = "E = ENTER QUICK_SWAP_WEAPON PARACHUTE_DETACH # on foot";
+            let custom = moved.replacen("F = ENTER QUICK_SWAP_WEAPON PARACHUTE_DETACH", foot, 1)
+                .replacen("G = VEH_HORN", &native, 1)
+                .replacen("[boat : vehicle]", &format!("[boat : vehicle]\n{local}"), 1);
+            let reset = reset_key(&Doc::parse(&custom), &stock, "car", first).unwrap().0;
+            assert!(reset.text().contains(&native) && reset.text().contains(&local) && reset.text().contains(foot));
+            assert!(native_line(&reset, "E", "INTERACT_LOCKON_VEH").is_some());
+            assert!(native_line(&reset, "F", "VEH_EXIT").is_some());
+        }
+    }
+
+    #[test]
+    fn a_personal_reply_copy_cannot_be_erased_or_reactivated_by_reset() {
+        let stock = def();
+        let moved = swap_keys(&stock, "car", "E", "Q").unwrap().0.text();
+        for extra in ["Q = key:F22 layer:talk # personal", "Q = key:F22 layer:talk\nK = layer:talk",
+                      "# owner\nQ = key:F22 layer:talk", "Q = key:F22 layer:talk\nQ = key:F22 layer:talk"] {
+            let changed = Doc::parse(&moved.replace("Q = key:F22 layer:talk", extra));
+            assert!(reset_key(&changed, &stock, "car", "E").is_err(), "{extra}");
+        }
+        let inherited = Doc::parse(&moved.replace("Q = toggle:key:F15 toggle:layer:radio", "Q = VEH_HORN # mine"));
+        assert!(reset_key(&inherited, &stock, "car", "E").is_err());
+        let separate = Doc::parse(&moved.replace("Q = INTERACT_LOCKON_VEH", "O = INTERACT_LOCKON_VEH"));
+        assert!(reset_key(&separate, &stock, "car", "E").is_err());
     }
 
     #[test]
