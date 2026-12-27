@@ -1787,11 +1787,9 @@ mod game {
                 if changed {
                     let mark: unsafe extern "system" fn(usize) = core::mem::transmute(base_now + MARK_ROUTING_DIRTY);
                     mark(base_now + MAPPER);
-                    // The registry also needs rebuilding when a live INI reload, ATM remap
-                    // or axis change replaces a source without a controller hand-off.
-                    // The routing-dirty mark alone leaves prompts on the previous source.
-                    if k.installed.input && crate::device::begin_relisten(&mut k.relisten, listener_check(base_now)) {
-                        ((base_now + LISTENERS_STALE) as *mut u8).write(1);
+                    // ATM amount keys, hidden mappings and device hand-offs all change
+                    // which sources the game's active prompts must be filed under.
+                    if update_listeners(base_now, k.installed.input, &mut k.relisten, true) {
                         k.log.line("KEYBIND refreshing input listeners after source change");
                     }
                     let l = alloc::format!(
@@ -1980,18 +1978,33 @@ mod game {
     /// sources without it leaves a listener under its old sources: it isn't found there when it
     /// goes, and the game walks a dead object (0x140613B56).
     const LISTENERS_STALE: usize = 0x0AB7_B151;
-    /// Read the registry's check from the mapped game image before using its dirty byte.
-    /// SAFETY: base must be the start of the mapped game image.
-    unsafe fn listener_check(base: usize) -> [u8; 7] {
-        unsafe { ((base + 0x0097_C37C) as *const [u8; 7]).read_unaligned() }
-    }
     /// The mapper's routing-dirty byte (MARK_ROUTING_DIRTY sets it, the rebuild clears it).
     const ROUTING_DIRTY: usize = 0x0AB7_7B90 + 0x2787;
+
+    /// Validate the registry for this update, notify it if needed and return whether
+    /// it can be used for a device hand-off. A previous check may have gone stale.
+    /// SAFETY: base is the game's mapped image on its input thread.
+    unsafe fn update_listeners(base: usize, input: bool, left: &mut u8, sources_changed: bool) -> bool {
+        use crate::device::ListenerUpdate;
+        const CHECK: usize = 0x0097_C37C;
+        let end = (CHECK + 7).max(ROUTING_DIRTY + 1).max(LISTENERS_STALE + 1);
+        let check = (input && base != 0 && host::hooks::game_size() >= end)
+            .then(|| unsafe { ((base + CHECK) as *const [u8; 7]).read_unaligned() });
+        match crate::device::listener_update(left, check, sources_changed, || unsafe {
+            ((base + ROUTING_DIRTY) as *const u8).read() != 0
+        }) {
+            ListenerUpdate::Unavailable => return false,
+            ListenerUpdate::Idle => {}
+            ListenerUpdate::Notify => unsafe { ((base + LISTENERS_STALE) as *mut u8).write(1) },
+        }
+        true
+    }
 
     /// The per-frame step: keys, state, actions, mouse.
     fn tick(k: &mut Controls) {
         let base = host::hooks::game_base();
         if base == 0 {
+            k.relisten = 0;
             return;
         }
         let now = sys::now_ms();
@@ -2143,11 +2156,12 @@ mod game {
             || held.iter().any(|&c| !spare(usize::from(c)))
             || table.0.iter().enumerate().any(|(c, &d)| d & KEY_DOWN != 0 && !spare(c));
         let auto = k.cfg.host_pad == config::HostPad::Auto;
-        // SAFETY: the game image is mapped at `base`; seven bytes of its code.
-        let auto_ok = k.installed.pad
-            && k.installed.input
-            && auto
-            && unsafe { listener_check(base) } == crate::device::LISTENERS_STALE_READ;
+        // Share this frame's registry check between auto and pending notifications.
+        // SAFETY: the game image is mapped at base. The helper checks both flags before use.
+        let check_auto = auto && k.installed.pad;
+        let registry_ok = (check_auto || k.relisten != 0)
+            && unsafe { update_listeners(base, k.installed.input, &mut k.relisten, false) };
+        let auto_ok = check_auto && registry_ok;
         if auto && !auto_ok && !k.auto_warned {
             k.auto_warned = true;
             k.log.line("DEVICE host_pad = auto needs the pad hooks, the input update hook and the supported build's listener registry, which are not all there: the host's pad is ignored");
@@ -2185,15 +2199,6 @@ mod game {
         if overlay {
             k.wheel_queue = 0;
             k.wheel_until = [0; 2];
-        }
-        // The lists changed their sources: the game files its input listeners again, in every
-        // frame until the routing is rebuilt (the slow work set the byte for this one).
-        if k.relisten != 0 {
-            // SAFETY: bytes of the supported image (LISTENERS_STALE_READ matched before any change).
-            unsafe {
-                ((base + LISTENERS_STALE) as *mut u8).write(1);
-                k.relisten = crate::device::relisten_left(k.relisten, ((base + ROUTING_DIRTY) as *const u8).read() != 0);
-            }
         }
 
         // State.
