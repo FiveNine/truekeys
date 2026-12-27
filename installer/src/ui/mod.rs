@@ -15,28 +15,36 @@ use eframe::egui::{self, RichText};
 
 use crate::app::engine::{self, Outcome, Request};
 use crate::app::hotkeys::Action;
-use crate::app::{backups, data, files, game, hotkeys, profiles::Profiles};
+use crate::app::{backups, data, files, game, hotkeys, pending, profiles::Profiles};
 
 /// What every tab shares: settings, profiles, the game's state, notes for the user.
 pub struct Shared {
     pub data_dir: PathBuf,
     pub settings: data::Settings,
     pub profiles: Profiles,
-    /// The game is running (truekeys reported in the last few seconds).
-    pub running: bool,
-    last_poll: Option<Instant>,
+    game: game::Presence,
+    monitor: game::Monitor,
+    last_poll: Option<(Instant, String)>,
     toasts: Vec<Toast>,
     pub hotkeys: Option<hotkeys::Hotkeys>,
-    /// A save in progress (it may wait a few seconds for truekeys' answer), and the profile it applies.
-    job: Option<(std::sync::mpsc::Receiver<Outcome>, Option<String>)>,
+    job: Option<SaveJob>,
+    /// A folder entry or game exit can happen while another save occupies the worker.
+    check_pending: bool,
     /// The last save's outcome (the Bindings tab shows it).
     pub last_outcome: Option<Outcome>,
     /// Bumped after every save, so views reading truekeys.ini know to read it again.
     pub ini_generation: u64,
-    was_running: Option<bool>,
     ctx: egui::Context,
     /// A tab asked to show the Install tab.
     pub show_install: bool,
+}
+
+/// The game can exit or the user can switch folders while a save waits
+/// for the runtime to acknowledge the reload.
+struct SaveJob {
+    rx: std::sync::mpsc::Receiver<Outcome>,
+    profile: Option<String>,
+    folder: String,
 }
 
 struct Toast {
@@ -57,14 +65,14 @@ impl Shared {
             data_dir,
             settings,
             profiles,
-            running: false,
+            game: game::Presence::Closed,
+            monitor: game::Monitor::default(),
             last_poll: None,
             toasts: Vec::new(),
             hotkeys,
-            job: None,
+            job: None, check_pending: false,
             last_outcome: None,
             ini_generation: 0,
-            was_running: None,
             ctx: ctx.clone(),
             show_install: false,
         };
@@ -79,6 +87,10 @@ impl Shared {
     /// Saves `text` as the game's truekeys.ini, safely (app::engine), in the background.
     /// `profile`: the profile this applies, which becomes the active one.
     pub fn apply(&mut self, text: String, label: &str, profile: Option<String>) {
+        self.start_save(text, label, profile, None);
+    }
+
+    fn start_save(&mut self, text: String, label: &str, profile: Option<String>, expected: Option<String>) {
         if self.job.is_some() {
             self.toast(tr("Wait a moment: the last save isn't finished."), false);
             return;
@@ -93,7 +105,8 @@ impl Shared {
             text,
             preset: profile.is_some(),
             label: label.to_string(),
-            running: self.running,
+            running: self.game.running(),
+            expected,
             rollback: self.settings.auto_rollback,
             backups_dir: self.backups_dir(),
             backups_keep: self.settings.backups_keep,
@@ -106,55 +119,53 @@ impl Shared {
             let _ = tx.send(engine::apply(&req));
             ctx.request_repaint();
         });
-        self.job = Some((rx, profile));
+        self.job = Some(SaveJob { rx, profile, folder: folder.to_owned() });
     }
 
     fn finish_job(&mut self) {
-        let Some((rx, _)) = &self.job else { return };
-        let Ok(out) = rx.try_recv() else { return };
-        let profile = self.job.take().and_then(|j| j.1);
+        let Some(job) = &self.job else { return };
+        let Ok(mut out) = job.rx.try_recv() else { return };
+        let SaveJob { profile, folder, .. } = self.job.take().unwrap();
+        let here = folder == self.settings.game_folder.trim();
+        if out.error.is_none() && !out.rolled_back {
+            let staged = out.staged.as_deref().zip(out.staged_base.as_deref());
+            match pending::update(&self.data_dir, &mut self.settings, &folder, &out.label, staged) {
+                Ok(()) => {
+                    if here {
+                        if let Some(id) = profile {
+                            self.settings.active_profile = id;
+                        }
+                        self.check_pending |= staged.is_some();
+                    }
+                    self.save_settings();
+                }
+                Err(e) => out.error = Some(format!("{}: {e}", self.data_dir.display())),
+            }
+        }
         let (text, ok) = out.describe();
         self.toast(text, ok);
-        if out.error.is_none() && !out.rolled_back {
-            if let Some(id) = profile {
-                self.settings.active_profile = id;
-            }
-            // What waits for the game to close replaces anything that waited before.
-            let pending = engine::pending_path(&self.data_dir);
-            match &out.staged {
-                Some(text) => {
-                    let _ = files::atomic_write(&pending, text.as_bytes());
-                    self.settings.pending_label = out.label.clone();
-                    self.settings.pending_since = data::unix_now();
-                }
-                None => {
-                    let _ = std::fs::remove_file(&pending);
-                    self.settings.pending_label.clear();
-                    self.settings.pending_since = 0;
-                }
-            }
-            self.save_settings();
+        if here {
+            self.ini_generation += 1;
+            self.last_outcome = Some(out);
         }
-        self.ini_generation += 1;
-        self.last_outcome = Some(out);
     }
 
-    /// The [native] changes waiting for the game to close, if any.
-    pub fn pending(&self) -> Option<String> {
-        if self.settings.pending_label.is_empty() {
-            return None;
-        }
-        files::read_checked(&engine::pending_path(&self.data_dir)).ok()
+    fn pending(&self) -> Option<String> {
+        pending::read(&self.data_dir, &self.settings).ok().flatten().map(|p| p.text)
     }
 
-    /// When the game has closed (or at start-up with it closed), writes what was waiting.
+    /// Always read the selected folder's record again before writing it.
     fn flush_pending(&mut self) {
-        if self.running || self.job.is_some() {
+        if self.game.running() || self.busy() || self.settings.game_folder.trim().is_empty() {
             return;
         }
-        if let Some(text) = self.pending() {
-            let label = tr_format!("{} (native keys)", self.settings.pending_label);
-            self.apply(text, &label, None);
+        match pending::read(&self.data_dir, &self.settings) {
+            Ok(Some(edit)) => {
+                let label = tr_format!("{} (native keys)", edit.label);
+                self.start_save(edit.text, &label, None, Some(edit.expected));
+            }
+            Ok(None) => {}
+            Err(e) => self.toast(format!("{}: {e}", self.data_dir.display()), false),
         }
     }
 
@@ -193,8 +204,8 @@ impl Shared {
     /// The preset in use: (id, name, built in).
     pub fn active_preset(&self) -> Option<(String, String, bool)> {
         let id = &self.settings.active_profile;
-        if let Some((name, _)) = builtin_preset(id) {
-            return Some((id.clone(), name, true));
+        if let Some(preset) = builtin_info(id) {
+            return Some((id.clone(), tr(preset.label).to_string(), true));
         }
         self.profiles.get(id).map(|p| (p.id.clone(), p.name.clone(), false))
     }
@@ -226,18 +237,27 @@ impl Shared {
 
     /// Every frame: finished saves, hotkeys, the game's state.
     fn tick(&mut self, ctx: &egui::Context) {
+        let same_folder = self.last_poll.as_ref().is_some_and(|(_, path)| path == self.settings.game_folder.trim());
+        if !same_folder {
+            self.last_outcome = None;
+        }
         self.finish_job();
-        self.hotkey_actions();
+        let was_running = self.game.running();
+        // A save can finish after the exit poll. Check for a restart before flushing.
+        if self.check_pending && !self.busy() && !was_running {
+            self.last_poll = None;
+        }
         self.poll(ctx);
-        if self.was_running != Some(self.running) {
-            let first = self.was_running.is_none();
-            if !first {
-                self.toast(if self.running { tr("The game started.") } else { tr("The game closed.") }, true);
-            }
-            self.was_running = Some(self.running);
-            if !self.running {
-                self.flush_pending();
-            }
+        let running = self.game.running();
+        if same_folder && running != was_running {
+            self.toast(if running { tr("The game started.") } else { tr("The game closed.") }, true);
+        }
+        // Returning to a folder is its own first poll. No exit notification is needed.
+        self.check_pending = !running && (!same_folder || was_running || self.check_pending);
+        self.hotkey_actions();
+        if self.check_pending && !self.busy() {
+            self.check_pending = false;
+            self.flush_pending();
         }
     }
 
@@ -261,12 +281,22 @@ impl Shared {
 
     /// Looks at the game every 2 s.
     fn poll(&mut self, ctx: &egui::Context) {
-        if self.last_poll.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
-            return;
+        // An early repaint (e.g. a toast or focus change) consumes the previous timer.
+        // Always re-arm it even when the game was checked a moment ago.
+        let folder = self.settings.game_folder.trim();
+        if let Some((last, _)) = self.last_poll.as_ref().filter(|(_, path)| path == folder) {
+            let remaining = Duration::from_secs(2).saturating_sub(last.elapsed());
+            if !remaining.is_zero() {
+                ctx.request_repaint_after(remaining);
+                return;
+            }
         }
-        self.last_poll = Some(Instant::now());
-        let f = self.settings.game_folder.trim();
-        self.running = !f.is_empty() && game::running(std::path::Path::new(f));
+        self.last_poll = Some((Instant::now(), folder.to_owned()));
+        self.game = if folder.is_empty() {
+            game::Presence::Closed
+        } else {
+            self.monitor.poll(std::path::Path::new(folder))
+        };
         ctx.request_repaint_after(Duration::from_secs(2));
     }
 
@@ -301,14 +331,37 @@ impl Shared {
     }
 }
 
+/// The menu needs only the label on each repaint, even for a preset with many edits.
+fn builtin_info(id: &str) -> Option<&'static crate::editor::presets::Preset> {
+    let pid = id.strip_prefix("builtin:")?;
+    crate::editor::presets::PRESETS.iter().find(|p| p.id == pid)
+}
+
 /// The built-in presets, by `builtin:<id>`: (name, text). Default is the shipped truekeys.ini;
 /// the others are its edits (editor::presets) applied to it.
 pub fn builtin_preset(id: &str) -> Option<(String, String)> {
-    let pid = id.strip_prefix("builtin:")?;
-    let p = crate::editor::presets::PRESETS.iter().find(|p| p.id == pid)?;
-    let default = crate::editor::doc::Doc::parse(crate::editor::default_ini());
-    let text = if pid == "default" { crate::editor::default_ini().to_string() } else { crate::editor::presets::apply(pid, &default, &default).ok()?.doc.text() };
+    let p = builtin_info(id)?;
+    let text = if p.id == "default" {
+        crate::editor::default_ini().to_string()
+    } else {
+        let default = crate::editor::doc::Doc::parse(crate::editor::default_ini());
+        crate::editor::presets::apply(p.id, &default, &default).ok()?.doc.text()
+    };
     Some((tr(p.label).to_string(), text))
+}
+
+#[test]
+fn built_in_menu_titles_match_the_applied_presets() {
+    let scratch = std::env::temp_dir().join(format!("truekeys-preset-names-{}", std::process::id()));
+    let mut shared = test_shared(&egui::Context::default(), &scratch);
+    for preset in crate::editor::presets::PRESETS {
+        let id = format!("builtin:{}", preset.id);
+        shared.settings.active_profile.clone_from(&id);
+        let (name, _) = builtin_preset(&id).unwrap();
+        assert_eq!(shared.active_preset(), Some((id, name, true)));
+    }
+    assert!(builtin_info("default").is_none());
+    assert!(builtin_info("builtin:unknown").is_none());
 }
 
 /// A centred column of at most `max_width`, scrolled when it doesn't fit.
@@ -419,7 +472,10 @@ impl App {
                     ui.add_space(8.0);
                 }
                 let folder = !self.shared.settings.game_folder.trim().is_empty();
-                if self.shared.running {
+                if self.shared.game.waiting() {
+                    theme::pill(ui, tr("Game running"), theme::WARN)
+                        .on_hover_text(tr("Waiting for game updates. This can happen during loading."));
+                } else if self.shared.game.running() {
                     theme::pill(ui, tr("Game running"), theme::GOOD).on_hover_text(tr("Saved changes go live in the game within a second."));
                 } else if folder {
                     theme::pill(ui, tr("Game closed"), theme::FAINT);
@@ -584,6 +640,224 @@ impl eframe::App for App {
     }
 }
 
+#[cfg(test)]
+fn test_shared(ctx: &egui::Context, scratch: &std::path::Path) -> Shared {
+    Shared {
+        data_dir: scratch.to_owned(), settings: data::Settings::default(),
+        profiles: Profiles::load(scratch), game: game::Presence::Closed, monitor: game::Monitor::default(),
+        last_poll: None, toasts: vec![], hotkeys: None, job: None, check_pending: false, last_outcome: None,
+        ini_generation: 0, ctx: ctx.clone(), show_install: false,
+    }
+}
+
+#[cfg(test)]
+mod queued_edits {
+    use super::*;
+    use crate::core::INI;
+    use std::{fs, path::Path};
+
+    const OLD: &str = "[native]\nSpace = JUMP\n";
+    const A: &str = "[native]\nQ = JUMP\n";
+    const B: &str = "[native]\nF = JUMP\n";
+
+    fn select(s: &mut Shared, folder: &Path) {
+        s.settings.game_folder = folder.display().to_string();
+        let ctx = s.ctx.clone();
+        s.tick(&ctx);
+    }
+
+    fn finish(s: &mut Shared) {
+        let start = Instant::now();
+        let ctx = s.ctx.clone();
+        while s.busy() {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+            s.tick(&ctx);
+        }
+    }
+
+    fn running(dir: &Path) {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join(INI), OLD).unwrap();
+        fs::write(dir.join(game::STATUS_FILE), "loads 1\n").unwrap();
+    }
+
+    #[test]
+    fn returning_to_a_closed_folder_flushes_only_its_own_native_edit() {
+        let root = std::env::temp_dir().join(format!("truekeys-two-folders-{}", std::process::id()));
+        let (a, b) = (root.join("a"), root.join("b"));
+        running(&a);
+        running(&b);
+        let ctx = egui::Context::default();
+        let mut s = test_shared(&ctx, &root);
+        select(&mut s, &a);
+        s.apply(A.into(), "first", None);
+        finish(&mut s);
+        assert_eq!(s.pending().as_deref(), Some(A));
+        select(&mut s, &b);
+        assert!(s.pending().is_none());
+        s.apply(B.into(), "second", None);
+        finish(&mut s);
+        assert_eq!(s.pending().as_deref(), Some(B));
+        assert_eq!(fs::read_to_string(a.join(INI)).unwrap(), OLD);
+        fs::remove_file(a.join(game::STATUS_FILE)).unwrap();
+        // A closed while B was selected, without another save or a same-folder exit.
+        select(&mut s, &a);
+        assert!(s.busy());
+        finish(&mut s);
+        assert_eq!(fs::read_to_string(a.join(INI)).unwrap(), A);
+        assert!(s.pending().is_none());
+        assert_eq!(fs::read_to_string(b.join(INI)).unwrap(), OLD);
+
+        // B's edit survives a restart in A and cannot be applied while B is running.
+        let mut reopened = test_shared(&ctx, &root);
+        reopened.settings = data::Settings::load(&root);
+        reopened.tick(&ctx);
+        assert!(!reopened.busy() && reopened.pending().is_none());
+        select(&mut reopened, &b);
+        assert!(!reopened.busy());
+        assert_eq!(reopened.pending().as_deref(), Some(B));
+        fs::remove_file(b.join(game::STATUS_FILE)).unwrap();
+        reopened.last_poll.as_mut().unwrap().0 -= Duration::from_secs(3);
+        reopened.tick(&ctx);
+        finish(&mut reopened);
+        assert_eq!(fs::read_to_string(b.join(INI)).unwrap(), B);
+        assert!(reopened.pending().is_none());
+        assert_eq!(fs::read_to_string(a.join(INI)).unwrap(), A);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn returning_while_another_worker_is_busy_retries_after_it_finishes() {
+        let root = std::env::temp_dir().join(format!("truekeys-busy-folders-{}", std::process::id()));
+        let (a, b) = (root.join("a"), root.join("b"));
+        running(&a);
+        running(&b);
+        let mut s = test_shared(&egui::Context::default(), &root);
+        select(&mut s, &a);
+        s.apply(A.into(), "first", None);
+        finish(&mut s);
+        select(&mut s, &b);
+        let (tx, rx) = std::sync::mpsc::channel();
+        s.job = Some(SaveJob { rx, profile: Some("other".into()), folder: s.settings.game_folder.clone() });
+        fs::remove_file(a.join(game::STATUS_FILE)).unwrap();
+        select(&mut s, &a);
+        assert!(s.busy() && s.pending().is_some());
+        tx.send(Outcome { label: "second".into(), ..Outcome::default() }).unwrap();
+        finish(&mut s);
+        assert_eq!(fs::read_to_string(a.join(INI)).unwrap(), A);
+        assert!(s.pending().is_none() && s.settings.active_profile.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_deferred_write_does_not_overwrite_an_external_change_or_recreate_a_removed_ini() {
+        for case in ["changed", "removed"] {
+            let root = std::env::temp_dir().join(format!("truekeys-queued-{case}-{}", std::process::id()));
+            running(&root);
+            let mut s = test_shared(&egui::Context::default(), &root);
+            select(&mut s, &root);
+            s.apply(A.into(), "first", None);
+            finish(&mut s);
+            let path = root.join(INI);
+            if case == "changed" {
+                fs::write(&path, B).unwrap();
+            } else {
+                fs::remove_file(&path).unwrap();
+            }
+            fs::remove_file(root.join(game::STATUS_FILE)).unwrap();
+            s.last_poll.as_mut().unwrap().0 -= Duration::from_secs(3);
+            select(&mut s, &root);
+            finish(&mut s);
+            assert!(s.last_outcome.as_ref().unwrap().error.is_some());
+            assert_eq!(s.pending().as_deref(), Some(A));
+            assert_eq!(fs::read_to_string(path).ok().as_deref(), (case == "changed").then_some(B));
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+}
+
+#[test]
+fn save_finishing_after_exit_rechecks_the_game_and_its_folder() {
+    use std::fs;
+    let ctx = egui::Context::default();
+    for (case, switch, restart) in [("exit", false, false), ("switch", true, false), ("restart", false, true)] {
+        let dir = std::env::temp_dir().join(format!("truekeys-late-{case}-{}", std::process::id()));
+        let other = dir.join("other");
+        fs::create_dir_all(&other).unwrap();
+        let mut shared = test_shared(&ctx, &dir);
+        shared.settings.game_folder = dir.to_string_lossy().into_owned();
+        fs::write(dir.join(crate::core::INI), "").unwrap();
+        let status = dir.join(game::STATUS_FILE);
+        fs::write(&status, "loads 1\n").unwrap();
+        shared.tick(&ctx);
+        assert!(shared.game.running());
+        let (tx, rx) = std::sync::mpsc::channel();
+        shared.job = Some(SaveJob { rx, profile: None, folder: shared.settings.game_folder.clone() });
+        fs::remove_file(&status).unwrap();
+        if switch {
+            shared.settings.game_folder = other.to_string_lossy().into_owned();
+        }
+        shared.last_poll.as_mut().unwrap().0 -= Duration::from_secs(3);
+        shared.tick(&ctx);
+        assert!(!shared.game.running() && shared.busy());
+
+        if restart {
+            fs::write(&status, "loads 2\n").unwrap();
+        }
+        let ini = "[native]\nQ = COVER\n";
+        tx.send(Outcome {
+            staged: Some(ini.into()), staged_base: Some(crate::hash::bytes(b"").unwrap()),
+            label: "test".into(), ..Outcome::default()
+        }).unwrap();
+        shared.tick(&ctx);
+        assert_eq!(shared.busy(), !switch && !restart);
+        assert_eq!(shared.game.running(), restart);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while shared.busy() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+            shared.tick(&ctx);
+        }
+        if switch {
+            // Even after restarting in the other folder, never send it the
+            // first game's deferred bindings.
+            let mut reopened = test_shared(&ctx, &dir);
+            reopened.settings = data::Settings::load(&dir);
+            reopened.tick(&ctx);
+            assert!(!reopened.busy() && reopened.pending().is_none());
+            reopened.settings.game_folder = dir.to_string_lossy().into_owned();
+            assert_eq!(reopened.pending().as_deref(), Some(ini));
+        }
+        assert!(!other.join(crate::core::INI).exists());
+        if switch || restart {
+            assert_eq!(fs::read_to_string(dir.join(crate::core::INI)).unwrap(), "");
+        } else {
+            assert_eq!(fs::read_to_string(dir.join(crate::core::INI)).unwrap(), ini);
+            assert!(shared.pending().is_none());
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn changing_game_folders_resets_live_status_without_an_exit_notification() {
+    use std::fs;
+    let ctx = egui::Context::default();
+    let scratch = std::env::temp_dir().join(format!("truekeys-switch-folder-{}", std::process::id()));
+    let other = scratch.join("other");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(scratch.join(game::STATUS_FILE), format!("{} 0000000000000001\n", game::LIVE_KEY)).unwrap();
+    let mut shared = test_shared(&ctx, &scratch);
+    shared.settings.game_folder = scratch.to_string_lossy().into_owned();
+    shared.tick(&ctx);
+    assert_eq!(shared.game.live(), Some(1));
+    shared.settings.game_folder = other.to_string_lossy().into_owned();
+    shared.tick(&ctx);
+    assert!(!shared.game.running() && shared.toasts.is_empty());
+    fs::remove_dir_all(scratch).unwrap();
+}
+
 #[cfg(all(windows, test))]
 mod language_rendering {
     use super::*;
@@ -604,9 +878,7 @@ mod language_rendering {
         let scratch = std::env::temp_dir().join(format!("truekeys-ui-zhcn-{}", std::process::id()));
         std::fs::create_dir(&scratch).unwrap();
         std::fs::write(scratch.join("truekeys.ini"), crate::editor::default_ini()).unwrap();
-        let mut shared = Shared { data_dir: scratch.clone(), settings: data::Settings::default(),
-            profiles: Profiles::load(&scratch), running: false, last_poll: None, toasts: vec![], hotkeys: None,
-            job: None, last_outcome: None, ini_generation: 0, was_running: None, ctx: ctx.clone(), show_install: false };
+        let mut shared = test_shared(&ctx, &scratch);
         let mut i = install::InstallTab::new();
         let mut b = bindings::BindingsTab::new();
         let mut s = settings::SettingsTab::default();

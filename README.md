@@ -60,7 +60,10 @@ The **Bindings** tab of the same app edits `truekeys.ini` for you. Pick a player
 a key to see all of it in the panel below, press **Change key** and then the new key, or drag one
 key onto another to swap them. **Save** writes the file (it backs up the old one first). While the
 game runs, saved changes go live within a second; changes to `[native]` keys wait until the game
-has closed and are written then, since changing those mid-game can crash it.
+has closed and are written then, since changing those mid-game can crash it. Each game folder has
+its own queue in `truekeys-data/pending`. If the game closes while another folder is selected,
+the editor checks the queue when you return. If the live file has changed outside the editor,
+the queued edit stays on disk for review.
 
 **Presets** are sets of bindings to switch between: the Preset menu on the Bindings tab, or a
 global hotkey such as `Alt+F2`, also while you play. Switching puts that preset in the game's
