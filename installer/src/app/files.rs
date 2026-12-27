@@ -6,26 +6,40 @@ use std::path::Path;
 /// (retried for a moment: on Windows a reader, such as the game reading truekeys.ini, can hold it
 /// briefly).
 pub fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::{ErrorKind, Write};
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let tmp = path.with_file_name(format!(".{name}.tmp-{}", std::process::id()));
-    std::fs::write(&tmp, data)?;
-    let mut last = None;
-    for i in 0..7u64 {
-        match std::fs::rename(&tmp, path) {
-            Ok(()) => return Ok(()),
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::PermissionDenied) || e.raw_os_error() == Some(32) => {
+    // A PID can be reused. Never truncate an existing file or follow a link at a staging name.
+    let base = format!(".{name}.tmp-{}", std::process::id());
+    let mut tmp = path.with_file_name(&base);
+    let mut suffix = 0;
+    let mut file = loop {
+        match std::fs::File::create_new(&tmp) {
+            Ok(file) => break file,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists && suffix < 32 => {
+                suffix += 1;
+                tmp = path.with_file_name(format!("{base}-{suffix}"));
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    let result = file.write_all(data);
+    drop(file);
+    result.and_then(|()| rename_with_retry(&tmp, path)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+fn rename_with_retry(tmp: &Path, path: &Path) -> std::io::Result<()> {
+    for i in 1..7u64 {
+        match std::fs::rename(tmp, path) {
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(32) => {
                 // 32: ERROR_SHARING_VIOLATION
-                last = Some(e);
-                std::thread::sleep(std::time::Duration::from_millis(120 * (i + 1)));
+                std::thread::sleep(std::time::Duration::from_millis(120 * i));
             }
-            Err(e) => {
-                last = Some(e);
-                break;
-            }
+            result => return result,
         }
     }
-    let _ = std::fs::remove_file(&tmp);
-    Err(last.unwrap_or_else(|| std::io::Error::other("rename failed")))
+    std::fs::rename(tmp, path)
 }
 
 /// Read at most one byte past the limit. Before replacing a file we must distinguish
