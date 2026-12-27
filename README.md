@@ -311,6 +311,10 @@ both programs are from this build. Normal manual editing still works with older 
   Set `car_throttle_start` and `car_throttle_end` in percent, and `car_throttle_time` and
   `car_throttle_decay` in seconds. An empty decay uses the ramp time. This applies to
   held `*level` car accelerator actions with `host_pad = auto` or `ignore`.
+- **Pressure washer:** hold aim (right mouse by default) and **U** while moving the
+  mouse to steer the nozzle. Use the usual attack button to spray. Release U to go
+  back to the normal camera. To change U, choose **Tool aim** in the editor or
+  set `aim_look_key` in `[options]` to a free key. Leave it blank to disable.
 - With a firearm in hand, tap the reload key (R by default) to reload. Hold it
   past the configured `hold_ms` threshold for a melee strike. A visible action
   prompt keeps its own timing. This only affects a shared reload and melee key.
