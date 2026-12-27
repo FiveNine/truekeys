@@ -501,6 +501,38 @@ fn strip_comment(line: &str) -> &str {
     }
 }
 
+/// A click used to reply must not turn into a fresh shot or aim press
+/// when the lock key is released first. Keep just that click until key-up.
+#[derive(Default)]
+pub struct ReplyButtons {
+    replying: u8,
+    blocked: u8,
+}
+
+impl ReplyButtons {
+    pub fn filter(&mut self, cfg: &Config, chain: &[usize], talking: bool, held: &mut Vec<u16>) {
+        if !talking && self.replying == 0 && self.blocked == 0 {
+            return;
+        }
+        let previous = core::mem::take(self);
+        held.retain(|&key| {
+            if !is_mouse_button(key) {
+                return true;
+            }
+            let bit = 1u8 << key;
+            let reply = talking && matches!(cfg.lookup_with_source(chain, key), Some(("talk", _)));
+            if previous.blocked & bit != 0 || (!reply && previous.replying & bit != 0) {
+                self.blocked |= bit;
+                return false;
+            }
+            if reply {
+                self.replying |= bit;
+            }
+            true
+        });
+    }
+}
+
 impl Config {
     /// The configuration in `text`, and one note per line not understood ("line N: why"). Lines
     /// not understood are left out; everything else still applies.
@@ -631,7 +663,63 @@ impl Config {
                 }
             }
         }
+        cfg.vehicle_replies();
         (cfg, notes)
+    }
+
+    /// Moving the native vehicle lock-on can separate it from the ordinary
+    /// interaction. Leave shared layouts and custom reply shortcuts alone.
+    fn vehicle_replies(&mut self) {
+        let Some(vehicle) = self.index("vehicle") else { return };
+        let mut locks = self.keybind.iter().filter(|(name, _)| name == "INTERACT_LOCKON_VEH");
+        let Some(&(_, key)) = locks.next() else { return };
+        if locks.next().is_some() || !self.has_section("talk") {
+            return;
+        }
+        let free = self.lookup(&self.chain("vehicle", false), key).is_none()
+            && self.keybind.iter().all(|(name, k)| *k != key || name == "INTERACT_LOCKON_VEH");
+        if free {
+            let interaction = |t: &Target| matches!(t.what, What::Key(k)
+                if self.keybind.iter().any(|(n, c)| n == "CONTEXT" && k == *c))
+                && !t.toggle && !t.tap && !t.hold && !t.short;
+            let binds = &self.sections[vehicle].binds;
+            let mut replies = binds.iter().enumerate().filter(|(_, (_, targets))| {
+                targets.iter().any(|t| matches!(&t.what, What::Layer(name) if name == "talk"))
+            });
+            if let Some((i, (old, route))) = replies.next() {
+                // Only split the pair whose first target is the shared interaction.
+                // Keep that shortcut on the old key, including in an aircraft.
+                if let [alias, layer] = route.as_slice() {
+                    if replies.next().is_none() && interaction(alias)
+                        && self.lookup(&self.chain("common", false), *old) == Some(&route[..1])
+                        && !layer.toggle && !layer.tap && !layer.hold && !layer.short
+                    {
+                        let binds = &mut self.sections[vehicle].binds;
+                        let layer = binds[i].1.split_off(1);
+                        binds.push((key, layer));
+                    }
+                }
+            } else if self.index("common").is_some_and(|i| self.sections[i].binds.iter().any(|(c, ts)| {
+                !self.binds_in("vehicle", *c) && matches!(ts.as_slice(), [t] if interaction(t))
+            })) {
+                // A split file can inherit interaction from [common].
+                let mut targets = Vec::new();
+                if parse_target("layer:talk", &[], &mut targets).is_ok() {
+                    self.sections[vehicle].binds.push((key, targets));
+                }
+            }
+        }
+        // An inherited reply layer must not take the pilot's mouse buttons.
+        let replies: Vec<_> = self.sections[vehicle].binds.iter().filter_map(|(key, ts)| {
+            ts.iter().any(|t| matches!(&t.what, What::Layer(n) if n == "talk")).then_some(*key)
+        }).collect();
+        for key in replies {
+            for state in ["heli", "plane"] {
+                if let Some(i) = self.index(state).filter(|_| !self.binds_in(state, key)) {
+                    self.sections[i].binds.push((key, Vec::new()));
+                }
+            }
+        }
     }
 
     fn option(&mut self, key: &str, value: &str) -> Result<(), String> {
@@ -924,6 +1012,14 @@ impl Config {
                 chain = self.with_layer(chain, n);
             }
         }
+    }
+
+    /// An aircraft passenger uses the passenger chain, unlike the pilot.
+    /// Leave explicit passenger controls alone.
+    pub fn inherited_reply(&self, chain: &[usize], key: u16) -> bool {
+        self.lookup_with_source(chain, key).is_some_and(|(section, targets)| {
+            section == "vehicle" && targets.iter().any(|t| matches!(&t.what, What::Layer(n) if n == "talk"))
+        })
     }
 
     /// The mouse button of `down` (held for the game now) that `key` would let go of by opening
@@ -1464,20 +1560,115 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
     }
 
     #[test]
-    fn vehicle_e_talks_and_g_honks() {
-        // In vehicles E locks on to a person (natively) and, held, makes the mouse buttons the
-        // replies; the horn is on G. One key each: the lock-on is off the Up arrow.
-        let (c, _) = Config::parse(include_str!("../../../config/truekeys.ini"));
+    fn a_reply_stays_used_until_that_button_is_released() {
+        let cfg = Config::parse(include_str!("../../../config/truekeys.ini")).0;
+        let car = cfg.chain("car", false);
+        let talk = cfg.with_layer(car.clone(), "talk");
+        let mut buttons = ReplyButtons::default();
+        for button in [1, 2] {
+            let mut held = alloc::vec![button];
+            buttons.filter(&cfg, &talk, true, &mut held);
+            assert_eq!(held, [button]);
+            for (chain, talking) in [(&car, false), (&talk, true), (&car, false)] {
+                let mut held = alloc::vec![button, 4, 0x45];
+                buttons.filter(&cfg, chain, talking, &mut held);
+                assert_eq!(held, [4, 0x45]);
+            }
+            buttons.filter(&cfg, &car, false, &mut Vec::new());
+            buttons.filter(&cfg, &car, false, &mut held);
+            assert_eq!(held, [button]);
+        }
+    }
+
+    fn moved_lock(key: &str) -> String {
+        include_str!("../../../config/truekeys.ini").replacen(
+            "E = INTERACT_LOCKON_VEH VEH_FLY_VERTICAL_FLIGHT_MODE",
+            &alloc::format!("E = VEH_FLY_VERTICAL_FLIGHT_MODE\n{key} = INTERACT_LOCKON_VEH"), 1,
+        )
+    }
+
+    #[test]
+    fn passenger_overrides_are_distinct_from_inherited_replies() {
+        let preset = moved_lock("O");
+        let cfg = Config::parse(&preset).0;
+        let chain = cfg.chain("passenger", false);
+        assert!(cfg.inherited_reply(&chain, key_code("O").unwrap()));
+        assert!(!cfg.inherited_reply(&chain, key_code("E").unwrap()));
+        let custom = preset.replace("[passenger : vehicle]", "[passenger : vehicle]\nO = layer:talk");
+        let cfg = Config::parse(&custom).0;
+        assert!(!cfg.inherited_reply(&cfg.chain("passenger", false), key_code("O").unwrap()));
+    }
+
+    #[test]
+    fn vehicle_replies_follow_a_single_native_remap_and_stay_out_of_aircraft() {
+        let preset = moved_lock("O");
+        let custom = moved_lock("F6");
+        let (cfg, notes) = Config::parse(&custom);
+        assert!(notes.is_empty(), "{notes:?}");
+        let key = |name| key_code(name).unwrap();
+        let replies = |cfg: &Config, state, k| cfg.with_held_layers(cfg.chain(state, false), &[], &[key(k)]).1;
+        for state in ["car", "passenger", "motorbike", "bicycle", "boat"] {
+            assert_eq!(replies(&cfg, state, "F6"), ["talk"], "{state}");
+            assert!(replies(&cfg, state, "O").is_empty());
+            assert!(replies(&cfg, state, "E").is_empty());
+        }
+        for state in ["plane", "heli", "foot", "menu"] {
+            assert!(replies(&cfg, state, "F6").is_empty());
+        }
+        let taxi = cfg.chain("passenger", false);
+        assert_eq!(cfg.talk_takes(&taxi, key("F6"), &[key("Mouse2")]), Some(key("Mouse2")));
+        let (manual, _) = Config::parse(&alloc::format!("{custom}\n[vehicle]\nK = layer:talk\n"));
+        assert_eq!(replies(&manual, "car", "K"), ["talk"]);
+        assert!(replies(&manual, "car", "F6").is_empty());
+        assert!(replies(&manual, "heli", "K").is_empty());
+        let (masked, _) = Config::parse(&alloc::format!("{custom}\n[vehicle]\nF6 =\n"));
+        assert!(replies(&masked, "car", "F6").is_empty());
+        let (none, _) = Config::parse(&preset.replace("O = INTERACT_LOCKON_VEH", "# removed"));
+        assert!(replies(&none, "car", "O").is_empty());
+    }
+
+    #[test]
+    fn keep_custom_vehicle_bindings_and_disabled_replies() {
+        let moved = moved_lock("O");
+        let old = "E = key:F22 layer:talk";
+        let layer = |text: &str, key| {
+            let cfg = Config::parse(text).0;
+            cfg.with_held_layers(cfg.chain("car", false), &[], &[key_code(key).unwrap()]).1
+        };
+        // An older split layout inherits the interaction from [common].
+        assert_eq!(layer(&moved.replace(old, ""), "O"), ["talk"]);
+        for line in ["E =", "E = key:F22", "E = key:F22 layer:talk key:G",
+                     "E = key:G layer:talk", "E = tap:key:F22 layer:talk"] {
+            assert!(layer(&moved.replace(old, line), "O").is_empty(), "{line}");
+        }
+        for extra in ["[native]\nK = INTERACT_LOCKON_VEH", "[native]\nO = VEH_HORN",
+                      "[vehicle]\nO =", "[vehicle]\nO = key:G", "[common]\nO = key:G"] {
+            let custom = alloc::format!("{moved}\n{extra}\n");
+            assert_eq!(layer(&custom, "E"), ["talk"], "{extra}");
+            assert!(layer(&custom, "O").is_empty(), "{extra}");
+        }
+    }
+
+    #[test]
+    fn moving_only_the_native_lock_keeps_the_original_interaction() {
+        let (c, _) = Config::parse(&moved_lock("O"));
         let on = |a: &str, k: &str| c.keybind.iter().any(|(n, kk)| n == a && *kk == key_code(k).unwrap());
-        assert!(on("INTERACT_LOCKON_VEH", "E") && !on("INTERACT_LOCKON_VEH", "Up"));
+        assert!(on("INTERACT_LOCKON_VEH", "O") && !on("INTERACT_LOCKON_VEH", "Up"));
+        assert!(!on("INTERACT_LOCKON_VEH", "E") && on("VEH_FLY_VERTICAL_FLIGHT_MODE", "E"));
         assert!(on("VEH_HORN", "G") && !on("VEH_HORN", "E"));
         let e = key_code("E").unwrap();
-        for state in ["car", "boat", "passenger"] {
-            let t = c.lookup(&c.chain(state, false), e).expect("E in a vehicle");
-            assert!(t.iter().any(|t| matches!(&t.what, What::Layer(n) if n == "talk")), "{state}");
+        let lock = key_code("O").unwrap();
+        for state in ["car", "motorbike", "bicycle", "boat", "passenger", "heli", "plane"] {
+            let chain = c.chain(state, false);
+            let t = c.lookup(&chain, e).expect("E in a vehicle");
+            assert_eq!(t.len(), 1, "{state}");
+            assert_eq!(t[0].what, What::Key(key_code("F22").unwrap()));
+            if !matches!(state, "heli" | "plane") {
+                assert_eq!(c.with_held_layers(chain, &[], &[lock]).1, ["talk"], "{state}");
+            }
         }
         for state in ["heli", "plane"] {
-            let has_talk = c.lookup(&c.chain(state, false), e).is_some_and(|t| t.iter().any(|t| matches!(&t.what, What::Layer(n) if n == "talk")));
+            let has_talk = c.lookup(&c.chain(state, false), lock).is_some_and(|t| t.iter().any(|t| matches!(&t.what, What::Layer(n) if n == "talk")));
             assert!(!has_talk, "{state}: no talk layer");
         }
         let g = key_code("G").unwrap();

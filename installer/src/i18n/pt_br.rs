@@ -617,7 +617,7 @@ pub(super) fn text(en: &str) -> &str {
         "Wheel tray left" => "Roda • bandeja esquerda",
         "Wheel tray right" => "Roda • bandeja direita",
         "Wheel up" => "Rolar para cima",
-        "While E is held in a vehicle next to someone: greet or taunt them." => "Em um veículo perto de alguém, segure E para cumprimentar ou provocar a pessoa.",
+        "Hold the vehicle lock-on key to greet or taunt someone." => "Segure a tecla de mirar em alguém no veículo para cumprimentar ou provocar a pessoa.",
         "While the aim key (right mouse) is held on foot. Keys not set here act as on foot." => "A pé, enquanto segura a tecla de mira (botão direito do mouse). As demais teclas mantêm as funções do modo a pé.",
         "While the vehicle / radio menu is open; keys not set here keep driving." => "Com o menu do veículo ou do rádio aberto, as demais teclas continuam controlando o veículo.",
         "While the weapon wheel key is held." => "Enquanto você segura a tecla do menu radial de armas.",
