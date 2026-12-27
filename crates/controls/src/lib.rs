@@ -754,12 +754,12 @@ mod game {
             crate::confine::after(hwnd, msg);
             return 1;
         }
-        if msg == host::os::WM_ACTIVATE {
-            camera::set_focused((wparam & 0xFFFF) != 0);
-        } else if msg == host::os::WM_SETFOCUS {
-            camera::set_focused(true);
-        } else if msg == host::os::WM_KILLFOCUS {
+        if msg == host::os::WM_KILLFOCUS || (msg == host::os::WM_ACTIVATE && wparam & 0xFFFF == 0) {
+            // The window can be back in front before the next step consumes this sample.
+            WHEEL.store(0, Ordering::Relaxed);
             camera::set_focused(false);
+        } else if msg == host::os::WM_SETFOCUS || msg == host::os::WM_ACTIVATE {
+            camera::set_focused(true);
         }
         // The raw-input thread sleeps during overlay mode. Only the original foreground
         // game window may latch an exit tap, never an unrelated window of this process.
