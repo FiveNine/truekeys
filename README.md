@@ -92,6 +92,12 @@ X11). PengVIn keeps the pointer hidden and locked to the window, so menus and th
 arrow: the item under truekeys' own pointer lights up as you move. PengVIn's keys for letting go of
 the mouse, F2 and the key left of 1, still work.
 
+On a German QWERTZ keyboard, if pressing Y triggers the binding for Z and vice versa, turn on
+**Swap Y and Z in PengVIn prompts** in **Settings** and click **Save** on **Bindings**
+(`pengvin_swap_yz_prompts = on` under `[options]` in `truekeys.ini`). Keep binding actions to the
+letters PengVIn reports. This changes only the in-game key labels for this preset on PengVIn.
+For example, a radar bound to Z will show Y. The option is off by default.
+
 ### VODKA
 
 [VODKA](https://github.com/skuza-oss/vodka) has a keyboard and mouse mode of its own (a pretend

@@ -1005,7 +1005,7 @@ mod game {
             };
             // A short-lived read failure should retry the same file on the next check.
             self.cfg_stamp = stamp;
-            let (mut cfg, notes) = Config::parse(&text);
+            let (mut cfg, notes) = Config::parse_for_host(&text, host::native::on());
             self.log.set_enabled(cfg.log || cfg.log_reads);
             for n in &notes {
                 let l = alloc::format!("CONFIG {INI} {n}");
@@ -2214,8 +2214,8 @@ mod game {
             }
         }
         if now >= k.note_until && k.pressure_note.due(world, state != "menu", now) && k.cfg.pressure_note {
-            if let Some(key) = k.cfg.pressure_key {
-                let text = crate::toast::text(&config::key_name(key));
+            if let Some(label) = k.cfg.pressure_label() {
+                let text = crate::toast::text(&label);
                 // SAFETY: the supported image is mapped at `base`; this is the per-frame step.
                 match unsafe { crate::toast::post(base, &text) } {
                     Ok(true) => {
@@ -3302,7 +3302,7 @@ mod game {
 
         // The pressure meter: on screen while it is open; its level for the action reads.
         {
-            let (level, key) = (k.throttle, k.cfg.pressure_key.map(config::key_name).unwrap_or_default());
+            let (level, key) = (k.throttle, k.cfg.pressure_label().unwrap_or_default());
             let mut lines: Vec<String> = Vec::new();
             let both = triggers_held == [true; 2];
             let picture = |w: f32, h: f32| match split {

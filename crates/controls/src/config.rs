@@ -268,6 +268,8 @@ pub struct Config {
     pub pressure_counts: f32,
     /// Show the game's toast about the pressure key on each load into the world (toast.rs).
     pub pressure_note: bool,
+    /// PengVIn can report the opposite letter for Y and Z on QWERTZ.
+    pengvin_swap_yz_prompts: bool,
     /// The game runs under VODKA (set by the installer's VODKA option): its own keyboard and
     /// mouse mode is switched off in the bindings file it uses (vodka.rs).
     pub vodka: bool,
@@ -316,7 +318,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { sections: Vec::new(), aim_key: None, tap_ms: 120, hold_ms: 220, wheel_ms: 120, wheel_gap_ms: 130, host_pad: HostPad::Auto, log: false, log_reads: false, pressure_key: Some(0xA4), pressure_counts: 500.0, pressure_note: true, vodka: false, overlay_key: None, pressure_actions: Vec::new(), car_throttle: Default::default(), map_pan_speed: 600.0, map_cursor_speed: 1.0, map_click_slop: 30, write_watch: false, map_drag_invert: false, map_wheel_invert: false, write_actions: Vec::new(), snap_action: None, caller_action: None, watch_action: None, scan_action: None, rebind: Vec::new(), memscan_action: None, rebind_copy: Vec::new(), native_actions: Vec::new(), keybind: Vec::new(), kinds: Vec::new(), mouse: Mouse::default() }
+        Config { sections: Vec::new(), aim_key: None, tap_ms: 120, hold_ms: 220, wheel_ms: 120, wheel_gap_ms: 130, host_pad: HostPad::Auto, log: false, log_reads: false, pressure_key: Some(0xA4), pressure_counts: 500.0, pressure_note: true, pengvin_swap_yz_prompts: false, vodka: false, overlay_key: None, pressure_actions: Vec::new(), car_throttle: Default::default(), map_pan_speed: 600.0, map_cursor_speed: 1.0, map_click_slop: 30, write_watch: false, map_drag_invert: false, map_wheel_invert: false, write_actions: Vec::new(), snap_action: None, caller_action: None, watch_action: None, scan_action: None, rebind: Vec::new(), memscan_action: None, rebind_copy: Vec::new(), native_actions: Vec::new(), keybind: Vec::new(), kinds: Vec::new(), mouse: Mouse::default() }
     }
 }
 
@@ -502,6 +504,27 @@ fn strip_comment(line: &str) -> &str {
 }
 
 impl Config {
+    /// Both the controls and the icon renderer read the same file, even on other hosts.
+    pub fn parse_for_host(text: &str, pengvin: bool) -> (Config, Vec<String>) {
+        let (mut cfg, notes) = Self::parse(text);
+        cfg.pengvin_swap_yz_prompts &= pengvin;
+        (cfg, notes)
+    }
+
+    /// The label to draw after resolving a binding. Inputs and aliases keep the host's codes.
+    pub fn prompt_key(&self, key: u16) -> u16 {
+        match (self.pengvin_swap_yz_prompts, key) {
+            (true, 0x59) => 0x5A,
+            (true, 0x5A) => 0x59,
+            _ => key,
+        }
+    }
+
+    /// The label shared by the pressure meter and its help message.
+    pub fn pressure_label(&self) -> Option<String> {
+        self.pressure_key.map(|key| key_name(self.prompt_key(key)))
+    }
+
     /// The configuration in `text`, and one note per line not understood ("line N: why"). Lines
     /// not understood are left out; everything else still applies.
     pub fn parse(text: &str) -> (Config, Vec<String>) {
@@ -660,6 +683,13 @@ impl Config {
                     "on" => true,
                     "off" => false,
                     _ => return Err(alloc::format!("pressure_note: expected on or off, not {value}")),
+                }
+            }
+            "pengvin_swap_yz_prompts" => {
+                self.pengvin_swap_yz_prompts = match value.to_ascii_lowercase().as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(alloc::format!("pengvin_swap_yz_prompts: expected on or off, not {value}")),
                 }
             }
             "vodka" => {
@@ -1232,6 +1262,21 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
         assert_eq!(custom.map_pan_keys(), [90, 83, 81, 68].map(Some));
         let (reserved, _) = Config::parse(&alloc::format!("{text}Q = key:F13\n"));
         assert_eq!(reserved.map_pan_keys(), [Some(90), Some(83), None, Some(68)]);
+    }
+
+    #[test]
+    fn pengvin_yz_only_changes_two_prompt_labels() {
+        for (value, pengvin, enabled) in [("on", true, true), ("off", true, false), ("on", false, false), ("bad", true, false)] {
+            let text = alloc::format!("[options]\npressure_key = Y\npengvin_swap_yz_prompts = {value}\n");
+            let (cfg, notes) = Config::parse_for_host(&text, pengvin);
+            assert_eq!(notes.len(), usize::from(value == "bad"));
+            assert_eq!(cfg.pressure_key, Some(0x59));
+            assert_eq!(cfg.pressure_label().as_deref(), Some(if enabled { "Z" } else { "Y" }));
+            for key in 0..=WHEEL_DOWN {
+                assert_eq!(cfg.prompt_key(key) != key, enabled && matches!(key, 0x59 | 0x5A));
+                assert_eq!(cfg.prompt_key(cfg.prompt_key(key)), key);
+            }
+        }
     }
 
     #[test]

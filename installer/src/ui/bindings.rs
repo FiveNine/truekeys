@@ -1800,6 +1800,16 @@ impl BindingsTab {
                         ed.edit(shared, |d| ops::set_option(d, "options", "log", val));
                     }
                 });
+                #[cfg(not(windows))]
+                {
+                    let key = "pengvin_swap_yz_prompts";
+                    let mut swap = ed.model.option(key).is_some_and(|v| v.eq_ignore_ascii_case("on"));
+                    theme::row(ui, tr("Swap Y and Z in PengVIn prompts"), Some(tr("For QWERTZ if Y triggers Z. Only labels change.")), |ui| {
+                        if theme::toggle(ui, &mut swap).changed() {
+                            ed.edit(shared, |d| ops::set_option(d, "options", key, if swap { "on" } else { "off" }));
+                        }
+                    });
+                }
             });
             theme::card().show(&mut cols[1], |ui| {
                 ui.set_width(ui.available_width());
