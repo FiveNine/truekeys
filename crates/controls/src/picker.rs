@@ -7,7 +7,7 @@ pub fn cancel_held(cfg: &Config, held: &[u16]) -> bool {
     !held.is_empty() && cfg.keybind.iter().any(|(action, key)| action == "GAME_MENU_CANCEL" && held.contains(key))
 }
 
-/// The picker stays on foot. Borrow only the menu wheel while it owns the selection.
+/// A picker or car shop uses foot bindings. Borrow only the menu wheel while a list is open.
 pub fn route<'a>(cfg: &'a Config, code: u16, open: bool, targets: Option<&'a [Target]>) -> Option<&'a [Target]> {
     let original = targets?;
     if open && matches!(code, WHEEL_UP | WHEEL_DOWN)
@@ -31,6 +31,22 @@ mod tests {
 
     fn wheel_targets<'a>(cfg: &'a Config, chain: &[usize], code: u16, open: bool) -> Option<&'a [Target]> {
         route(cfg, code, open, cfg.lookup(chain, code))
+    }
+
+    #[test]
+    fn a_car_shop_can_scroll_while_keeping_foot_navigation_and_custom_wheel_keys() {
+        let stock = include_str!("../../../config/truekeys.ini");
+        let (cfg, notes) = Config::parse(stock);
+        assert!(notes.is_empty());
+        let foot = cfg.chain("foot", false);
+        for (wheel, key) in [(WHEEL_UP, "Up"), (WHEEL_DOWN, "Down")] {
+            let menu = wheel_targets(&cfg, &foot, wheel, true).unwrap();
+            assert_eq!(menu.len(), 1);
+            assert_eq!(menu[0].what, What::Key(crate::config::key_code(key).unwrap()));
+        }
+        let custom = Config::parse(&stock.replace("WheelDown = weapon:next", "WheelDown = key:J")).0;
+        let foot = custom.chain("foot", false);
+        assert_eq!(wheel_targets(&custom, &foot, WHEEL_DOWN, true), custom.lookup(&foot, WHEEL_DOWN));
     }
 
     #[test]

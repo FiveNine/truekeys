@@ -473,6 +473,7 @@ mod game {
         talk_shut: Vec<u16>,
         picker_open: bool,
         picker_scan_at: u64,
+        car_list: bool,
         key_taps: Vec<(u16, u64, u64)>,
         /// Settings `<` / `>` and slider steps still to press (menu.rs), and when the next may go.
         shop_hints: (bool, bool),
@@ -2423,7 +2424,7 @@ mod game {
             k.shop_hints = (false, false);
             k.shop_throttle_key = None;
             k.shop_scan_at = 0;
-        } else if q_pressed || now >= k.shop_scan_at {
+        } else if q_pressed || (state == "car" && wheel != 0) || now >= k.shop_scan_at {
             let open = crate::menu::shop_open(base);
             k.shop_throttle_key = if open && state == "car" && (action_active(base, 0x0A5) || action_active(base, 0x125)) {
                 k.cfg.menu_extra_alias() // VEH_ACCELERATE / VEH_CAR_ACCELERATE asked for
@@ -2462,6 +2463,11 @@ mod game {
             k.picker_open = picker_is_active(base);
             k.picker_scan_at = now + 80;
         }
+        // A car shop borrows the foot controls. Use only the menu wheel
+        // while the shop HUD accepts a choice, not for a feed dialog.
+        let car_list = world && state == "car" && !pad_mode && shop_accept;
+        let car_list_was = core::mem::replace(&mut k.car_list, car_list);
+        let list_open = k.picker_open || car_list;
         let phone_click = held.contains(&0x01);
         if !phone_here {
             k.phone_accept_until = 0;
@@ -2633,12 +2639,13 @@ mod game {
         // The radio menu's episode list has a section of its own (radiomenu.rs).
         let radio = layers.iter().any(|n| n == "radio");
         hooks::learn::set_tracking(hooks::learn::RADIO_READS, radio);
-        let left_list = picker_was && !k.picker_open;
+        let left_list = (picker_was && !k.picker_open) || (car_list_was && !car_list);
+        let entered_list = (!picker_was && k.picker_open) || (!car_list_was && car_list);
         // Scroll notches still waiting when the menu closes were for the menu: they don't switch
         // weapons after it.
         if (core::mem::replace(&mut k.radio_was, radio) && !radio) || left_list {
             crate::discard_old_wheel(0, &mut held, &mut k.wheel_queue, &mut k.wheel_until, &mut k.wheel_next);
-        } else if wheel_pending && !picker_was && k.picker_open {
+        } else if wheel_pending && entered_list {
             // A pending weapon step must not move a newly opened picker.
             crate::discard_old_wheel(wheel, &mut held, &mut k.wheel_queue, &mut k.wheel_until, &mut k.wheel_next);
         }
@@ -2799,7 +2806,7 @@ mod game {
                     }
                 }
             }
-            let Some(targets) = crate::picker::route(&k.cfg, code, k.picker_open,
+            let Some(targets) = crate::picker::route(&k.cfg, code, list_open,
                 k.interaction_presses.lookup(&k.cfg, &chain, code)) else { continue };
             if skip_alias == Some(code) && k.cfg.lookup_with_source(&chain, code)
                 .is_some_and(|(source, _)| source == "melee")
@@ -2872,7 +2879,7 @@ mod game {
             focus.is_some(),
             &tap_hold_held,
             |c| k.down.get(&c).copied().unwrap_or(false),
-            |c| crate::picker::route(&k.cfg, c, k.picker_open,
+            |c| crate::picker::route(&k.cfg, c, list_open,
                 k.interaction_presses.lookup(&k.cfg, &chain, c)),
         );
         for t in &tap_hold_step.held {
@@ -4182,6 +4189,7 @@ mod game {
                 talk_shut: Vec::new(),
                 picker_open: false,
                 picker_scan_at: 0,
+                car_list: false,
                 key_taps: Vec::new(),
                 shop_hints: (false, false),
                 shop_scan_at: 0,
