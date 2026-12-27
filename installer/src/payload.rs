@@ -19,7 +19,7 @@ pub fn standin() -> Result<&'static [u8], String> {
 
 #[cfg(windows)]
 fn load() -> Result<Vec<u8>, String> {
-    let exe = std::env::current_exe().map_err(|e| format!("can't find the installer's own folder: {e}"))?;
+    let exe = std::env::current_exe().map_err(|e| tr_format!("can't find the installer's own folder: {e}", e = e))?;
     let path = exe.with_file_name(STANDIN_FILE);
     let missing = || {
         format!(

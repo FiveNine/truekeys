@@ -28,11 +28,31 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
     Err(last.unwrap_or_else(|| std::io::Error::other("rename failed")))
 }
 
-/// The file's text, with `\0`-free UTF-8 (lossy) and a size limit; None when missing.
-pub fn read_text(path: &Path) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
-    if bytes.len() > 4 << 20 {
-        return None;
+/// Read at most one byte past the limit. Before replacing a file we must distinguish
+/// an absent file from a read error or a partial document.
+fn read_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::{Error, ErrorKind, Read};
+    const MAX: usize = 4 << 20;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?.take((MAX + 1) as u64).read_to_end(&mut bytes)?;
+    if bytes.len() > MAX {
+        return Err(Error::new(ErrorKind::InvalidData, "file exceeds 4 MiB"));
     }
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    Ok(bytes)
+}
+
+/// A save, restore or preset import must never write replacement characters
+/// over a file we cannot decode. Embedded NULs can indicate UTF-16.
+pub fn read_checked(path: &Path) -> std::io::Result<String> {
+    use std::io::{Error, ErrorKind};
+    let bytes = read_bytes(path)?;
+    if bytes.contains(&0) {
+        return Err(Error::new(ErrorKind::InvalidData, "expected UTF-8 without NUL bytes"));
+    }
+    String::from_utf8(bytes).map_err(|e| Error::new(ErrorKind::InvalidData, e))
+}
+
+/// Read-only previews can still show as much of an old file as possible.
+pub fn read_text(path: &Path) -> Option<String> {
+    Some(String::from_utf8_lossy(&read_bytes(path).ok()?).into_owned())
 }

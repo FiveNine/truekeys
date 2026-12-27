@@ -14,6 +14,7 @@
 //! VODKA (a larp-based host) has its own keyboard and mouse mode, switched off with one line of its
 //! bindings file; `vodka = on` in truekeys.ini has the plug-in check the file VODKA uses (vodka.rs).
 
+use crate::i18n::tr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -197,8 +198,8 @@ fn install_pengvin(dir: &Path, st: &Status, config: Option<&Path>, log: &mut Vec
     let dll = payload::pengvin()?;
     match st.runtime {
         Loader::Original => {
-            fs::rename(&slot, &original).map_err(|e| format!("keeping the game's {RUNTIME}: {e}"))?;
-            log.push(format!("PengVIn: kept the game's {RUNTIME} as {RUNTIME_ORIGINAL}"));
+            fs::rename(&slot, &original).map_err(|e| tr_format!("keeping the game's {RUNTIME}: {e}", RUNTIME = RUNTIME, e = e))?;
+            log.push(tr_format!("PengVIn: kept the game's {RUNTIME} as {RUNTIME_ORIGINAL}", RUNTIME = RUNTIME, RUNTIME_ORIGINAL = RUNTIME_ORIGINAL));
         }
         Loader::Truekeys { .. } | Loader::Missing if st.runtime_kept => {}
         _ => {
@@ -212,12 +213,12 @@ fn install_pengvin(dir: &Path, st: &Status, config: Option<&Path>, log: &mut Vec
         if !slot.exists() {
             let _ = fs::rename(&original, &slot);
         }
-        return Err(format!("writing truekeys for PengVIn: {e}"));
+        return Err(tr_format!("writing truekeys for PengVIn: {e}", e = e));
     }
-    log.push(format!("PengVIn: truekeys is in ({RUNTIME})"));
+    log.push(tr_format!("PengVIn: truekeys is in ({RUNTIME})", RUNTIME = RUNTIME));
     match config {
         Some(c) => pengvin::switch_off(c, log),
-        None => Err("PengVIn: no home folder to find its config.toml in; put keyboard_mouse = false under [input] there by hand".into()),
+        None => Err(tr("PengVIn: no home folder to find its config.toml in; put keyboard_mouse = false under [input] there by hand").into()),
     }
 }
 
@@ -235,8 +236,8 @@ fn uninstall_pengvin(dir: &Path, st: &Status, config: Option<&Path>, log: &mut V
             ));
         }
         // Over ours in one step.
-        fs::rename(&original, &slot).map_err(|e| format!("putting the game's {RUNTIME} back: {e}"))?;
-        log.push(format!("PengVIn: removed truekeys; the game's {RUNTIME} is back"));
+        fs::rename(&original, &slot).map_err(|e| tr_format!("putting the game's {RUNTIME} back: {e}", RUNTIME = RUNTIME, e = e))?;
+        log.push(tr_format!("PengVIn: removed truekeys; the game's {RUNTIME} is back", RUNTIME = RUNTIME));
     }
     config.map_or(Ok(()), |c| pengvin::switch_back(c, log))
 }
@@ -246,19 +247,19 @@ fn uninstall_pengvin(dir: &Path, st: &Status, config: Option<&Path>, log: &mut V
 /// folder has it. `on_vodka`: the same for VODKA. `log` gets a line per step.
 pub fn install(dir: &Path, on_pengvin: Option<bool>, on_vodka: Option<bool>, config: Option<&Path>, log: &mut Vec<String>) -> Result<(), String> {
     let err = |what: &str, e: std::io::Error| format!("{what}: {e}");
-    let st = inspect(dir).map_err(|e| err("reading the folder", e))?;
+    let st = inspect(dir).map_err(|e| err(tr("reading the folder"), e))?;
     let Some(game) = &st.game else {
-        return Err("no supported game exe in this folder (truekeys supports one build; see the README)".into());
+        return Err(tr("no supported game exe in this folder (truekeys supports one build; see the README)").into());
     };
     // Before anything in the folder changes: the DLL to put in (on Windows, the file beside the installer).
     let standin = payload::standin()?;
-    log.push(format!("game: {} (supported build)", file_name(game)));
+    log.push(tr_format!("game: {} (supported build)", file_name(game)));
     let loader = dir.join(LOADER);
     let original = dir.join(LOADER_ORIGINAL);
     match st.loader {
         Loader::Original => {
-            fs::rename(&loader, &original).map_err(|e| err("keeping the game's FidelityFX loader", e))?;
-            log.push(format!("kept the game's {LOADER} as {LOADER_ORIGINAL}"));
+            fs::rename(&loader, &original).map_err(|e| err(tr("keeping the game's FidelityFX loader"), e))?;
+            log.push(tr_format!("kept the game's {LOADER} as {LOADER_ORIGINAL}", LOADER = LOADER, LOADER_ORIGINAL = LOADER_ORIGINAL));
         }
         Loader::Truekeys { .. } | Loader::Missing => {
             if !st.original_kept {
@@ -273,31 +274,31 @@ pub fn install(dir: &Path, on_pengvin: Option<bool>, on_vodka: Option<bool>, con
             ));
         }
     }
-    write_file(&loader, standin).map_err(|e| err("writing truekeys", e))?;
+    write_file(&loader, standin).map_err(|e| err(tr("writing truekeys"), e))?;
     log.push(format!(
         "{} truekeys ({LOADER})",
         match st.loader {
-            Loader::Truekeys { current: true } => "reinstalled",
-            Loader::Truekeys { current: false } => "updated",
-            _ => "installed",
+            Loader::Truekeys { current: true } => tr("reinstalled"),
+            Loader::Truekeys { current: false } => tr("updated"),
+            _ => tr("installed"),
         }
     ));
-    write_file(&dir.join(LIBRARY), payload::LIBRARY).map_err(|e| err("writing the icon library", e))?;
-    log.push(format!("wrote the key icons ({LIBRARY})"));
+    write_file(&dir.join(LIBRARY), payload::LIBRARY).map_err(|e| err(tr("writing the icon library"), e))?;
+    log.push(tr_format!("wrote the key icons ({LIBRARY})", LIBRARY = LIBRARY));
     let ini_path = dir.join(INI);
     if !ini_path.is_file() {
-        write_file(&ini_path, payload::INI.as_bytes()).map_err(|e| err("writing truekeys.ini", e))?;
-        log.push(format!("wrote the default bindings ({INI})"));
+        write_file(&ini_path, payload::INI.as_bytes()).map_err(|e| err(tr("writing truekeys.ini"), e))?;
+        log.push(tr_format!("wrote the default bindings ({INI})", INI = INI));
     } else {
-        let user = fs::read_to_string(&ini_path).map_err(|e| err("reading truekeys.ini", e))?;
+        let user = fs::read_to_string(&ini_path).map_err(|e| err(tr("reading truekeys.ini"), e))?;
         match ini::upgrade(&user, payload::INI, payload::PREVIOUS_INIS) {
-            ini::Outcome::Current => log.push(format!("{INI}: up to date")),
+            ini::Outcome::Current => log.push(tr_format!("{INI}: up to date", INI = INI)),
             ini::Outcome::Upgraded { text, from, kept } => {
                 let backup = backup_name(&ini_path);
-                fs::copy(&ini_path, &backup).map_err(|e| err("saving the old truekeys.ini", e))?;
-                write_file(&ini_path, text.as_bytes()).map_err(|e| err("writing truekeys.ini", e))?;
+                fs::copy(&ini_path, &backup).map_err(|e| err(tr("saving the old truekeys.ini"), e))?;
+                write_file(&ini_path, text.as_bytes()).map_err(|e| err(tr("writing truekeys.ini"), e))?;
                 let n: usize = kept.iter().map(|(_, k)| k.len()).sum();
-                let yours = if n == 0 { "no changes of yours to keep".to_string() } else { format!("kept your changes to {n} key(s)") };
+                let yours = if n == 0 { tr("no changes of yours to keep").to_string() } else { tr_format!("kept your changes to {n} key(s)", n = n) };
                 log.push(format!(
                     "{INI}: brought up to the new defaults (it started from {from}); {yours}; the old file is {}",
                     file_name(&backup)
@@ -318,18 +319,18 @@ pub fn install(dir: &Path, on_pengvin: Option<bool>, on_vodka: Option<bool>, con
     // VODKA: after the bindings file is there and upgraded (the option is one of its lines).
     let vodka_on = on_vodka.unwrap_or(st.vodka);
     if vodka_on || st.vodka {
-        let user = fs::read_to_string(&ini_path).map_err(|e| err("reading truekeys.ini", e))?;
+        let user = fs::read_to_string(&ini_path).map_err(|e| err(tr("reading truekeys.ini"), e))?;
         let set = vodka::set_ini(&user, vodka_on);
         if set != user {
-            write_file(&ini_path, set.as_bytes()).map_err(|e| err("writing truekeys.ini", e))?;
+            write_file(&ini_path, set.as_bytes()).map_err(|e| err(tr("writing truekeys.ini"), e))?;
         }
     }
     if vodka_on {
         vodka::switch_off_in(dir, log)?;
-        log.push(format!("VODKA: set up ({INI}: vodka = on)"));
+        log.push(tr_format!("VODKA: set up ({INI}: vodka = on)", INI = INI));
     } else if st.vodka {
         vodka::switch_back_in(dir, log)?;
-        log.push(format!("VODKA: no longer set up ({INI}: vodka = off)"));
+        log.push(tr_format!("VODKA: no longer set up ({INI}: vodka = off)", INI = INI));
     }
     #[cfg(not(windows))]
     if on_pengvin.unwrap_or(st.pengvin()) {
@@ -339,7 +340,7 @@ pub fn install(dir: &Path, on_pengvin: Option<bool>, on_vodka: Option<bool>, con
     }
     #[cfg(windows)]
     let _ = (on_pengvin, config);
-    log.push(format!("done: start {} with your host as usual", file_name(game)));
+    log.push(tr_format!("done: start {} with your host as usual", file_name(game)));
     Ok(())
 }
 
@@ -348,10 +349,10 @@ pub fn install(dir: &Path, on_pengvin: Option<bool>, on_vodka: Option<bool>, con
 /// patched copies. Each step is tried even when one before it failed; the first failure is returned.
 pub fn uninstall(dir: &Path, config: Option<&Path>, log: &mut Vec<String>) -> Result<(), String> {
     let err = |what: &str, e: std::io::Error| format!("{what}: {e}");
-    let st = inspect(dir).map_err(|e| err("reading the folder", e))?;
+    let st = inspect(dir).map_err(|e| err(tr("reading the folder"), e))?;
     let mut first: Option<String> = None;
     let mut fail = |e: String, log: &mut Vec<String>| {
-        log.push(format!("failed: {e}"));
+        log.push(tr_format!("failed: {e}", e = e));
         first.get_or_insert(e);
     };
     let loader = dir.join(LOADER);
@@ -365,10 +366,10 @@ pub fn uninstall(dir: &Path, config: Option<&Path>, log: &mut Vec<String>) -> Re
         ),
         // Over ours in one step.
         Loader::Truekeys { .. } | Loader::Missing if st.original_kept => match fs::rename(&original, &loader) {
-            Ok(()) => log.push(format!("removed truekeys; the game's {LOADER} is back")),
-            Err(e) => fail(err("putting the game's FidelityFX loader back", e), log),
+            Ok(()) => log.push(tr_format!("removed truekeys; the game's {LOADER} is back", LOADER = LOADER)),
+            Err(e) => fail(err(tr("putting the game's FidelityFX loader back"), e), log),
         },
-        _ => log.push("truekeys isn't installed here (the game's FidelityFX loader is as it was)".into()),
+        _ => log.push(tr("truekeys isn't installed here (the game's FidelityFX loader is as it was)").into()),
     }
     if let Err(e) = uninstall_pengvin(dir, &st, config, log) {
         fail(e, log);
@@ -379,10 +380,10 @@ pub fn uninstall(dir: &Path, config: Option<&Path>, log: &mut Vec<String>) -> Re
     }
     for p in st.patched_copies.iter().chain(&st.files) {
         match fs::remove_file(p) {
-            Ok(()) if st.patched_copies.contains(p) => log.push(format!("removed {} (an older truekeys install)", file_name(p))),
-            Ok(()) => log.push(format!("removed {}", file_name(p))),
+            Ok(()) if st.patched_copies.contains(p) => log.push(tr_format!("removed {} (an older truekeys install)", file_name(p))),
+            Ok(()) => log.push(tr_format!("removed {}", file_name(p))),
             Err(e) => fail(
-                err(&format!("removing {} (is the game still running?)", file_name(p)), e),
+                err(&tr_format!("removing {} (is the game still running?)", file_name(p)), e),
                 log,
             ),
         }

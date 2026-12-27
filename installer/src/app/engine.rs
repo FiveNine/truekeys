@@ -5,10 +5,11 @@
 //! atomic; after a live write the app waits for truekeys to say how it read the file, and puts the
 //! old one back if truekeys reports problem lines (when that option is on).
 
+use crate::i18n::tr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::files::{atomic_write, read_text};
+use super::files::{atomic_write, read_checked};
 use super::game::{self, Verdict};
 use super::backups;
 use crate::editor::swap;
@@ -18,6 +19,8 @@ use crate::editor::swap;
 pub struct Request {
     pub folder: PathBuf,
     pub text: String,
+    /// A bindings preset, as opposed to a literal file restore or a direct edit.
+    pub preset: bool,
     /// What the change is ("Bindings", a profile's name, "Backup"): in backups' names and notes.
     pub label: String,
     pub running: bool,
@@ -50,28 +53,28 @@ impl Outcome {
             return (format!("{n}: {e}"), false);
         }
         if !self.changed && self.staged.is_none() {
-            return (format!("{n}: already in place."), true);
+            return (tr_format!("{n}: already in place.", n = n), true);
         }
         if self.rolled_back {
             let first = match &self.verdict {
                 Some(Verdict::Problems(notes)) => notes.first().map(|s| format!(" ({s})")).unwrap_or_default(),
                 _ => String::new(),
             };
-            return (format!("{n}: truekeys found problems in the new file, so the old one was put back{first}."), false);
+            return (tr_format!("{n}: truekeys found problems in the new file, so the old one was put back{first}.", n = n, first = first), false);
         }
         let waiting = self.native_added.len() + self.native_removed.len();
         let mut t = match (&self.staged, self.verdict.is_some()) {
-            (Some(_), _) => format!("{n}: saved. {waiting} native key change{} wait{} until the game closes.", plural(waiting), if waiting == 1 { "s" } else { "" }),
-            (None, true) => format!("{n}: saved and live in the game."),
-            (None, false) => format!("{n}: saved."),
+            (Some(_), _) => tr_format!("{n}: saved. {waiting} native key change{} wait{} until the game closes.", plural(waiting), if waiting == 1 { "s" } else { "" }, n = n, waiting = waiting),
+            (None, true) => tr_format!("{n}: saved and live in the game.", n = n),
+            (None, false) => tr_format!("{n}: saved.", n = n),
         };
         match &self.verdict {
-            Some(Verdict::Clean) => t.push_str(" truekeys read it with no problems."),
+            Some(Verdict::Clean) => t.push_str(tr(" truekeys read it with no problems.")),
             Some(Verdict::Problems(notes)) => {
-                t.push_str(&format!(" truekeys reported {} problem line{}.", notes.len(), plural(notes.len())));
+                t.push_str(&tr_format!(" truekeys reported {} problem line{}.", notes.len(), plural(notes.len())));
                 return (t, false);
             }
-            Some(Verdict::NoAnswer) => t.push_str(" truekeys didn't confirm it yet."),
+            Some(Verdict::NoAnswer) => t.push_str(tr(" truekeys didn't confirm it yet.")),
             None => {}
         }
         (t, true)
@@ -87,8 +90,28 @@ fn plural(n: usize) -> &'static str {
 pub fn apply(req: &Request) -> Outcome {
     let mut out = Outcome { label: req.label.clone(), ..Default::default() };
     let ini = req.folder.join(crate::core::INI);
-    let current = read_text(&ini);
-    let plan = swap::plan_swap(current.as_deref(), &req.text, req.running);
+    // A failed read must never bypass backup or cause the preset to supply the
+    // host or live [native] bindings. Only a closed game can start a fresh file.
+    let current = match read_checked(&ini) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !req.running => None,
+        Err(e) => {
+            out.error = Some(tr_format!("couldn't read truekeys.ini first ({e}); nothing was written", e = e));
+            return out;
+        }
+    };
+    // The host belongs to this installation. Do this before planning so both
+    // the live file and any deferred [native] changes keep the same host.
+    let mut target = req.text.as_str();
+    let adjusted;
+    if req.preset {
+        let on = current.as_deref().is_some_and(crate::vodka::ini_on);
+        if crate::vodka::ini_on(target) != on {
+            adjusted = crate::vodka::set_ini(target, on);
+            target = &adjusted;
+        }
+    }
+    let plan = swap::plan_swap(current.as_deref(), target, req.running);
     out.staged = plan.staged.clone();
     (out.native_added, out.native_removed) = plan.diff.clone();
     out.changed = current.as_deref() != Some(plan.write.as_str());
@@ -97,7 +120,7 @@ pub fn apply(req: &Request) -> Outcome {
     }
     if current.is_some() {
         if let Err(e) = backups::create(&ini, &req.backups_dir, &format!("before-{}", req.label)) {
-            out.error = Some(format!("couldn't back up truekeys.ini first ({e}); nothing was written"));
+            out.error = Some(tr_format!("couldn't back up truekeys.ini first ({e}); nothing was written", e = e));
             return out;
         }
         backups::prune(&req.backups_dir, req.backups_keep);
@@ -105,9 +128,9 @@ pub fn apply(req: &Request) -> Outcome {
     let loads_before = game::read(&req.folder).map_or(0, |(s, _)| s.loads);
     if let Err(e) = atomic_write(&ini, plan.write.as_bytes()) {
         out.error = Some(if e.kind() == std::io::ErrorKind::PermissionDenied {
-            "Windows wouldn't let the app write truekeys.ini (a game in Program Files may need the app run as administrator)".into()
+            tr("Windows wouldn't let the app write truekeys.ini (a game in Program Files may need the app run as administrator)").into()
         } else {
-            format!("couldn't write truekeys.ini ({e})")
+            tr_format!("couldn't write truekeys.ini ({e})", e = e)
         });
         return out;
     }
@@ -143,6 +166,7 @@ mod tests {
         let req = Request {
             folder: d.join("game"),
             text: String::new(),
+            preset: false,
             label: "Bindings".into(),
             running: false,
             rollback: true,
@@ -154,6 +178,106 @@ mod tests {
 
     const OLD: &str = "[native]\nSpace = JUMP\n\n[foot]\nW = MOVE_UD*-1\n";
     const NEW: &str = "[native]\nLShift = JUMP\n\n[foot]\nW = MOVE_UD*-1\nS = MOVE_UD\n";
+
+    #[test]
+    fn switching_presets_keeps_the_installed_host_but_restore_is_literal() {
+        let (d, mut req) = setup("host");
+        let path = req.folder.join("truekeys.ini");
+        let (_, default) = crate::ui::builtin_preset("builtin:default").unwrap();
+        assert!(!crate::vodka::ini_on(&default));
+        let original = format!("[options]\nvodka = on\n{OLD}");
+        std::fs::write(&path, &original).unwrap();
+        req.preset = true;
+        req.text = default.clone();
+        let out = apply(&req);
+        assert!(out.changed && out.error.is_none());
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(crate::vodka::ini_on(&written));
+        assert_eq!(written, crate::vodka::set_ini(&default, true));
+        assert!(!apply(&req).changed);
+        // Imports made on a different host cannot enable VODKA either.
+        std::fs::write(&path, OLD).unwrap();
+        req.text = original.clone();
+        assert!(apply(&req).error.is_none());
+        assert!(!crate::vodka::ini_on(&std::fs::read_to_string(&path).unwrap()));
+        req.preset = false;
+        assert!(apply(&req).error.is_none());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn preset_never_overwrites_an_unreadable_current_ini() {
+        let (d, mut req) = setup("too-large");
+        let path = req.folder.join("truekeys.ini");
+        req.text = NEW.into();
+        req.preset = true;
+        let original = format!("[options]\nvodka = on\n{OLD}# {}", "x".repeat(4 << 20));
+        std::fs::write(&path, &original).unwrap();
+        let out = apply(&req);
+        let intact = std::fs::read_to_string(&path).unwrap() == original;
+        assert!(intact && out.error.is_some() && !out.changed && out.staged.is_none(), "intact={intact}, {out:?}");
+        assert!(backups::list(&req.backups_dir).is_empty());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn undecodable_files_are_preview_only_and_never_overwritten() {
+        let (d, mut req) = setup("invalid-encoding");
+        let path = req.folder.join("truekeys.ini");
+        req.text = NEW.into();
+        for bytes in [b"[options]\nvodka = on\n# \xff\n".as_slice(), b"[\0f\0o\0o\0t\0]\0"] {
+            std::fs::write(&path, bytes).unwrap();
+            assert!(crate::app::files::read_text(&path).is_some());
+            for preset in [true, false] {
+                req.preset = preset;
+                let out = apply(&req);
+                assert!(out.error.is_some() && !out.changed && out.staged.is_none());
+                assert_eq!(std::fs::read(&path).unwrap(), bytes);
+                assert!(backups::list(&req.backups_dir).is_empty());
+            }
+        }
+        let valid = format!("\u{feff}# 预设 – edição\r\n{OLD}");
+        std::fs::write(&path, &valid).unwrap();
+        assert_eq!(read_checked(&path).unwrap(), valid);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn missing_live_ini_cannot_be_used_to_plan_a_native_swap() {
+        let (d, mut req) = setup("missing");
+        let path = req.folder.join("truekeys.ini");
+        req.text = NEW.into();
+        req.preset = true;
+        req.running = true;
+        let out = apply(&req);
+        assert!(out.error.is_some() && !path.exists() && out.staged.is_none());
+        req.running = false;
+        assert!(apply(&req).error.is_none());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), NEW);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn preset_keeps_host_across_two_switches_and_reopening() {
+        let (d, mut req) = setup("two-presets");
+        let path = req.folder.join("truekeys.ini");
+        let (_, default) = crate::ui::builtin_preset("builtin:default").unwrap();
+        for host in [true, false] {
+            let original = crate::vodka::set_ini(OLD, host);
+            std::fs::write(&path, &original).unwrap();
+            req.preset = true;
+            for text in [&default[..], NEW] {
+                req.text = crate::vodka::set_ini(text, !host);
+                let out = apply(&req);
+                assert!(out.error.is_none() && out.changed && out.staged.is_none());
+                let saved = std::fs::read_to_string(&path).unwrap();
+                assert_eq!(saved, crate::vodka::set_ini(text, host));
+            }
+            assert!(backups::list(&req.backups_dir).iter().any(|b| std::fs::read_to_string(&b.path).unwrap() == original));
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
 
     #[test]
     fn closed_game_gets_the_whole_file_after_a_backup() {
@@ -192,6 +316,21 @@ mod tests {
         assert_eq!(out.staged.as_deref(), Some(NEW));
         assert_eq!(out.verdict, Some(Verdict::Clean));
         assert!(out.describe().0.contains("wait"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn staged_preset_wont_switch_the_host_on_exit() {
+        let (d, mut req) = setup("preset-live");
+        let old = format!("[options]\nvodka = on\n{OLD}");
+        std::fs::write(req.folder.join("truekeys.ini"), &old).unwrap();
+        req.preset = true;
+        req.running = true;
+        // Only native changes, so the live file is unchanged and needs no acknowledgement.
+        req.text = old.replace("Space = JUMP", "LAlt = JUMP").replace("vodka = on", "vodka = off");
+        let out = apply(&req);
+        assert!(out.error.is_none() && !out.changed);
+        assert_eq!(out.staged.unwrap(), old.replace("Space = JUMP", "LAlt = JUMP"));
         let _ = std::fs::remove_dir_all(&d);
     }
 

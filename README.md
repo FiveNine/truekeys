@@ -15,6 +15,13 @@
 
 Native keyboard & mouse controls for one console build of a game that PC hosts can run.
 
+**Installer language:** The installer and bindings editor default to English. In **Settings →
+Language**, choose **简体中文** or **Português (BR, parcial)**. Brazilian Portuguese covers the main
+controls and a first set of action descriptions. Untranslated text stays in English.
+The language setting leaves action IDs, physical keys, exported presets and host settings unchanged.
+Search for actions by their displayed labels, English or Chinese text, or action IDs.
+Chinese text uses a locally installed CJK font. No fonts are bundled with the Windows app.
+
 ## Install
 
 1. Download from [Releases](https://github.com/FiveNine/truekeys/releases):
