@@ -18,6 +18,8 @@ extern crate alloc;
 #[cfg(not(test))]
 extern crate truekeys_host as host;
 
+#[cfg(all(feature = "live", windows, not(test)))]
+mod live;
 mod camera;
 #[cfg_attr(test, allow(dead_code))]
 mod config;
@@ -137,23 +139,7 @@ fn native_menu_keys_accept_up_and_left_without_changing_combos_or_full_axes() {
     }
 }
 
-/// The navigation key a numpad key doubles as with NumLock off (Num6 = Right, Num0 = Insert, ...).
-/// Some hosts put an arrow / navigation press in the game's keyboard table as this numpad key too.
-pub(crate) fn numpad_twin(numpad: u16) -> Option<u16> {
-    Some(match numpad {
-        0x60 => 0x2D, // Num0: Insert
-        0x61 => 0x23, // Num1: End
-        0x62 => 0x28, // Num2: Down
-        0x63 => 0x22, // Num3: Page Down
-        0x64 => 0x25, // Num4: Left
-        0x66 => 0x27, // Num6: Right
-        0x67 => 0x24, // Num7: Home
-        0x68 => 0x26, // Num8: Up
-        0x69 => 0x21, // Num9: Page Up
-        0x6E => 0x2E, // Decimal: Delete
-        _ => return None,
-    })
-}
+use config::key_codes::numpad_twin;
 
 #[cfg(test)]
 mod numpad_tests {
@@ -466,6 +452,8 @@ mod game {
     }
 
     struct Controls {
+        #[cfg(all(feature = "live", windows))]
+        live: crate::live::Publisher,
         /// The host's mouse keys were filtered from the keyboard device (once, at the first attach).
         kb_filtered: bool,
         /// "Keyboard device not registered" was logged.
@@ -1022,6 +1010,8 @@ mod game {
             self.log.line(&l);
             self.status_loads += 1;
             self.status = status_text(self.status_loads, &notes);
+            #[cfg(all(feature = "live", windows))]
+            self.live.append_status(&mut self.status);
             self.write_status();
             self.keys = cfg.keys();
             self.grate.available = crate::grate::available(&cfg, &self.keys);
@@ -2090,6 +2080,18 @@ mod game {
         if wheel_pending && interrupted {
             crate::discard_old_wheel(wheel, &mut held, &mut k.wheel_queue, &mut k.wheel_until, &mut k.wheel_next);
         }
+
+        // Capture after focus cleanup, before menu handling consumes clicks and movement keys.
+        #[cfg(all(feature = "live", windows))]
+        let live_input = {
+            if interrupted && focus.is_some() {
+                // We missed the unfocused frame. Do not extend taps across it.
+                k.live.discard_taps();
+            }
+            let extra = crate::live::unbound_mouse(&k.keys, presses, wheel, host::os::async_key_down);
+            k.live.capture(now, focus.is_some(), &table.0, &held, extra)
+        };
+
         let spare = |c: usize| (0x7C..=0x87).contains(&c);
         let keys_down = wheel != 0
             || held.iter().any(|&c| !spare(usize::from(c)))
@@ -2810,6 +2812,11 @@ mod game {
         if episodes {
             chain = k.cfg.with_layer(chain, "radio_episodes");
             layers.push(String::from("radio_episodes"));
+        }
+        #[cfg(all(feature = "live", windows))]
+        if let Some(keys) = live_input {
+            let mode = crate::live::Mode { aim, wheel: wheel_key, lockpick };
+            k.live.publish(binding_state, layers.iter().map(String::as_str), mode, keys);
         }
         runtime::set_layers(&layers);
         let frame = hooks::learn::next_frame();
@@ -4385,6 +4392,8 @@ mod game {
                 }
             }
             let mut state = Controls {
+                #[cfg(all(feature = "live", windows))]
+                live: crate::live::Publisher::new(&sys::exe_dir()),
                 log,
                 hashes,
                 cfg: Config::default(),

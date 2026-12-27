@@ -3,6 +3,7 @@
 
 use crate::i18n::tr;
 pub mod bindings;
+mod live;
 pub mod install;
 pub mod logo;
 pub mod settings;
@@ -86,6 +87,14 @@ impl Shared {
         };
         s.register_hotkeys();
         s
+    }
+
+    fn presence(&self) -> game::Presence {
+        if self.running {
+            game::last_presence(std::path::Path::new(self.settings.game_folder.trim()))
+        } else {
+            game::Presence::Closed
+        }
     }
 
     pub fn busy(&self) -> bool {
@@ -463,7 +472,10 @@ impl App {
                     ui.add_space(8.0);
                 }
                 let folder = !self.shared.settings.game_folder.trim().is_empty();
-                if self.shared.running {
+                if self.shared.presence().waiting() {
+                    theme::pill(ui, tr("Waiting for game"), theme::WARN)
+                        .on_hover_text(tr("Waiting for game updates. This can happen during loading."));
+                } else if self.shared.running {
                     theme::pill(ui, tr("Game running"), theme::GOOD).on_hover_text(tr("Saved changes go live in the game within a second."));
                 } else if folder {
                     theme::pill(ui, tr("Game closed"), theme::FAINT);
@@ -588,6 +600,8 @@ impl eframe::App for App {
         #[cfg(debug_assertions)]
         self.snapshot(ctx);
         self.shared.tick(ctx);
+        // Early focus changes and toasts can consume the previous poll timer.
+        ctx.request_repaint_after(Duration::from_secs(2));
         egui::TopBottomPanel::top("top")
             .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(12, 10)).stroke(egui::Stroke::new(1.0_f32, theme::LINE)))
             .show(ctx, |ui| self.top_bar(ui));
@@ -628,6 +642,16 @@ impl eframe::App for App {
     }
 }
 
+#[cfg(test)]
+fn test_shared(ctx: &egui::Context, scratch: &std::path::Path) -> Shared {
+    Shared {
+        data_dir: scratch.to_owned(), settings: data::Settings::default(),
+        profiles: Profiles::load(scratch), running: false, last_poll: None,
+        toasts: vec![], hotkeys: None, job: None, last_outcome: None,
+        ini_generation: 0, was_running: None, ctx: ctx.clone(), show_install: false,
+    }
+}
+
 #[cfg(all(windows, test))]
 mod language_rendering {
     use super::*;
@@ -648,9 +672,7 @@ mod language_rendering {
         let scratch = std::env::temp_dir().join(format!("truekeys-ui-zhcn-{}", std::process::id()));
         std::fs::create_dir(&scratch).unwrap();
         std::fs::write(scratch.join("truekeys.ini"), crate::editor::default_ini()).unwrap();
-        let mut shared = Shared { data_dir: scratch.clone(), settings: data::Settings::default(),
-            profiles: Profiles::load(&scratch), running: false, last_poll: None, toasts: vec![], hotkeys: None,
-            job: None, last_outcome: None, ini_generation: 0, was_running: None, ctx: ctx.clone(), show_install: false };
+        let mut shared = test_shared(&ctx, &scratch);
         let mut i = install::InstallTab::new();
         let mut b = bindings::BindingsTab::new();
         let mut s = settings::SettingsTab::default();

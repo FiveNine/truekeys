@@ -69,6 +69,11 @@ impl ControlDef {
     pub fn label(&self) -> String {
         prettify(self.words[0])
     }
+
+    /// Enter and exit share an editable control, but the active action decides the label.
+    pub(super) fn label_for(&self, action: &str) -> String {
+        if action == "VEH_EXIT" { prettify(action) } else { self.label() }
+    }
 }
 
 use Category::*;
