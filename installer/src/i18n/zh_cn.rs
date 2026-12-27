@@ -306,6 +306,8 @@ pub(super) fn text(en: &str) -> &str {
         "Takes it off this key in this state" => "从当前状态的此键移除",
         "Takes it off this key's [native] line (the game reads that at start)" => "从此键的 [native] 配置行移除（游戏启动时读取）",
         "Talk to the person (hold)" => "与人交谈（按住）",
+        "Use different keys to open a conversation and reply." => "打开对话和选择回应需要使用不同的按键。",
+        "The Talking layer would override this binding. Choose another key." => "交谈时此键已有其他用途，请选择其他按键。",
         "Talking" => "交谈",
         "Tap it to open the trigger pressure meter, then move the mouse up / down (the throttle in vehicles, how hard minigame triggers press); tap again to close. Or hold it to adjust only while held." => "轻按打开扳机力度条，上下移动鼠标可调节车辆油门或小游戏扳机力度，再按一次关闭。也可按住临时调节。",
         "Tap time (ms)" => "点按时长（毫秒）",
