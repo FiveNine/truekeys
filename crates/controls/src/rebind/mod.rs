@@ -102,7 +102,7 @@ impl<'a> Doc<'a> {
         self.section("native").find(|(_, b)| !spare(b.key) && b.actions.contains(&action)).map(|(_, b)| b.key)
     }
     fn option(&self, name: &str) -> Option<&(usize, String, Option<u16>)> {
-        self.options.iter().find(|(_, n, _)| n == name)
+        self.options.iter().rev().find(|(_, n, _)| n == name)
     }
     /// The section behind `section` for a key it doesn't name.
     fn behind(&self, section: &str) -> Option<&str> {
@@ -543,22 +543,25 @@ pub fn restored(text: &str, stock: &str) -> String {
 pub fn with_mouse(text: &str, name: &str, value: &str) -> String {
     let mut section = "";
     let ending = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    let mut found = false;
-    let mut new = String::with_capacity(text.len() + 32);
+    // Config reads the file in order: the last assignment is the one that takes effect.
+    let mut last = None;
+    let mut at = 0;
     for raw in text.split_inclusive('\n') {
         let l = raw.split('#').next().unwrap_or("").trim();
         if let Some(h) = l.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-            section = h.trim();
+            section = h.split(':').next().unwrap_or("").trim();
         }
-        if section == "mouse" && !found && l.split_once('=').is_some_and(|(k, _)| k.trim() == name) {
-            found = true;
-            let comment = raw.find('#').map_or(String::new(), |i| alloc::format!("   {}", raw[i..].trim_end()));
-            new.push_str(&alloc::format!("{name} = {value}{comment}{ending}"));
-        } else {
-            new.push_str(raw);
+        if section == "mouse" && l.split_once('=').is_some_and(|(k, _)| k.trim() == name) {
+            last = Some(at..at + raw.len());
         }
+        at += raw.len();
     }
-    if found { new } else { insert(text, "mouse", &alloc::format!("{name} = {value}{ending}")) }
+    let Some(span) = last else { return insert(text, "mouse", &alloc::format!("{name} = {value}{ending}")) };
+    let raw = &text[span.clone()];
+    let comment = raw.find('#').map_or(String::new(), |i| alloc::format!("   {}", raw[i..].trim_end()));
+    let mut new = text.to_string();
+    new.replace_range(span, &alloc::format!("{name} = {value}{comment}{ending}"));
+    new
 }
 
 #[cfg(test)]

@@ -482,3 +482,25 @@ fn a_mouse_setting_changes_its_line_only() {
     assert_eq!(new, "[mouse]\r\ninvert_y = true   # up\r\n");
     assert_eq!(with_mouse("[native]\nK = PHONE\n[mouse]\n", "invert_y", "true"), "[native]\nK = PHONE\n[mouse]\ninvert_y = true\n");
 }
+
+#[test]
+fn mouse_changes_reach_the_setting_the_runtime_actually_uses() {
+    let original = "[mouse]\nsensitivity = 1.4\nsensitivity = 1.1   # active\n";
+    let text = with_mouse(original, "sensitivity", "2.3");
+    let expected = "[mouse]\nsensitivity = 1.4\nsensitivity = 2.3   # active\n";
+    assert_eq!(text, expected);
+    assert_eq!(Config::parse(&text).0.mouse.sensitivity, 2.3);
+}
+
+#[test]
+fn last_options_press_is_the_one_shown_changed_and_cleared() {
+    let free = row_named(5, "Free the Mouse Cursor");
+    let original = plain().replace("overlay_key =\n", "overlay_key = F6\noverlay_key = F7\n");
+    assert_eq!(Config::parse(&original).0.overlay_key, Some(code("F7")));
+    assert_eq!(keys(&original)[free], Some(code("F7")));
+    let changed = apply(&original, STOCK, &[(free, code("F10"))]);
+    assert!(changed.contains("overlay_key = F6\noverlay_key = F10\n"));
+    assert_eq!(Config::parse(&changed).0.overlay_key, Some(code("F10")));
+    let cleared = cleared(&changed, free).unwrap();
+    assert_eq!(Config::parse(&cleared).0.overlay_key, None);
+}
