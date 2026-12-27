@@ -21,8 +21,9 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-pub const NOTE: &str = "# truekeys; before: ";
-pub const UNSET: &str = "not set";
+#[path = "vodka_ini.rs"]
+mod bindings;
+use bindings::{flag, mode_on, switch_back, switch_off};
 const MAX_BINDINGS: usize = 1 << 20;
 
 // read_file can return None on error or a short buffer after a partial read.
@@ -40,75 +41,6 @@ fn bindings_text(bytes: Option<&[u8]>, size: Option<u64>) -> Option<&str> {
 
 fn fits(text: &str) -> bool {
     text.len() <= MAX_BINDINGS
-}
-
-/// VODKA's on / off words (its `parse_flag`); `None`: neither.
-pub fn flag(value: &str) -> Option<bool> {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "1" | "on" | "true" | "yes" => Some(true),
-        "0" | "off" | "false" | "no" => Some(false),
-        _ => None,
-    }
-}
-
-/// The last `Enabled` line: its index and value (without a comment), if any.
-fn enabled_line(lines: &[&str]) -> Option<(usize, String)> {
-    lines.iter().enumerate().rev().find_map(|(i, l)| {
-        let code = l.split('#').next().unwrap_or("").trim();
-        let (k, v) = code.split_once('=')?;
-        k.trim().eq_ignore_ascii_case("Enabled").then(|| (i, String::from(v.trim())))
-    })
-}
-
-/// Whether VODKA's own keyboard mode is on in this file (it is unless a line says otherwise).
-pub fn mode_on(text: &str) -> bool {
-    let lines: Vec<&str> = text.trim_start_matches('\u{FEFF}').lines().collect();
-    enabled_line(&lines).is_none_or(|(_, v)| flag(&v) != Some(false))
-}
-
-/// The file with VODKA's own keyboard mode off; `None` when it is off already.
-pub fn switch_off(text: &str) -> Option<String> {
-    if !mode_on(text) {
-        return None;
-    }
-    let bom = if text.starts_with('\u{FEFF}') { "\u{FEFF}" } else { "" };
-    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    let mut lines: Vec<String> = text[bom.len()..].lines().map(String::from).collect();
-    let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-    match enabled_line(&refs) {
-        Some((i, _)) => lines[i] = alloc::format!("Enabled = 0  {NOTE}{}", lines[i].trim_end()),
-        None => lines.insert(0, alloc::format!("Enabled = 0  {NOTE}{UNSET}")),
-    }
-    let mut out = String::from(bom);
-    for l in lines {
-        out.push_str(&l);
-        out.push_str(eol);
-    }
-    Some(out)
-}
-
-/// The file with truekeys' lines put back as they were (`None`: none of ours in it).
-pub fn switch_back(text: &str) -> Option<String> {
-    if !text.contains(NOTE) {
-        return None;
-    }
-    let bom = if text.starts_with('\u{FEFF}') { "\u{FEFF}" } else { "" };
-    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    let mut out = String::from(bom);
-    for l in text[bom.len()..].lines() {
-        match l.split_once(NOTE) {
-            Some((_, before)) if before.trim() == UNSET => {}
-            Some((_, before)) => {
-                out.push_str(before);
-                out.push_str(eol);
-            }
-            None => {
-                out.push_str(l);
-                out.push_str(eol);
-            }
-        }
-    }
-    Some(out)
 }
 
 /// Where VODKA looks for its bindings file without `LARP_MNK_BINDINGS`, in its order (its
