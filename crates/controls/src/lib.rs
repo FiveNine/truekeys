@@ -48,6 +48,7 @@ mod srclookup;
 mod vehicle_boost;
 mod worldmap;
 mod pause_scroll;
+mod quick_nav;
 mod fishing;
 #[cfg_attr(test, allow(dead_code))]
 mod pool;
@@ -616,6 +617,8 @@ mod game {
         zoom_after: u64,
         /// The radio menu's section was on last tick.
         radio_was: bool,
+        nav_wheel: bool,
+        nav_frames: u8,
         /// pool.rs: the cue ball is being placed; the shot's view; "adjust cue" in it and the mouse
         /// as its stick; the last tick; since when the reads are watched.
         pool_ball: bool,
@@ -2808,6 +2811,30 @@ mod game {
             // A pending weapon step must not move a newly opened picker.
             crate::discard_old_wheel(wheel, &mut held, &mut k.wheel_queue, &mut k.wheel_until, &mut k.wheel_next);
         }
+        // Quick navigation keeps control on foot. A player who moved both
+        // cycle actions to the wheel also needs it to select the first card.
+        let radar = watch_interactions && world && !phone_here && !viewfinder && !photo
+            && !arcade && !pool_shot && !pool_ball && !pool_cue
+            && !aim && !wheel_key && !minigame && !list_open && !k.pressure_held
+            && !k.fishing_active && !shop_accept && !shop_tabs && layers.iter().all(|n| n == "melee")
+            && crate::quick_nav::held(&k.cfg, &held, &k.virt_down);
+        hooks::learn::set_tracking(hooks::learn::NAV_READS, radar);
+        let age = crate::quick_nav::lookback(&mut k.nav_frames, radar);
+        let recent = |id, frames: u32| age.is_some_and(|n| hooks::learn::read_within(id, frames.min(n)));
+        let browsing = radar && (wheel != 0 || wheel_pending);
+        let card = browsing && crate::quick_nav::active(recent);
+        let nav_wheel = browsing && (card || crate::quick_nav::list(recent))
+            && crate::quick_nav::moved_to_wheel(&k.cfg, &chain);
+        if core::mem::replace(&mut k.nav_wheel, nav_wheel) != nav_wheel && wheel_pending {
+            crate::discard_old_wheel(wheel, &mut held, &mut k.wheel_queue, &mut k.wheel_until, &mut k.wheel_next);
+        }
+        if nav_wheel {
+            chain = k.cfg.with_layer(chain, "quick_nav");
+            layers.push(String::from("quick_nav"));
+        } else if card && crate::quick_nav::standard_wheel(&k.cfg, &chain) {
+            crate::discard_old_wheel(0, &mut held, &mut k.wheel_queue, &mut k.wheel_until, &mut k.wheel_next);
+            k.log.line("NAV location card: ignored weapon scroll");
+        }
         let episodes = radio && k.cfg.has_section("radio_episodes") && crate::radiomenu::episodes_open(hooks::learn::read_recently);
         if episodes {
             chain = k.cfg.with_layer(chain, "radio_episodes");
@@ -4498,6 +4525,8 @@ mod game {
                 scope_zooming: None,
                 zoom_after: 0,
                 radio_was: false,
+                nav_wheel: false,
+                nav_frames: 0,
                 pool_ball: false,
                 hand: None,
                 hand_raw: None,

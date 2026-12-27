@@ -315,6 +315,21 @@ both programs are from this build. Normal manual editing still works with older 
 - **The phone:** browsed, the clicks and the wheel are the phone's (`[menu]`), whatever
   `phone_navigation_sensitivity` is; on a page that scrolls the wheel scrolls it
   (`phone_scroll_strength`), elsewhere it steps up and down.
+- **Nearby locations:** on foot, hold the radar key (Z by default) and use Q and Tab to
+  cycle through locations. Scrolling over a selected card won't switch weapons with the
+  default bindings.
+  To use the wheel instead, close the game and edit `truekeys.ini`. In `[native]`, remove
+  just `POI_CYCLE_NEXT` from Q and `POI_CYCLE_PREV` from Tab. Keep the other actions on
+  both lines. Leave the on-foot weapon wheel bindings in place and add this section at
+  the end of the file. The wheel selects the first location and cycles through the cards
+  until you release the radar key.
+
+  ```ini
+  [quick_nav : -]
+  WheelUp = POI_CYCLE_PREV
+  WheelDown = POI_CYCLE_NEXT
+  ```
+
 - **Menus with the mouse:** the item under the mouse gets the focus, a click picks it (only over
   an item), and the wheel moves up and down. On the map, a click sets a waypoint, a drag moves the
   map, the middle button adds a marker and the side buttons switch tabs. The cursor stays in the
