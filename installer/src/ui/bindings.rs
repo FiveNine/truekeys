@@ -6,7 +6,7 @@
 
 use crate::i18n::tr;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, Vec2};
@@ -77,6 +77,7 @@ struct Board {
     view: View,
     changed: BTreeSet<String>,
     numpad_used: bool,
+    terms: OnceLock<HashMap<&'static str, KeyTerms>>,
 }
 
 impl Editor {
@@ -144,7 +145,7 @@ impl Editor {
                 .filter(|k| model::slot_sig(view.keys.get(*k)) != model::slot_sig(default.keys.get(*k)))
                 .cloned().collect();
             let numpad_used = view.keys.iter().any(|(k, s)| k.starts_with("Num") && !s.controls.is_empty());
-            Arc::new(Board { view, changed, numpad_used })
+            Arc::new(Board { view, changed, numpad_used, terms: OnceLock::new() })
         })
     }
 
@@ -239,33 +240,69 @@ pub struct BindingsTab {
     saving: bool,
 }
 
-/// Use the picker's action identities for exact INPUT_ names and ID_ aliases.
-/// Keep partial searches on the physical key, translated label and raw words.
-struct KeySearch {
+/// Match the same actions the key's drawer lists, including internal keys, groups
+/// and folded actions. Index each board only on its first non-empty search.
+struct KeyTerms {
     text: String,
-    action: Option<u16>,
+    actions: Vec<u16>,
 }
 
-impl KeySearch {
-    fn new(query: &str) -> Self {
+impl KeyTerms {
+    fn new(model: &Model, key: &str, slot: Option<&model::Slot>) -> Self {
+        let mut labels = vec![key.to_owned(), key_label(key)];
+        let mut actions = Vec::new();
+        if let Some(slot) = slot {
+            for c in &slot.controls {
+                labels.push(c.label.clone());
+                labels.extend(c.words.iter().cloned());
+            }
+            for row in model::key_rows(model, slot) {
+                let members = match row.kind {
+                    model::RowKind::Action(name) => vec![name],
+                    model::RowKind::Group { label, members, .. } => {
+                        labels.push(label);
+                        members
+                    }
+                    model::RowKind::Also(members) => members,
+                    _ => continue,
+                };
+                for name in members {
+                    if let Some(a) = actions::find(&name) {
+                        actions.push(a.index);
+                        labels.push(a.name.clone());
+                        labels.push(a.display_label().to_owned());
+                    } else {
+                        labels.push(name);
+                    }
+                }
+            }
+        }
+        Self { text: labels.join("\n").to_lowercase(), actions }
+    }
+}
+
+struct KeySearch<'a> {
+    text: String,
+    action: Option<u16>,
+    terms: Option<&'a HashMap<&'static str, KeyTerms>>,
+}
+
+impl<'a> KeySearch<'a> {
+    fn new(query: &str, board: &'a Board, model: &Model) -> Self {
         let text = query.trim().to_lowercase();
         let action = if text.is_empty() { None } else { actions::find(&text).map(|a| a.index) };
-        Self { text, action }
+        let terms = (!text.is_empty()).then(|| board.terms.get_or_init(|| {
+            keys::all_keys().iter().map(|key| {
+                (key.as_str(), KeyTerms::new(model, key, board.view.keys.get(key)))
+            }).collect()
+        }));
+        Self { text, action, terms }
     }
 
-    fn matches(&self, key: &str, slot: Option<&model::Slot>) -> bool {
-        let text = self.text.as_str();
-        text.is_empty()
-            || key.to_ascii_lowercase().contains(text)
-            || key_label(key).to_ascii_lowercase().contains(text)
-            || slot.is_some_and(|s| s.controls.iter().any(|c| {
-                c.label.to_lowercase().contains(text)
-                    || c.words.iter().any(|w| {
-                        w.to_ascii_lowercase().contains(text)
-                            || self.action.is_some_and(|id| model::action_of(w)
-                                .and_then(|name| actions::find(&name)).is_some_and(|a| a.index == id))
-                    })
-            }))
+    fn matches(&self, key: &str) -> bool {
+        self.terms.is_none_or(|index| index.get(key).is_some_and(|terms| {
+            terms.text.contains(&self.text) || self.action.is_some_and(|id| terms.actions.contains(&id))
+        }))
     }
 }
 
@@ -1083,10 +1120,10 @@ impl BindingsTab {
     /// The keyboard, the navigation block, the numpad (when shown) and the mouse.
     fn board(&mut self, ui: &mut egui::Ui, shared: &mut Shared) {
         let state = self.state;
-        let search = KeySearch::new(&self.search);
         let Some(ed) = self.ed.as_mut() else { return };
         let base = self.live.base_for(state.id).filter(|_| !ed.dirty());
         let board = Arc::clone(ed.board_for(state, base));
+        let search = KeySearch::new(&self.search, &board, &ed.model);
         let numpad = self.show_numpad || board.numpad_used;
         let dvorak = shared.settings.dvorak_diagram;
 
@@ -1173,7 +1210,7 @@ impl BindingsTab {
         let pressed = self.live.pressed_code(LIVE_CODES.get(key).copied());
         let id = ui.id().with(("cap", key));
         let resp = ui.interact(rect, id, Sense::click_and_drag());
-        let matches = search.matches(key, slot);
+        let matches = search.matches(key);
         let dim = if matches { 1.0 } else { 0.25 };
         // While a key is dragged, egui reports no hover on the others: use the pointer itself.
         let pointer = ui.input(|i| i.pointer.latest_pos());
@@ -2210,28 +2247,77 @@ mod language_tests {
     #[test]
     fn keyboard_and_picker_agree_on_canonical_attack_names_in_all_languages() {
         let id = actions::find("ATTACK").unwrap().index;
-        let model = Model::build(&Doc::parse(crate::editor::default_ini()));
         for lang in [Language::English, Language::SimplifiedChinese, Language::BrazilianPortuguese, Language::English] {
             i18n::set(lang);
-            let view = model::state_view(&model, model::state("foot").unwrap());
-            let attack = Some(&view.keys["Mouse1"]);
+            let mut ed = Editor::new(crate::editor::default_ini().to_owned(), None);
+            let board = Arc::clone(ed.board(model::state("foot").unwrap()));
+            let search = |query: &str| KeySearch::new(query, &board, &ed.model);
+            assert!(search(" ").matches("F12"));
+            assert!(board.terms.get().is_none());
             for query in [" INPUT_ATTACK ", "input_attack", &format!("ID_{id:X}")] {
-                let find = KeySearch::new(query);
-                assert!(find.matches("Mouse1", attack), "{query}");
-                assert!(!find.matches("W", view.keys.get("W")));
+                let find = search(query);
+                assert!(find.matches("Mouse1"), "{query}");
+                assert!(!find.matches("W"));
             }
-            assert!(KeySearch::new("mous").matches("Mouse1", attack));
-            assert!(KeySearch::new(" ").matches("W", None));
-            assert!(!KeySearch::new("INPUT_UNKNOWN_F00").matches("Mouse1", attack));
+            assert!(search("mous").matches("Mouse1"));
+            assert!(search(" ").matches("W"));
+            assert!(!search("INPUT_UNKNOWN_F00").matches("Mouse1"));
             if lang == Language::BrazilianPortuguese {
                 for query in ["câmera", "CÂMERA", "INPUT_CINEMATIC_CAM"] {
-                    assert!(KeySearch::new(query).matches("Esc", view.keys.get("Esc")), "{query}");
+                    assert!(search(query).matches("Esc"), "{query}");
                 }
             }
             if lang == Language::SimplifiedChinese {
-                assert!(KeySearch::new("攻击").matches("Mouse1", attack));
+                assert!(search("攻击").matches("Mouse1"));
             }
         }
+    }
+
+    fn highlights(ed: &mut Editor, state: &str, key: &str, query: &str) -> bool {
+        let board = Arc::clone(ed.board(model::state(state).unwrap()));
+        KeySearch::new(query, &board, &ed.model).matches(key)
+    }
+
+    #[test]
+    fn keyboard_search_finds_actions_in_hidden_slots_groups_and_secondary_rows() {
+        let mut ed = Editor::new(crate::editor::default_ini().to_owned(), None);
+        for (lang, key, query) in [
+            (Language::English, "E", "INPUT_CONTEXT"),
+            (Language::English, "E", "id_065"),
+            (Language::English, "E", "INPUT_SCRIPT_RUP"),
+            (Language::English, "A", "INPUT_VEH_CAR_TURN_LEFT_ONLY"),
+            (Language::English, "R", "Vehicle reload"),
+            (Language::SimplifiedChinese, "E", "情境互动"),
+            (Language::SimplifiedChinese, "R", "载具装填弹药"),
+            (Language::SimplifiedChinese, "A", "汽车左转"),
+            (Language::SimplifiedChinese, "Num8", "载具上下移动"),
+            (Language::BrazilianPortuguese, "E", "INTERAGIR"),
+        ] {
+            if i18n::current() != lang {
+                i18n::set(lang);
+                ed.rebuild();
+            }
+            assert!(highlights(&mut ed, "car", key, query), "{key}: {query}");
+            assert!(!highlights(&mut ed, "car", "D", query), "{query}");
+        }
+        i18n::set(Language::English);
+    }
+
+    #[test]
+    fn keyboard_search_tracks_overrides_moves_and_undo() {
+        let text = "[native]\nF22 = ID_065\n[vehicle]\nE = key:F22\n[car : vehicle]\nE =\n[motorbike : vehicle]\n";
+        let mut ed = Editor::new(text.into(), None);
+        let found = |ed: &mut Editor, state, key| highlights(ed, state, key, "INPUT_CONTEXT");
+        assert!(!found(&mut ed, "car", "E"));
+        assert!(found(&mut ed, "motorbike", "E"));
+        ed.set_text(text.replace("E = key:F22", "K = key:F22"));
+        assert!(!found(&mut ed, "motorbike", "E"));
+        assert!(found(&mut ed, "motorbike", "K"));
+        ed.undo();
+        assert!(found(&mut ed, "motorbike", "E"));
+        assert!(!found(&mut ed, "motorbike", "K"));
+        ed.redo();
+        assert!(found(&mut ed, "motorbike", "K"));
     }
 
     #[test]
