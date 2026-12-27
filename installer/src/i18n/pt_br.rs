@@ -441,6 +441,7 @@ pub(super) fn text(en: &str) -> &str {
         "Shove" => "Empurrar",
         "Show" => "Mostrar",
         "Show the issues" => "Mostrar problemas",
+        "Show the US Dvorak keyboard diagram" => "Mostrar diagrama do teclado Dvorak dos EUA",
         "Show the numpad" => "Mostrar teclado numérico",
         "Show unnamed and unusable actions" => "Mostrar ações sem nome e indisponíveis",
         "Skip sequence" => "Pular sequência",
