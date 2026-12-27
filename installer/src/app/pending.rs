@@ -14,6 +14,12 @@ pub struct Pending {
     pub base: String,
 }
 
+impl Pending {
+    pub fn matches(&self, live: &str) -> bool {
+        hash::bytes(live.as_bytes()).is_ok_and(|digest| digest == self.base)
+    }
+}
+
 fn read(path: &Path) -> io::Result<Option<String>> {
     match files::read_checked(path) {
         Ok(text) => Ok(Some(text)),

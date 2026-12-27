@@ -25,8 +25,10 @@ struct Editor {
     text: String,
     model: Model,
     warnings: Vec<Warning>,
-    /// The game's truekeys.ini as last read or saved (unsaved changes are the difference).
+    /// The live file, used to detect external writes even while native changes wait.
     base: String,
+    /// The saved draft restored on opening a running game, until the next save or external edit.
+    reopened: Option<String>,
     /// When the game's file was last read, to notice changes made outside the app.
     stamp: Option<SystemTime>,
     undo: Vec<String>,
@@ -42,11 +44,11 @@ impl Editor {
         let model = Model::build(&doc);
         let warnings = model::warnings(&model);
         let default_model = Model::build(&Doc::parse(crate::editor::default_ini()));
-        Editor { doc, model, warnings, base: text.clone(), text, stamp, undo: Vec::new(), redo: Vec::new(), default_model, views: BTreeMap::new() }
+        Editor { doc, model, warnings, base: text.clone(), reopened: None, text, stamp, undo: Vec::new(), redo: Vec::new(), default_model, views: BTreeMap::new() }
     }
 
     fn dirty(&self) -> bool {
-        self.text != self.base
+        self.text != self.reopened.as_deref().unwrap_or(&self.base)
     }
 
     /// Replaces the text (one undo step).
@@ -312,6 +314,7 @@ impl BindingsTab {
                         if !ed.dirty() || ed.text == text {
                             self.outside_change = false;
                             ed.base = text.clone();
+                            ed.reopened = None;
                             if ed.text != text {
                                 ed.text = text;
                                 ed.rebuild();
@@ -325,11 +328,24 @@ impl BindingsTab {
                             self.outside_change = true;
                         }
                         ed.base = text;
+                        ed.reopened = None;
                         ed.stamp = stamp;
                         return;
                     }
                     self.outside_change = false;
-                    self.ed = Some(Editor::new(text, stamp));
+                    // A subsequent edit must build on the user's waiting native keys, not
+                    // silently cancel them by saving a second copy of the live file.
+                    let waiting = shared.last_poll.as_ref()
+                        .filter(|p| shared.running && p.folder == self.loaded_folder)
+                        .and_then(|p| p.waiting.as_ref())
+                        .filter(|p| p.matches(&text));
+                    self.ed = Some(if let Some(p) = waiting {
+                        let mut ed = Editor::new(p.text.clone(), stamp);
+                        ed.reopened = Some(std::mem::replace(&mut ed.base, text));
+                        ed
+                    } else {
+                        Editor::new(text, stamp)
+                    });
                     self.load_error = None;
                     // Debug builds, for snapshots: TRUEKEYS_SNAPSHOT_SWAP=<a>,<b> swaps two keys on foot.
                     #[cfg(debug_assertions)]
@@ -357,6 +373,11 @@ impl BindingsTab {
         }
         // Changed outside the app (an editor, the game writing its default, another tool)?
         if let Some(ed) = self.ed.as_mut() {
+            if let Some(saved) = &ed.reopened {
+                if shared.last_poll.as_ref().and_then(|p| p.waiting.as_ref()).is_none_or(|p| p.text != *saved) {
+                    ed.reopened = None; // The on-disk queue disappeared. Keep the visible draft for retry.
+                }
+            }
             if stamp.is_some() && stamp != ed.stamp {
                 ed.stamp = stamp;
                 if let Some(text) = crate::app::files::read_text(&path) {
@@ -370,6 +391,7 @@ impl BindingsTab {
                             ed.undo.clear();
                             shared.toast(tr("truekeys.ini changed outside the app: loaded the new file."), true);
                         }
+                        ed.reopened = None;
                     }
                 }
             }
@@ -815,7 +837,7 @@ impl BindingsTab {
             });
         };
         if let Some(p) = &poll.waiting {
-            if let Some(ed) = self.ed.as_ref().filter(|_| shared.running || shared.busy()) {
+            if let Some(ed) = self.ed.as_ref().filter(|ed| shared.busy() || (shared.running && p.matches(&ed.base))) {
                 let (added, removed) = crate::editor::swap::native_diff(&ed.base, &p.text);
                 let n = added.len() + removed.len();
                 ui.add_space(8.0);
@@ -1999,6 +2021,32 @@ mod save_sync {
             assert_eq!(b.outside_change, case == "external", "{case}");
             fs::remove_dir_all(d).unwrap();
         }
+    }
+
+    #[test]
+    fn reopening_a_live_game_keeps_its_saved_native_edit_on_the_next_save() {
+        let (d, mut s, mut b) = fixture("reopen");
+        let queued = OLD.replace("Space", "LShift");
+        let status = d.join(game::STATUS_FILE);
+        fs::write(&status, "loads 0\n").unwrap();
+        s.running = true;
+        b.open_text(queued.clone());
+        b.save(&mut s);
+        finish(&mut s, &mut b);
+        s.tick(&s.ctx.clone());
+        let mut b = BindingsTab::new();
+        b.sync(&mut s);
+        let ed = b.ed.as_ref().unwrap();
+        assert_eq!((&*ed.text, &*ed.base), (&*queued, OLD));
+        assert!(!b.dirty() && !b.outside_change);
+        b.open_text(ed.text.replace("W = MOVE_UD*-1", "S = MOVE_UD"));
+        b.save(&mut s);
+        wait(|| fs::read_to_string(d.join("truekeys.ini")).ok().as_deref() == Some(LIVE));
+        fs::write(&status, "loads 1\n").unwrap();
+        finish(&mut s, &mut b);
+        assert_eq!(s.pending().as_deref(), Some(NEW));
+        assert!(!b.outside_change);
+        fs::remove_dir_all(d).unwrap();
     }
 
     #[test]
