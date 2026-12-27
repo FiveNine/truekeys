@@ -196,8 +196,8 @@ pub fn exp(x: f32) -> f32 {
     e
 }
 
-/// Corroborate a fast absolute drag with one ordered pair from the foreground
-/// map. A second press, a missed edge or a resize leaves click handling alone.
+/// Ordered mouse messages from the foreground map. Reject duplicate or
+/// reversed edges, invalid positions and changes in message size within a pair.
 #[derive(Clone, Copy)]
 pub enum MapButtons {
     Off,
@@ -230,13 +230,18 @@ impl MapButtons {
         result
     }
 
-    fn confirms(self, from: (f32, f32), to: (f32, f32)) -> bool {
-        let Self::Pair(a, b, [w, h]) = self else { return false };
+    fn confirms(self, from: (f32, f32), to: (f32, f32), released: bool) -> bool {
         // Both the Windows cursor and the scaled message coordinates round to pixels.
-        let at = |(x, y): (f32, f32), p: [i32; 2]| {
+        let at = |(x, y): (f32, f32), p: [i32; 2], [w, h]: [i32; 2]| {
             (x * w as f32 - p[0] as f32).abs() <= 2.0 && (y * h as f32 - p[1] as f32).abs() <= 2.0
         };
-        a != b && at(from, a) && at(to, b)
+        match self {
+            Self::Pair(a, b, size) => a != b && at(from, a, size) && at(to, b, size),
+            // The game can release before the window reports button up. The
+            // press must identify the start unambiguously, even after rounding.
+            Self::Down(a, size) => released && at(from, a, size) && !at(to, a, size),
+            _ => false,
+        }
     }
 }
 
@@ -291,18 +296,18 @@ impl MapPointer {
         Some((x, y))
     }
 
-    /// A press and its first move may share a sample. Count that move only if
-    /// the actual down and up straddle it. Keep the usual slop and click route.
+    /// A press and its first move may share a sample. If only the press
+    /// message has arrived, require the same endpoint through game release.
     pub fn map_button(&mut self, down: bool, mut client: Option<(f32, f32)>, edges: MapButtons, slop: i32) -> bool {
         if let (Some(from), Some((_, to))) = (self.fast_from, self.absolute) {
-            if (down || self.down) && edges.confirms(from, to) {
+            if (down || self.down) && edges.confirms(from, to, self.down && !down) {
                 self.down = true;
                 self.client = Some(from);
                 client = Some(to);
-                self.fast_from = None;
             }
         }
-        if !down {
+        // A later press cannot supply evidence for an earlier, rejected pair.
+        if !down || !matches!(edges, MapButtons::Idle | MapButtons::Down(..)) {
             self.fast_from = None;
         }
         self.button(down, client, slop)
@@ -771,22 +776,79 @@ mod tests {
     }
 
     #[test]
-    fn quick_drag_rejects_missing_reversed_or_interrupted_messages() {
+    fn quick_drag_can_finish_before_the_window_reports_button_up() {
+        use super::{MapButtons, MapPointer, Ordering::Acquire, DRAG_ON};
+        let _guard = CURSOR_TEST.lock().unwrap();
+        let size = Some([1264, 681]);
+        let pos = |x| ((463 << 16) | x) as isize;
+        for (from, to, press, late, drag) in [
+            (0.553, 0.764, 700, false, true),
+            (0.764, 0.553, 966, true, true), // even the down message arrived on release
+            (0.553, 0.764, 966, false, false), // moved before the press
+            (0.553, 0.764, 800, true, false), // neither endpoint
+            (0.553, 0.560, 700, false, false), // under slop
+            (0.553, 0.553, 700, true, false),
+        ] {
+            super::clear();
+            let mut p = MapPointer::default();
+            let mut m = MapButtons::Idle;
+            let mut step = |down, seq, x, edges| {
+                let sample = p.sample_client(down, Some((x, 0.679, false)), seq, false, || Some([0, 0, 1896, 1021]));
+                p.map_button(down, sample, edges, 30)
+            };
+            assert!(!step(false, 7, from, m.sample(true, false)));
+            if !late { m.edge(false, pos(press), size); }
+            assert!(!step(true, 8, to, m.sample(true, true)));
+            assert_eq!(DRAG_ON.load(Acquire), 0);
+            if late { m.edge(false, pos(press), size); }
+            assert_eq!(step(false, 8, to, m.sample(true, false)), !drag);
+            assert_eq!(DRAG_ON.swap(0, Acquire) != 0, drag);
+            m.edge(true, pos((to * 1264.) as i32), size);
+            assert!(!step(false, 8, to, m.sample(true, false)));
+            assert_eq!(DRAG_ON.load(Acquire), 0);
+        }
+        super::clear();
+    }
+
+    #[test]
+    fn another_press_cannot_revive_a_rejected_pair() {
+        use super::{MapButtons, MapPointer, Ordering::Acquire, DRAG_ON};
+        let _guard = CURSOR_TEST.lock().unwrap();
+        super::clear();
+        let mut p = MapPointer::default();
+        let mut m = MapButtons::Idle;
+        let mut step = |down, seq, x, edges| {
+            let sample = p.sample_client(down, Some((x, 0.5, false)), seq, false, || Some([0, 0, 100, 100]));
+            p.map_button(down, sample, edges, 30)
+        };
+        step(false, 1, 0.25, m.sample(true, false));
+        for up in [false, true] {
+            m.edge(up, (50 << 16) | 75, Some([100, 100]));
+        }
+        assert!(!step(true, 2, 0.75, m.sample(true, true)));
+        m.edge(false, (50 << 16) | 25, Some([100, 100]));
+        assert!(step(false, 2, 0.75, m.sample(true, false)));
+        assert_eq!(DRAG_ON.load(Acquire), 0);
+        super::clear();
+    }
+
+    #[test]
+    fn quick_drag_rejects_missing_presses_reversed_or_interrupted_messages() {
         use super::MapButtons;
         let size = Some([100, 100]);
         let (down, up) = ((50 << 16) | 25, (50 << 16) | 75);
         for mut m in [MapButtons::Off, MapButtons::Idle] {
             m.edge(false, down, size);
-            assert!(!m.sample(true, true).confirms((0.25, 0.5), (0.75, 0.5)));
+            assert!(!m.sample(true, true).confirms((0.25, 0.5), (0.75, 0.5), false));
             m.sample(false, false);
             m.edge(true, up, size);
-            assert!(!m.sample(true, false).confirms((0.25, 0.5), (0.75, 0.5)));
+            assert!(!m.sample(true, false).confirms((0.25, 0.5), (0.75, 0.5), true));
         }
         for (first, pos, end_size) in [(true, down, size), (false, -1, size), (false, down, None), (false, down, Some([120, 100]))] {
             let mut m = MapButtons::Idle;
             m.edge(first, pos, size);
             m.edge(true, up, end_size);
-            assert!(!m.sample(true, false).confirms((0.25, 0.5), (0.75, 0.5)));
+            assert!(!m.sample(true, false).confirms((0.25, 0.5), (0.75, 0.5), true));
         }
     }
 
