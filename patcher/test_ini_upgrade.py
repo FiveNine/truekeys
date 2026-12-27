@@ -30,6 +30,14 @@ class Upgrade(unittest.TestCase):
         result = up.upgrade(self.ini, NEW, PREVIOUS, say=said.append)
         return result, up.read(self.ini), said
 
+    def test_auto_camera_is_a_personal_setting(self):
+        user = NEW.replace('vehicle_auto_center = off', 'vehicle_auto_center = auto  # mine')
+        self.assertIn('vehicle_auto_center = auto', user)
+        result, text, _ = self.run_upgrade(user)
+        self.assertEqual(result, 'current')
+        self.assertEqual(text, user)
+        self.assertFalse(os.path.exists(self.ini + '.before-1'))
+
     def test_untouched_old_default_becomes_the_new_one(self):
         result, text, _ = self.run_upgrade(FIRST)
         self.assertEqual(result, 'upgraded')
