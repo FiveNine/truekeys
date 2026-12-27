@@ -1483,10 +1483,18 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
             assert_eq!(bindings(name), grab);
         }
         assert_eq!(cfg.keybind.iter().filter(|(_, k)| *k == release[0]).count(), 1);
+        // A different state (such as Photo Studio) can use the same
+        // physical key. It must be free in the layers where we grapple.
+        for aim in [false, true] {
+            let foot = cfg.chain("foot", aim);
+            assert!(cfg.lookup(&foot, release[0]).is_none());
+            let melee = cfg.with_layer(foot, "melee");
+            assert!(cfg.lookup(&melee, release[0]).is_none());
+        }
         for section in &cfg.sections {
-            for (key, targets) in &section.binds {
-                assert_ne!(*key, release[0], "{}", section.name);
+            for (_, targets) in &section.binds {
                 assert!(!targets.iter().any(|t| matches!(t.what, What::Key(k) if k == release[0])));
+                assert!(!targets.iter().any(|t| matches!(&t.what, What::Action(a, _, _) if a == "MELEE_GRAPPLE_RELEASE")));
             }
         }
     }
