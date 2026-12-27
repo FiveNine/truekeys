@@ -6,7 +6,7 @@
 //! old one back if truekeys reports problem lines (when that option is on).
 
 use crate::i18n::tr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::files::{atomic_write, read_checked};
@@ -24,8 +24,6 @@ pub struct Request {
     /// What the change is ("Bindings", a profile's name, "Backup"): in backups' names and notes.
     pub label: String,
     pub running: bool,
-    /// A deferred write must still be based on the live file we left behind.
-    pub expected: Option<String>,
     pub rollback: bool,
     pub backups_dir: PathBuf,
     pub backups_keep: usize,
@@ -41,7 +39,6 @@ pub struct Outcome {
     pub written: Option<(PathBuf, String)>,
     /// The full new text, when its [native] part waits for the game to close.
     pub staged: Option<String>,
-    pub staged_base: Option<String>,
     /// [native] key = action pairs added / removed by the waiting part.
     pub native_added: Vec<String>,
     pub native_removed: Vec<String>,
@@ -105,13 +102,6 @@ pub fn apply(req: &Request) -> Outcome {
             return out;
         }
     };
-    if let Some(expected) = &req.expected {
-        let actual = current.as_ref().and_then(|file| crate::hash::bytes(file.as_bytes()).ok());
-        if actual.as_ref() != Some(expected) {
-            out.error = Some(tr("truekeys.ini changed outside the app. The queued native changes were kept.").into());
-            return out;
-        }
-    }
     // The host belongs to this installation. Do this before planning so both
     // the live file and any deferred [native] changes keep the same host.
     let mut target = req.text.as_str();
@@ -124,16 +114,7 @@ pub fn apply(req: &Request) -> Outcome {
         }
     }
     let plan = swap::plan_swap(current.as_deref(), target, req.running);
-    if plan.staged.is_some() {
-        match crate::hash::bytes(plan.write.as_bytes()) {
-            Ok(hash) => out.staged_base = Some(hash),
-            Err(e) => {
-                out.error = Some(e.to_string());
-                return out;
-            }
-        }
-    }
-    out.staged = plan.staged;
+    out.staged = plan.staged.clone();
     (out.native_added, out.native_removed) = plan.diff.clone();
     out.changed = current.as_deref() != Some(plan.write.as_str());
     if !out.changed {
@@ -174,6 +155,11 @@ pub fn apply(req: &Request) -> Outcome {
     out
 }
 
+/// The [native] changes waiting for the game to close: kept in the app's data folder.
+pub fn pending_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("pending.ini")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,7 +174,6 @@ mod tests {
             preset: false,
             label: "Bindings".into(),
             running: false,
-            expected: None,
             rollback: true,
             backups_dir: d.join("backups"),
             backups_keep: 10,

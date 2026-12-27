@@ -17,51 +17,12 @@ use crate::editor::keys::{self, key_label};
 use crate::editor::labels::Category;
 use crate::editor::model::{self, Model, State, View, WarnKind, Warning, STATES};
 use crate::editor::ops::AddTo;
-use crate::app::{pending, share};
+use crate::app::share;
 use crate::editor::{actions, layout, ops, presets};
 
-// Only poll for changes made outside this editor twice a second, even during frequent repaints.
+// Limit routine disk checks during live repaints. Save results and folder
+// switches still go through the editor's normal sync path immediately.
 const FILE_CHECK_INTERVAL: Duration = Duration::from_millis(500);
-type FileStamp = (SystemTime, u64);
-
-fn file_stamp(path: &std::path::Path) -> Option<FileStamp> {
-    let file = std::fs::metadata(path).ok()?;
-    Some((file.modified().ok()?, file.len()))
-}
-
-/// Only the banner is cached. Applying a staged save still reads the actual file.
-#[derive(Default)]
-struct PendingBanner {
-    label: String,
-    next_check: Option<Instant>,
-    source: Option<std::path::PathBuf>,
-    stamp: Option<FileStamp>,
-    changes: Option<usize>,
-}
-
-impl PendingBanner {
-    fn count(&mut self, shared: &Shared, base: &str) -> Option<usize> {
-        let now = Instant::now();
-        if self.next_check.is_some_and(|deadline| now < deadline) {
-            return self.changes;
-        }
-        self.next_check = Some(now + FILE_CHECK_INTERVAL);
-        if self.source.is_none() {
-            self.source = pending::source(&shared.data_dir, &shared.settings).ok();
-        }
-        let stamp = self.source.as_deref().and_then(file_stamp);
-        if stamp == self.stamp && (stamp.is_none() || self.changes.is_some()) {
-            return self.changes;
-        }
-        self.stamp = stamp;
-        self.changes = pending::read(&shared.data_dir, &shared.settings).ok().flatten().map(|edit| {
-            self.label = edit.label;
-            let (added, removed) = crate::editor::swap::native_diff(base, &edit.text);
-            added.len() + removed.len()
-        });
-        self.changes
-    }
-}
 
 /// Keycaps use canonical names. Resolve the runtime's virtual key codes once for all layouts.
 static LIVE_CODES: LazyLock<HashMap<&'static str, u16>> = LazyLock::new(|| {
@@ -70,7 +31,25 @@ static LIVE_CODES: LazyLock<HashMap<&'static str, u16>> = LazyLock::new(|| {
         .collect()
 });
 
-type Hunks = Vec<Vec<doc::DiffLine>>;
+/// Diffing is quadratic. Cache the visible hunks by both inputs so the
+/// display never needs to participate in saves, reloads or undo history.
+#[derive(Default)]
+struct DiffCache {
+    base: String,
+    text: String,
+    hunks: Vec<Vec<doc::DiffLine>>,
+}
+
+impl DiffCache {
+    fn changes(&mut self, base: &str, text: &str) -> &[Vec<doc::DiffLine>] {
+        if base != self.base || text != self.text {
+            base.clone_into(&mut self.base);
+            text.clone_into(&mut self.text);
+            self.hunks = if base == text { Vec::new() } else { doc::diff_hunks(base, text, 1) };
+        }
+        &self.hunks
+    }
+}
 
 /// The file being edited and its history.
 struct Editor {
@@ -81,13 +60,11 @@ struct Editor {
     /// The game's truekeys.ini as last read or saved (unsaved changes are the difference).
     base: String,
     /// When the game's file was last read, to notice changes made outside the app.
-    stamp: Option<FileStamp>,
+    stamp: Option<SystemTime>,
     undo: Vec<String>,
     redo: Vec<String>,
     default_model: Model,
     views: BTreeMap<(&'static str, Option<&'static str>), Arc<Board>>,
-    saved_diff: Option<Hunks>,
-    default_diff: Option<Hunks>,
 }
 
 /// Reused until a binding or language changes. Live repaints only need to
@@ -99,43 +76,16 @@ struct Board {
 }
 
 impl Editor {
-    fn new(text: String, stamp: Option<FileStamp>) -> Editor {
+    fn new(text: String, stamp: Option<SystemTime>) -> Editor {
         let doc = Doc::parse(&text);
         let model = Model::build(&doc);
         let warnings = model::warnings(&model);
         let default_model = Model::build(&Doc::parse(crate::editor::default_ini()));
-        Editor {
-            doc, model, warnings, base: text.clone(), text, stamp, undo: Vec::new(), redo: Vec::new(),
-            default_model, views: BTreeMap::new(), saved_diff: None, default_diff: None,
-        }
+        Editor { doc, model, warnings, base: text.clone(), text, stamp, undo: Vec::new(), redo: Vec::new(), default_model, views: BTreeMap::new() }
     }
 
     fn dirty(&self) -> bool {
         self.text != self.base
-    }
-
-    /// A save or external change updates the baseline. Preserve any edits still in progress.
-    fn set_base(&mut self, text: String, preserve_draft: bool) {
-        if text == self.base {
-            return;
-        }
-        if !preserve_draft && !self.dirty() {
-            self.text.clone_from(&text);
-            self.rebuild();
-        }
-        self.base = text;
-        self.saved_diff = None;
-    }
-
-    /// Diffing is quadratic. Cache just the visible hunks for each comparison.
-    fn changes(&mut self, vs_default: bool) -> &[Vec<doc::DiffLine>] {
-        let (base, cache) = if vs_default {
-            (crate::editor::default_ini(), &mut self.default_diff)
-        } else {
-            (self.base.as_str(), &mut self.saved_diff)
-        };
-        let text = self.text.as_str();
-        cache.get_or_insert_with(|| if base == text { Vec::new() } else { doc::diff_hunks(base, text, 1) })
     }
 
     /// Replaces the text (one undo step).
@@ -156,8 +106,6 @@ impl Editor {
         self.model = Model::build(&self.doc);
         self.warnings = model::warnings(&self.model);
         self.views.clear();
-        self.saved_diff = None;
-        self.default_diff = None;
     }
 
     fn undo(&mut self) {
@@ -250,7 +198,8 @@ pub struct BindingsTab {
     loaded_generation: u64,
     loaded_profile: String,
     next_file_check: Instant,
-    pending: PendingBanner,
+    saved_diff: DiffCache,
+    default_diff: DiffCache,
     state: &'static State,
     selected: Option<String>,
     search: String,
@@ -278,7 +227,7 @@ pub struct BindingsTab {
     changes_vs_default: bool,
     /// The file changed outside the app while there were unsaved changes here.
     outside_change: bool,
-    // A draft may be undone to the old base while its save is in flight.
+    /// Keep edits made after Save, even an undo back to the previous base.
     saving: bool,
 }
 
@@ -323,7 +272,8 @@ impl BindingsTab {
             loaded_generation: u64::MAX,
             loaded_profile: String::new(),
             next_file_check: Instant::now(),
-            pending: PendingBanner::default(),
+            saved_diff: DiffCache::default(),
+            default_diff: DiffCache::default(),
             state: &STATES[0],
             selected: None,
             search: String::new(),
@@ -395,59 +345,63 @@ impl BindingsTab {
     /// Keeps the editor in step with the game's truekeys.ini: loads it, reloads it after a save or
     /// a profile switch, and notices outside changes.
     pub fn sync(&mut self, shared: &mut Shared) {
-        let folder = shared.settings.game_folder.trim();
-        let switched = folder != self.loaded_folder;
-        let completed = shared.ini_generation != self.loaded_generation;
-        let reload = switched || completed || self.loaded_profile != shared.settings.active_profile;
         let now = Instant::now();
-        if !reload && (now < self.next_file_check || shared.busy()) {
+        if now < self.next_file_check
+            && self.loaded_folder == shared.settings.game_folder.trim()
+            && self.loaded_generation == shared.ini_generation
+            && self.loaded_profile == shared.settings.active_profile
+            && self.ed.as_ref().is_some_and(|ed| ed.stamp.is_some())
+        {
             return;
         }
-        if switched {
-            self.outside_change = false;
-            self.saving = false;
-        }
+        self.next_file_check = now + FILE_CHECK_INTERVAL;
+        self.loaded_profile.clone_from(&shared.settings.active_profile);
+        let folder = shared.settings.game_folder.trim().to_string();
         let Some(path) = shared.settings.ini_path() else {
             self.ed = None;
             self.load_error = None;
-            self.loaded_folder.clear();
-            self.loaded_generation = shared.ini_generation;
-            self.next_file_check = now + FILE_CHECK_INTERVAL;
             return;
         };
-        let stamp = file_stamp(&path);
-        if reload || self.ed.is_none() {
-            let same_editor = !switched && self.ed.is_some();
-            let written = shared.last_outcome.as_ref().filter(|_| completed)
-                .and_then(|out| out.written.as_ref())
+        let stamp = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        let saved_ours = folder == self.loaded_folder && self.ed.is_some();
+        if !saved_ours || shared.ini_generation != self.loaded_generation {
+            let written = shared.last_outcome.as_ref().and_then(|out| out.written.as_ref())
                 .filter(|(p, _)| *p == path).map(|(_, live)| live);
-            // The next worker may have already replaced the file. Finish the first
-            // save against its own result, or wait without consuming its generation.
-            let current = if same_editor && shared.busy() {
+            // A game exit can start the queued native write in the same tick. Finish
+            // the first save against its own result, then check disk when the next one finishes.
+            let current = if saved_ours && shared.busy() {
                 let Some(live) = written else { return };
                 Some(live.clone())
             } else {
                 crate::app::files::read_text(&path)
             };
             let saving = self.saving;
+            // Keep a native edit undone during the hand-off, even when the resulting
+            // draft happens to equal the intermediate live file.
             self.saving = saving && shared.busy() && shared.last_outcome.as_ref().is_some_and(|out| out.staged.is_some());
-            folder.clone_into(&mut self.loaded_folder);
+            self.loaded_folder = folder;
             self.loaded_generation = shared.ini_generation;
-            self.loaded_profile.clone_from(&shared.settings.active_profile);
-            self.next_file_check = now + FILE_CHECK_INTERVAL;
-            self.pending = PendingBanner::default();
             match current {
                 Some(text) => {
-                    if let (true, Some(ed)) = (same_editor, self.ed.as_mut()) {
+                    // After our own save: keep the history, take the file as the new base.
+                    if let (true, Some(ed)) = (saved_ours, self.ed.as_mut()) {
                         if (!saving && !ed.dirty()) || ed.text == text {
                             self.outside_change = false;
-                        } else if text != *written.unwrap_or(&ed.base) {
-                            // A second writer can replace the file before we collect the save result.
+                            ed.base = text.clone();
+                            if ed.text != text {
+                                ed.text = text;
+                                ed.rebuild();
+                            }
+                            ed.stamp = stamp;
+                            self.load_error = None;
+                            return;
+                        }
+                        // A second writer can replace the file before we collect the save result.
+                        if text != *written.unwrap_or(&ed.base) {
                             self.outside_change = true;
                         }
-                        ed.set_base(text, saving);
+                        ed.base = text;
                         ed.stamp = stamp;
-                        self.load_error = None;
                         return;
                     }
                     self.outside_change = false;
@@ -462,8 +416,8 @@ impl BindingsTab {
                     }
                 }
                 None => {
-                    if same_editor && (saving || self.dirty()) {
-                        return; // A failed read must leave the draft and undo history intact.
+                    if saved_ours && (saving || self.dirty()) {
+                        return; // Keep the draft and its history available for a retry.
                     }
                     self.ed = None;
                     self.load_error = Some(if path.parent().is_some_and(|p| p.is_dir()) {
@@ -475,22 +429,26 @@ impl BindingsTab {
             }
             return;
         }
-        self.next_file_check = now + FILE_CHECK_INTERVAL;
+        // The worker can replace the file before finish_job runs. The next generation
+        // will compare the final file with the worker's actual write, including live saves.
+        if shared.busy() {
+            return;
+        }
         // Changed outside the app (an editor, the game writing its default, another tool)?
         if let Some(ed) = self.ed.as_mut() {
             if stamp.is_some() && stamp != ed.stamp {
+                ed.stamp = stamp;
                 if let Some(text) = crate::app::files::read_text(&path) {
-                    ed.stamp = stamp;
                     if text != ed.base {
-                        self.pending = PendingBanner::default();
                         if ed.dirty() {
+                            ed.base = text;
                             self.outside_change = true;
                         } else {
+                            ed.base = text.clone();
+                            ed.set_text(text);
                             ed.undo.clear();
-                            ed.redo.clear();
                             shared.toast(tr("truekeys.ini changed outside the app: loaded the new file."), true);
                         }
-                        ed.set_base(text, false);
                     }
                 }
             }
@@ -792,7 +750,7 @@ impl BindingsTab {
         self.sync(shared);
         let mut switched = false;
         // Detach from the old game even when the new folder has no bindings.
-        let session = self.ed.as_ref().and(shared.game.live());
+        let session = self.ed.as_ref().and(shared.presence().live());
         if let Some(id) = self.live.poll(ctx, session) {
             if self.state.id != id && self.drag.is_none() && self.capture.is_none() && self.picker.is_none() && !self.dirty() {
                 if let Some(state) = model::state(id) {
@@ -825,6 +783,7 @@ impl BindingsTab {
         self.drawer(ctx, shared);
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::symmetric(24, 18))).show(ctx, |ui| {
             self.header(ui, shared);
+            self.live_controls(ui, shared);
             ui.add_space(10.0);
             egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
                 self.board(ui, shared);
@@ -903,6 +862,24 @@ impl BindingsTab {
             });
     }
 
+    fn live_controls(&mut self, ui: &mut egui::Ui, shared: &Shared) {
+        if self.live.available() {
+            ui.horizontal_wrapped(|ui| {
+                if ui.checkbox(&mut self.live.follow, tr("Follow game")).changed() && self.live.follow {
+                    self.selected = None;
+                    self.expanded.clear();
+                }
+                ui.checkbox(&mut self.live.highlight, tr("Highlight keys"))
+                    .on_hover_text(tr("Includes unbound keys while the game has focus."));
+                if self.live.connected() {
+                    theme::pill(ui, tr("Live"), theme::GOOD);
+                } else if shared.presence().waiting() {
+                    theme::pill(ui, tr("Waiting for game"), theme::WARN);
+                }
+            });
+        }
+    }
+
     fn header(&mut self, ui: &mut egui::Ui, shared: &mut Shared) {
         let Some(ed) = self.ed.as_mut() else { return };
         ui.horizontal(|ui| {
@@ -930,25 +907,12 @@ impl BindingsTab {
                 ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(tr("Search actions or keys")).desired_width(240.0).margin(egui::vec2(10.0, 6.0)));
             });
         });
-        if self.live.available() {
-            ui.horizontal_wrapped(|ui| {
-                if ui.checkbox(&mut self.live.follow, tr("Follow game")).changed() && self.live.follow {
-                    self.selected = None;
-                    self.expanded.clear();
-                }
-                ui.checkbox(&mut self.live.highlight, tr("Highlight keys"))
-                    .on_hover_text(tr("Includes unbound keys while the game has focus."));
-                if self.live.connected() {
-                    theme::pill(ui, tr("Live"), theme::GOOD);
-                } else if shared.game.waiting() {
-                    theme::pill(ui, tr("Waiting for game"), theme::WARN);
-                }
-            });
-        }
         // Banners: what waits for the game to close; a change made outside the app.
-        if let Some(n) = self.pending.count(shared, &ed.base) {
+        if let Some(text) = shared.pending() {
+            let (added, removed) = crate::editor::swap::native_diff(&ed.base, &text);
+            let n = added.len() + removed.len();
             ui.add_space(8.0);
-            banner(ui, theme::ACCENT, &tr_format!("{n} native key change{} from \"{}\" will be written when the game closes (changing them mid-game can crash it).", if n == 1 { "" } else { "s" }, self.pending.label, n = n), None);
+            banner(ui, theme::ACCENT, &tr_format!("{n} native key change{} from \"{}\" will be written when the game closes (changing them mid-game can crash it).", if n == 1 { "" } else { "s" }, shared.settings.pending_label, n = n), None);
         }
         if self.outside_change {
             ui.add_space(8.0);
@@ -1236,8 +1200,8 @@ impl BindingsTab {
 
     fn drawer(&mut self, ctx: &egui::Context, shared: &mut Shared) {
         let n_issues = self.ed.as_ref().map_or(0, |e| e.warnings.len());
-        let n_changes = self.ed.as_mut().map_or(0, |e| {
-            e.changes(false).iter().flatten().filter(|line| line.kind != ' ').count()
+        let n_changes = self.ed.as_ref().map_or(0, |ed| {
+            self.saved_diff.changes(&ed.base, &ed.text).iter().flatten().filter(|line| line.kind != ' ').count()
         });
         egui::TopBottomPanel::bottom("drawer")
             .resizable(self.drawer_open)
@@ -1463,7 +1427,11 @@ impl BindingsTab {
             ui.selectable_value(&mut self.changes_vs_default, true, tr("Everything changed from the default"));
         });
         ui.add_space(6.0);
-        let hunks = ed.changes(self.changes_vs_default);
+        let hunks = if self.changes_vs_default {
+            self.default_diff.changes(crate::editor::default_ini(), &ed.text)
+        } else {
+            self.saved_diff.changes(&ed.base, &ed.text)
+        };
         if hunks.is_empty() {
             ui.label(theme::muted(if self.changes_vs_default { tr("Your file is the default.") } else { tr("Nothing unsaved.") }));
             return;
@@ -2003,25 +1971,19 @@ mod live_cache_tests {
         let second = "[foot]\nE = COVER\n";
         let external = "[foot]\nF = COVER\n";
         let mut ed = Editor::new(first.into(), None);
-        assert!(ed.changes(false).is_empty());
+        let mut cache = DiffCache::default();
+        assert!(cache.changes(&ed.base, &ed.text).is_empty());
         ed.set_text(second.into());
-        assert_eq!(ed.changes(false), doc::diff_hunks(first, second, 1));
-        assert!(!ed.changes(true).is_empty());
-
-        // A save changes only the baseline, so the comparison to the default is reusable.
-        ed.set_base(second.into(), false);
-        assert!(ed.default_diff.is_some() && ed.changes(false).is_empty());
+        let ptr = cache.changes(&ed.base, &ed.text).as_ptr();
+        assert_eq!(cache.changes(first, second), doc::diff_hunks(first, second, 1));
+        assert_eq!(cache.changes(&ed.base, &ed.text).as_ptr(), ptr);
         ed.undo();
-        assert!(ed.default_diff.is_none());
-        assert_eq!(ed.changes(false), doc::diff_hunks(second, first, 1));
-        ed.set_base(external.into(), false);
-        assert_eq!(ed.changes(false), doc::diff_hunks(external, first, 1));
+        assert!(cache.changes(&ed.base, &ed.text).is_empty());
         ed.redo();
-        assert_eq!(ed.changes(false), doc::diff_hunks(external, second, 1));
-        ed.set_base(second.into(), false);
-        ed.set_base(external.into(), false);
-        assert!(ed.changes(false).is_empty());
-        assert_eq!(ed.text, external);
+        ed.base = external.into();
+        assert_eq!(cache.changes(&ed.base, &ed.text), doc::diff_hunks(external, second, 1));
+        ed.base.clone_from(&ed.text);
+        assert!(cache.changes(&ed.base, &ed.text).is_empty());
     }
 
     #[test]
@@ -2042,76 +2004,29 @@ mod live_cache_tests {
     }
 
     #[test]
-    fn live_repaints_reuse_disk_state_until_a_save_profile_folder_or_external_change() {
-        const FIRST: &str = "[native]\nSpace = JUMP\n";
-        const BOTH: &str = "[native]\nSpace = JUMP\nF = ENTER\n";
+    fn live_repaints_never_delay_a_save_result_or_folder_switch() {
         let dir = std::env::temp_dir().join(format!("truekeys-board-files-{}", std::process::id()));
         let other = dir.join("other");
-        fs::create_dir(&dir).unwrap();
-        fs::create_dir(&other).unwrap();
+        fs::create_dir_all(&other).unwrap();
         let ini = dir.join(crate::core::INI);
-        fs::write(&ini, FIRST).unwrap();
-        fs::write(other.join(crate::core::INI), BOTH).unwrap();
+        fs::write(&ini, "first").unwrap();
+        fs::write(other.join(crate::core::INI), "second").unwrap();
         let mut shared = super::super::test_shared(&egui::Context::default(), &dir);
-        shared.settings.game_folder = dir.to_string_lossy().into_owned();
-        let stage = |shared: &mut Shared, text: Option<&str>| {
-            let folder = shared.settings.game_folder.clone();
-            let hash = crate::hash::bytes(FIRST.as_bytes()).unwrap();
-            pending::update(&shared.data_dir, &mut shared.settings, &folder, "Preset", text.map(|t| (t, hash.as_str()))).unwrap();
-        };
-        stage(&mut shared, Some(BOTH));
+        shared.settings.game_folder = dir.display().to_string();
         let mut tab = BindingsTab::new();
-        let count = |tab: &mut BindingsTab, shared: &Shared| {
-            tab.pending.count(shared, &tab.ed.as_ref().unwrap().base)
-        };
         tab.sync(&mut shared);
-        assert_eq!(count(&mut tab, &shared), Some(1));
-
-        // Force the polling deadlines without sleeps, including on slower test machines.
         let later = Instant::now() + Duration::from_secs(60);
         tab.next_file_check = later;
-        fs::write(&ini, BOTH).unwrap();
+        fs::write(&ini, "saved").unwrap();
         tab.sync(&mut shared);
-        assert_eq!(tab.ed.as_ref().unwrap().base, FIRST);
+        assert_eq!(tab.ed.as_ref().unwrap().base, "first");
         shared.ini_generation += 1;
         tab.sync(&mut shared);
-        assert_eq!(count(&mut tab, &shared), Some(0));
+        assert_eq!(tab.ed.as_ref().unwrap().base, "saved");
         tab.next_file_check = later;
-        fs::write(&ini, FIRST).unwrap();
-        shared.settings.active_profile = "other".into();
+        shared.settings.game_folder = other.display().to_string();
         tab.sync(&mut shared);
-        assert_eq!(count(&mut tab, &shared), Some(1));
-        tab.next_file_check = later;
-        shared.settings.game_folder = other.to_string_lossy().into_owned();
-        tab.sync(&mut shared);
-        assert_eq!(tab.ed.as_ref().unwrap().base, BOTH);
-        assert_eq!(count(&mut tab, &shared), None);
-        stage(&mut shared, Some(BOTH));
-        tab.pending.next_check = None;
-        assert_eq!(count(&mut tab, &shared), Some(0));
-
-        // A change on disk updates the banner against the new base without losing edits.
-        tab.pending.next_check = Some(later);
-        tab.open_text("[native]\nQ = COVER\n".into());
-        fs::write(other.join(crate::core::INI), FIRST).unwrap();
-        tab.next_file_check = Instant::now();
-        tab.sync(&mut shared);
-        assert!(tab.outside_change && tab.dirty());
-        assert_eq!(count(&mut tab, &shared), Some(1));
-        tab.pending.next_check = Some(later);
-        stage(&mut shared, Some(FIRST));
-        assert_eq!(count(&mut tab, &shared), Some(1));
-        tab.pending.next_check = None;
-        assert_eq!(count(&mut tab, &shared), Some(0));
-        tab.pending.next_check = Some(later);
-        stage(&mut shared, Some(BOTH));
-        shared.ini_generation += 1;
-        tab.sync(&mut shared);
-        assert_eq!(count(&mut tab, &shared), Some(1));
-        stage(&mut shared, None);
-        shared.ini_generation += 1;
-        tab.sync(&mut shared);
-        assert_eq!(count(&mut tab, &shared), None);
+        assert_eq!(tab.ed.as_ref().unwrap().base, "second");
         fs::remove_dir_all(dir).unwrap();
     }
 }
@@ -2222,7 +2137,7 @@ fn compact_portuguese_caps_keep_full_labels_for_search() {
 #[cfg(test)]
 mod save_sync {
     use super::*;
-    use crate::app::game;
+    use crate::app::{data, game, profiles::Profiles};
     use std::{fs, path::PathBuf, time::Duration};
 
     const OLD: &str = "[native]\nSpace = JUMP\n[foot]\nW = MOVE_UD*-1\n";
@@ -2233,8 +2148,10 @@ mod save_sync {
         let d = std::env::temp_dir().join(format!("truekeys-sync-{name}-{}", std::process::id()));
         fs::create_dir_all(&d).unwrap();
         fs::write(d.join("truekeys.ini"), OLD).unwrap();
-        let mut s = super::super::test_shared(&egui::Context::default(), &d);
-        s.settings.game_folder = d.display().to_string();
+        let settings = data::Settings { game_folder: d.display().to_string(), ..Default::default() };
+        let mut s = Shared { data_dir: d.clone(), settings, profiles: Profiles::load(&d), running: false,
+            last_poll: None, toasts: vec![], hotkeys: None, job: None, last_outcome: None, ini_generation: 0,
+            was_running: None, ctx: egui::Context::default(), show_install: false };
         let mut b = BindingsTab::new();
         b.sync(&mut s);
         b.ed.as_mut().unwrap().stamp = None; // Observe the replacement even on a coarse clock.
@@ -2259,7 +2176,7 @@ mod save_sync {
     fn a_game_exit_can_start_a_second_write_before_the_editor_refreshes() {
         for case in ["flush", "blocked", "external", "reverted"] {
             let (d, mut s, mut b) = fixture(case);
-            s.game = game::Presence::Running { live: None, waiting: false };
+            s.running = true;
             b.save(&mut s);
             let path = d.join("truekeys.ini");
             wait(|| fs::read_to_string(&path).ok().as_deref() == Some(LIVE));
@@ -2269,7 +2186,7 @@ mod save_sync {
             wait(|| { s.finish_job(); !s.busy() });
             assert_eq!(s.pending().as_deref(), Some(NEW));
             // tick can launch flush_pending immediately after finish_job, before the Bindings view runs.
-            s.game = game::Presence::Closed;
+            s.running = false;
             if case == "blocked" {
                 fs::rename(s.backups_dir(), d.join("existing")).unwrap();
                 fs::write(s.backups_dir(), "blocked").unwrap();
@@ -2299,7 +2216,6 @@ mod save_sync {
         let (d, mut s, mut b) = fixture("save");
         b.save(&mut s);
         wait(|| fs::read_to_string(d.join("truekeys.ini")).ok().as_deref() == Some(NEW));
-        b.next_file_check = Instant::now();
         b.sync(&mut s); // The worker has written but tick hasn't collected the result.
         let warned = b.outside_change;
         finish(&mut s, &mut b);
@@ -2328,22 +2244,20 @@ mod save_sync {
     #[test]
     fn live_save_and_flush_keep_new_edits_without_a_false_conflict() {
         let (d, mut s, mut b) = fixture("staged");
-        s.game = game::Presence::Running { live: None, waiting: false };
+        s.running = true;
         b.save(&mut s);
         let path = d.join("truekeys.ini");
         wait(|| fs::read_to_string(&path).ok().as_deref() == Some(LIVE));
-        b.next_file_check = Instant::now();
         b.sync(&mut s);
         fs::write(d.join(game::STATUS_FILE), "loads 1\nproblems 0\n").unwrap();
         finish(&mut s, &mut b);
         assert_eq!(s.pending().as_deref(), Some(NEW));
         assert_eq!(b.ed.as_ref().unwrap().base, LIVE);
         assert!(!b.outside_change);
-        s.game = game::Presence::Closed;
+        s.running = false;
         s.flush_pending();
         b.open_text("# later draft".into());
         wait(|| fs::read_to_string(&path).ok().as_deref() == Some(NEW));
-        b.next_file_check = Instant::now();
         b.sync(&mut s);
         finish(&mut s, &mut b);
         assert!(s.pending().is_none() && !b.outside_change && b.dirty());
@@ -2351,6 +2265,7 @@ mod save_sync {
         assert_eq!((&*ed.text, &*ed.base), ("# later draft", NEW));
         fs::remove_dir_all(d).unwrap();
     }
+
     fn saving(s: Shared, b: BindingsTab) -> crate::ui::App {
         use crate::ui::{install, settings, App, CloseState, Tab};
         App { tab: Tab::Bindings, shared: s, bindings: b, install: install::InstallTab::new(),
@@ -2427,7 +2342,7 @@ mod save_sync {
     fn save_and_close_checks_the_persisted_queue_and_external_conflicts() {
         for mode in ["saved", "rejected", "lost", "outside", "edited"] {
             let (d, mut s, mut b) = fixture(mode);
-            s.game = game::Presence::Running { live: None, waiting: false };
+            s.running = true;
             b.save(&mut s);
             let path = d.join("truekeys.ini");
             wait(|| fs::read_to_string(&path).ok().as_deref() == Some(LIVE));
@@ -2437,9 +2352,7 @@ mod save_sync {
             let status = if mode == "rejected" { "loads 1\nproblems 1\n" } else { "loads 1\nproblems 0\n" };
             fs::write(d.join(game::STATUS_FILE), status).unwrap();
             finish(&mut s, &mut b);
-            if mode == "lost" {
-                fs::remove_file(pending::source(&d, &s.settings).unwrap()).unwrap();
-            }
+            if mode == "lost" { fs::remove_file(d.join("pending.ini")).unwrap(); }
             if mode == "rejected" {
                 assert!(s.last_outcome.as_ref().unwrap().rolled_back);
                 assert_eq!(fs::read_to_string(&path).unwrap(), OLD);

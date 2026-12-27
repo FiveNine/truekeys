@@ -392,7 +392,7 @@ fn bindings_screen_tracks_layout_and_highlights() {
         shared.tick(ctx);
         tab.ui(ctx, &mut shared);
     });
-    assert_eq!(shared.game.live(), Some(id));
+    assert_eq!(shared.presence().live(), Some(id));
     #[cfg(windows)]
     assert!(game
         .sample(platform::now(), true, &[0; 256], &[1])

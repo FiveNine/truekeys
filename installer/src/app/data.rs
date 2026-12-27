@@ -37,9 +37,10 @@ pub struct Settings {
     pub panic_hotkey: String,
     /// The profile applied last (its id), for the profile menu and cycling.
     pub active_profile: String,
-    /// Only used to recover pending.ini from older editors.
+    /// [native] changes waiting for the game to close: what they came from, and since when (unix
+    /// seconds). The text waits in `pending.ini`.
     pub pending_label: String,
-    pub pending_folder: String,
+    pub pending_since: u64,
 }
 
 impl Default for Settings {
@@ -54,7 +55,7 @@ impl Default for Settings {
             panic_hotkey: "Ctrl+Alt+F12".into(),
             active_profile: String::new(),
             pending_label: String::new(),
-            pending_folder: String::new(),
+            pending_since: 0,
         }
     }
 }
@@ -88,13 +89,9 @@ impl Settings {
                 "panic_hotkey" => s.panic_hotkey = v.to_string(),
                 "active_profile" => s.active_profile = v.to_string(),
                 "pending_label" => s.pending_label = v.to_string(),
-                "pending_folder" => s.pending_folder = v.to_string(),
+                "pending_since" => s.pending_since = v.parse().unwrap_or(0),
                 _ => {}
             }
-        }
-        // Older editors kept one pending file for the configured game.
-        if !s.pending_label.is_empty() && s.pending_folder.is_empty() {
-            s.pending_folder.clone_from(&s.game_folder);
         }
         s
     }
@@ -104,7 +101,7 @@ impl Settings {
         format!(
             "# truekeys app settings (the app rewrites this file)\n\
              game_folder = {}\nlanguage = {}\nverify_swap = {}\nauto_rollback = {}\nbackups_keep = {}\n\
-             cycle_hotkey = {}\npanic_hotkey = {}\nactive_profile = {}\npending_label = {}\npending_folder = {}\n",
+             cycle_hotkey = {}\npanic_hotkey = {}\nactive_profile = {}\npending_label = {}\npending_since = {}\n",
             self.game_folder,
             self.language.tag(),
             b(self.verify_swap),
@@ -114,7 +111,7 @@ impl Settings {
             self.panic_hotkey,
             self.active_profile,
             self.pending_label.replace(['\r', '\n'], " "),
-            self.pending_folder
+            self.pending_since
         )
     }
 
@@ -132,6 +129,11 @@ impl Settings {
         let f = self.game_folder.trim();
         (!f.is_empty()).then(|| Path::new(f).join(crate::core::INI))
     }
+}
+
+/// Seconds since 1970 (for "since" stamps).
+pub fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 #[cfg(test)]
@@ -172,9 +174,6 @@ mod tests {
         assert!(!back.auto_rollback);
         assert_eq!(back.backups_keep, 20);
         assert_eq!(back.pending_label, "Driving (native part)");
-        assert_eq!(back.pending_folder, back.game_folder);
-        let old = Settings::parse("game_folder = one\npending_label = queued\n");
-        assert_eq!(old.pending_folder, "one");
         let odd = Settings::parse("backups_keep = 1\nverify_swap = maybe\nnonsense\n");
         assert_eq!(odd.backups_keep, 5);
         assert!(odd.verify_swap);

@@ -60,10 +60,7 @@ The **Bindings** tab of the same app edits `truekeys.ini` for you. Pick a player
 a key to see all of it in the panel below, press **Change key** and then the new key, or drag one
 key onto another to swap them. **Save** writes the file (it backs up the old one first). While the
 game runs, saved changes go live within a second; changes to `[native]` keys wait until the game
-has closed and are written then, since changing those mid-game can crash it. Each game folder has
-its own queue in `truekeys-data/pending`. If the game closes while another folder is selected,
-the editor checks the queue when you return. If the live file has changed outside the editor,
-the queued edit stays on disk for review.
+has closed and are written then, since changing those mid-game can crash it.
 
 **Presets** are sets of bindings to switch between: the Preset menu on the Bindings tab, or a
 global hotkey such as `Alt+F2`, also while you play. Switching puts that preset in the game's
@@ -304,7 +301,17 @@ both programs are from this build. Normal manual editing still works with older 
   stick and W A S D the left one; a `[minigame]` section goes in front for other keys. The snap gun
   has one stick, on the mouse: move it to find the direction the lock wants, left click pulls the
   trigger. Guiding the camera cable at the safe: W / S push and pull, the mouse sideways bends it
-  (`wheel_sensitivity`).
+  (`wheel_sensitivity`). In the JoySystem arcade games: Bang for Buck (hunter), the mouse moves
+  the crosshair (left click shoots, right click reloads, Q / Tab change weapon); with
+  `arcade_aim_mode = position` (the default) the crosshair goes as far as the mouse went, catching
+  up in about `arcade_aim_smoothing` ms. Street Trash 3 (survivor), Time Jackers (twinshooter) and
+  Tenebrae Lux are twin-stick shooters: the mouse points the right stick, which stays where it was
+  left, and holding `arcade_fire_key` (left click) shoots (Street Trash 3: Shift sprints, C uses
+  the medkit, Space picks up). `arcade_aim_sensitivity` tunes the aim if it doesn't feel right
+  (`vertical_sensitivity` scales its vertical axis).
+- **The phone:** browsed, the clicks and the wheel are the phone's (`[menu]`), whatever
+  `phone_navigation_sensitivity` is; on a page that scrolls the wheel scrolls it
+  (`phone_scroll_strength`), elsewhere it steps up and down.
 - **Menus with the mouse:** the item under the mouse gets the focus, a click picks it (only over
   an item), and the wheel moves up and down. On the map, a click sets a waypoint, a drag moves the
   map, the middle button adds a marker and the side buttons switch tabs. The cursor stays in the

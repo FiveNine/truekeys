@@ -438,7 +438,6 @@ pub(super) fn text(en: &str) -> &str {
         "Show" => "Mostrar",
         "Show the issues" => "Mostrar problemas",
         "Follow game" => "Acompanhar jogo",
-        "truekeys.ini changed outside the app. The queued native changes were kept." => "O arquivo truekeys.ini mudou fora do aplicativo. As alterações nativas pendentes foram mantidas.",
         "Highlight keys" => "Destacar teclas",
         "Includes unbound keys while the game has focus." => "Inclui teclas sem ação atribuída enquanto o jogo está em foco.",
         "Live" => "Ao vivo",

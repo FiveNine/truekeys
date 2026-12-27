@@ -159,7 +159,7 @@ impl Presence {
 /// Retain only the session identity. Opening the marker for longer would
 /// prevent the OS from removing it when the game exits.
 #[derive(Default)]
-pub struct Monitor {
+struct Monitor {
     session: Option<(std::path::PathBuf, Owner, Option<u64>)>,
 }
 
@@ -220,6 +220,37 @@ impl Monitor {
     }
 }
 
+// The UI polls the status once, then reuses its session ID on live repaints.
+// A save worker that probes a different installation must not change the UI's view.
+#[derive(Default)]
+struct LastPoll {
+    monitor: Monitor,
+    folder: std::path::PathBuf,
+    presence: Presence,
+}
+
+thread_local! {
+    static LAST_POLL: std::cell::RefCell<LastPoll> = std::cell::RefCell::default();
+}
+
+/// Always probe again, including when this is called from a save worker.
+pub fn running(folder: &Path) -> bool {
+    LAST_POLL.with_borrow_mut(|last| {
+        last.presence = last.monitor.poll(folder);
+        if last.folder != folder {
+            last.folder = folder.to_owned();
+        }
+        last.presence.running()
+    })
+}
+
+/// Never use the previous game's channel while waiting for a new folder's first poll.
+pub fn last_presence(folder: &Path) -> Presence {
+    LAST_POLL.with_borrow(|last| {
+        if last.folder == folder { last.presence } else { Presence::Closed }
+    })
+}
+
 #[cfg(test)]
 pub fn presence(folder: &Path) -> Presence {
     Monitor::default().poll(folder)
@@ -266,6 +297,29 @@ mod tests {
         assert_eq!(s.version, "0.5.2");
         assert_eq!((s.loads, s.problems), (3, 2));
         assert_eq!(s.notes, ["line 4: no key \"Foo\"", "line 9: bad value"]);
+    }
+
+    #[test]
+    fn display_uses_only_the_last_probe_of_this_folder_on_this_thread() {
+        let dir = std::env::temp_dir().join(format!("truekeys-poll-view-{}", std::process::id()));
+        let other = dir.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let status = dir.join(STATUS_FILE);
+        std::fs::write(&status, format!("{LIVE_KEY} 0000000000000001\n")).unwrap();
+        assert!(running(&dir));
+        assert_eq!(last_presence(&dir).live(), Some(1));
+        assert_eq!(last_presence(&other), Presence::Closed);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                assert_eq!(last_presence(&dir), Presence::Closed);
+                assert!(!running(&other));
+            });
+        });
+        assert_eq!(last_presence(&dir).live(), Some(1));
+        std::fs::remove_file(status).unwrap();
+        assert!(!running(&dir));
+        assert_eq!(last_presence(&dir), Presence::Closed);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

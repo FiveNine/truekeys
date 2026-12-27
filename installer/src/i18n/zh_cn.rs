@@ -261,7 +261,6 @@ pub(super) fn text(en: &str) -> &str {
         "Shared preset" => "共享预设",
         "Show the issues" => "查看问题",
         "Follow game" => "跟随游戏",
-        "truekeys.ini changed outside the app. The queued native changes were kept." => "truekeys.ini 已在应用外更改。待写入的原生按键更改已保留。",
         "Highlight keys" => "高亮按键",
         "Includes unbound keys while the game has focus." => "游戏窗口获得焦点时，也会显示未绑定的按键。",
         "Live" => "实时",
