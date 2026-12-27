@@ -358,3 +358,28 @@ fn a_later_window_can_replace_the_queue_while_an_earlier_flush_waits() {
     assert!(reopened.pending().is_none());
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn finishing_a_waiting_edit_does_not_revert_another_windows_settings() {
+    let (root, a, b, mut first) = fixture("settings");
+    first.settings.active_profile = "first".into();
+    first.save_settings();
+    let mut second = open(&first.data_dir);
+    second.settings.active_profile.clear();
+    second.settings.dvorak_diagram = true;
+    select(&mut second, &b);
+    let settings = first.data_dir.join("settings.ini");
+    let before = fs::read(&settings).unwrap();
+    first.apply(A_NEXT.into(), "My preset", Some("first".into()));
+    finish(&mut first);
+    assert_eq!(first.pending().as_deref(), Some(A_NEXT));
+    assert_eq!(fs::read(&settings).unwrap(), before);
+    fs::remove_file(a.join(game::STATUS_FILE)).unwrap();
+    first.last_poll = None;
+    first.tick(&first.ctx.clone());
+    finish(&mut first);
+    assert_eq!(read(&a), A_NEXT);
+    assert!(first.pending().is_none());
+    assert_eq!(fs::read(settings).unwrap(), before);
+    fs::remove_dir_all(root).unwrap();
+}

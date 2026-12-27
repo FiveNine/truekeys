@@ -47,6 +47,8 @@ pub struct Outcome {
     pub verdict: Option<Verdict>,
     pub rolled_back: bool,
     pub error: Option<String>,
+    /// The game and queue were saved, but the personal preset could not follow.
+    pub preset_warning: Option<String>,
 }
 
 impl Outcome {
@@ -138,10 +140,9 @@ pub fn apply_if(req: &Request, check_waiting: impl Fn() -> std::io::Result<()>) 
     (out.native_added, out.native_removed) = plan.diff.clone();
     out.changed = current.as_deref() != Some(plan.write.as_str());
     if !out.changed {
-        // A native-only edit still needs a precise base for its deferred write.
-        if out.staged.is_some() {
-            out.written = Some((ini, plan.write));
-        }
+        // Staging or cancelling a native-only edit changes the editor's saved
+        // document even when the live file itself stays exactly the same.
+        out.written = Some((ini, plan.write));
         return out;
     }
     if current.is_some() {
