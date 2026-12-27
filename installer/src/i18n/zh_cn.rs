@@ -328,6 +328,8 @@ pub(super) fn text(en: &str) -> &str {
         "Untitled" => "未命名",
         "Update" => "更新",
         "Updated. Restart truekeys to see the new icon in the taskbar." => "已更新。重启 truekeys 即可看到任务栏新图标。",
+        "AZERTY (ZQSD)" => "AZERTY（ZQSD）",
+        "Upstream default with only A/Q and W/Z swapped." => "仅在默认键位上互换 A/Q 和 W/Z。",
         "Upstream default" => "上游默认",
         "Use one key with the modifiers." => "请使用一个普通按键加修饰键的组合。",
         "Use" => "使用",
@@ -418,6 +420,7 @@ macro_rules! zh_format {
     ("Couldn't read the backup ({e}).") => { "无法读取备份（{e}）。" };
     ("{aliases} alias{} still point at {from}, which keeps other actions") => { "{aliases} 处别名仍指向 {from}，该按键仍有其他动作{:.0}" };
     ("{count} alias{} of {from} now point at {to}") => { "{count} 处 {from} 的别名现在指向 {to}{:.0}" };
+    ("All changes from \"{}\" will apply when the game closes to avoid a movement key conflict.") => { "为避免移动键冲突，“{}”的所有更改将在退出游戏后一起应用。" };
     ("{n} native key change{} from \"{}\" will be written when the game closes (changing them mid-game can crash it).") => { "来自“{1}”的 {n} 项原生键位更改将在游戏关闭后写入（运行中修改可能导致崩溃）。{0:.0}" };
     ("can't replace {}: {e}") => { "无法替换 {}：{e}" };
     ("can't write {}: {e}") => { "无法写入 {}：{e}" };

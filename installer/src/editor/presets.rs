@@ -22,6 +22,12 @@ pub struct Preset {
 pub static PRESETS: &[Preset] = &[
     Preset { id: "default", label: "Upstream default", description: "The bindings truekeys ships with.", caution: None },
     Preset {
+        id: "azerty",
+        label: "AZERTY (ZQSD)",
+        description: "Upstream default with only A/Q and W/Z swapped.",
+        caution: None,
+    },
+    Preset {
         id: "gta",
         label: "GTA V / FPS style",
         description: "L Alt switches character, Mouse 4 is the pressure meter, middle mouse pings, motorbike lean on L Shift / L Ctrl, and aircraft fly on W S (pitch), A D (roll), Q E (yaw), L Shift / L Ctrl (throttle), J (vertical flight mode) and K (radio menu).",
@@ -238,10 +244,34 @@ fn apply_gta(doc: &Doc) -> Applied {
     Applied { doc: r.doc, steps: r.steps, notes: r.notes }
 }
 
-/// Applies preset `id` to `doc` (`default`: the shipped file, for the "Upstream default" preset).
+/// Swap the input names in one pass over the original, including all [native]
+/// lines and empty overrides. Group names, targets and comments stay as shipped.
+fn apply_azerty(default: &Doc) -> Result<Applied, String> {
+    let mut doc = default.clone();
+    for s in default.sections() {
+        if matches!(s.name.as_str(), "options" | "mouse" | "groups") {
+            continue;
+        }
+        for i in s.start..s.end {
+            let Some(b) = default.bind_at(i) else { continue };
+            let key = match b.key.as_str() {
+                "A" | "a" => "Q",
+                "Q" | "q" => "A",
+                "W" | "w" => "Z",
+                "Z" | "z" => "W",
+                _ => continue,
+            };
+            doc.edit_bind(i, Some(key), None)?;
+        }
+    }
+    Ok(Applied { doc, steps: vec![tr("AZERTY (ZQSD)").into()], notes: Vec::new() })
+}
+
+/// Applies preset `id`. The default and AZERTY presets always start from the shipped file.
 pub fn apply(id: &str, doc: &Doc, default: &Doc) -> Result<Applied, String> {
     match id {
         "default" => Ok(Applied { doc: default.clone(), steps: vec![tr("Loaded the upstream default").into()], notes: Vec::new() }),
+        "azerty" => apply_azerty(default),
         "gta" => Ok(apply_gta(doc)),
         _ => Err(tr_format!("no preset {id}", id = id)),
     }
@@ -319,6 +349,38 @@ mod tests {
             assert!(switch_flight_keys(&doc, plane).is_err());
             assert_eq!(doc.text(), text);
         }
+    }
+
+    #[test]
+    fn azerty_uses_the_shipped_bindings_across_states_and_restores_them() {
+        let default = Doc::parse(crate::editor::default_ini());
+        let custom = Doc::parse("[foot]\nF11 = JUMP\n");
+        let az = apply("azerty", &custom, &default).unwrap().doc;
+        let (before, after) = (Model::build(&default), Model::build(&az));
+        assert!(warnings(&after).is_empty());
+        for (from, to) in [("A", "Q"), ("Q", "A"), ("W", "Z"), ("Z", "W")] {
+            let native = |m: &Model, key: &str| m.native.iter().filter(|b| b.key == key).flat_map(|b| b.words.clone()).collect::<Vec<_>>();
+            assert_eq!(native(&before, from), native(&after, to));
+            for state in crate::editor::model::STATES {
+                let words = |m: &Model, key: &str| state.effective_bind(m, key).map(|b| b.words.clone());
+                assert_eq!(words(&before, from), words(&after, to), "{} {to}", state.id);
+            }
+        }
+        assert_eq!(effective_words(&az, "foot", "Z").unwrap(), ["@LS_UP"]);
+        assert_eq!(effective_words(&az, "car", "Q").unwrap(), ["@STEER_LEFT"]);
+        assert_eq!(effective_words(&az, "menu", "A").unwrap(), ["key:F13"]);
+        assert_eq!(apply("azerty", &az, &default).unwrap().doc, az);
+        assert_eq!(apply("default", &az, &default).unwrap().doc, default);
+        assert_eq!(apply("azerty", &default, &az).unwrap().doc, default);
+    }
+
+    #[test]
+    fn azerty_changes_only_input_keys_including_empty_overrides() {
+        let ini = "[groups]\r\n@A = JUMP\r\n[native]\r\n Q = COVER,SWITCH_CHARACTER # A Q\r\n\
+                   [foot]\r\nW = @A,key:F13  # W Z\r\nF15 = key:W\r\n[aim : -]\r\nW =";
+        let d = Doc::parse(ini);
+        let az = apply("azerty", &d, &d).unwrap().doc;
+        assert_eq!(az.text(), ini.replace(" Q =", " A =").replace("\nW =", "\nZ ="));
     }
 
     #[test]

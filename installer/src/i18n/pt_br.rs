@@ -553,6 +553,7 @@ pub(super) fn text(en: &str) -> &str {
         "Untitled" => "Sem título",
         "Update" => "Atualizar",
         "Updated. Restart truekeys to see the new icon in the taskbar." => "Atualizado. Reinicie o truekeys para ver o novo ícone na barra de tarefas.",
+        "Upstream default with only A/Q and W/Z swapped." => "Troca apenas A com Q e W com Z no padrão original.",
         "Upstream default" => "Padrão original",
         "Use" => "Usar",
         "Use one key with the modifiers." => "Use apenas uma tecla junto com os modificadores.",
@@ -848,6 +849,7 @@ macro_rules! pt_format {
     ("{name} (edited)") => { "{name} (editado)" };
     ("{n} is written as an inline table") => { "{n} usa o formato de tabela em linha" };
     ("{n} issue{}") => { "{n} problema{}" };
+    ("All changes from \"{}\" will apply when the game closes to avoid a movement key conflict.") => { "Para evitar conflitos nas teclas de movimento, todas as alterações de \"{}\" serão aplicadas ao fechar o jogo." };
     ("{n} native key change{} from \"{}\" will be written when the game closes (changing them mid-game can crash it).") => { "Ao fechar o jogo, o truekeys aplicará {n} mudança{} de tecla nativa de \"{}\". Alterá-las durante o jogo pode causar travamentos." };
     ("{n} {unit}{} ago") => { "há {n} {unit}{}" };
     ("{n}: already in place.") => { "{n} já está em uso." };
