@@ -3491,6 +3491,7 @@ mod game {
         let drone = crate::drone::yawing(&mut k.drone_since, drone_watch, hooks::learn::frame(), hooks::learn::read_within);
         if drone != k.drone {
             k.drone = drone;
+            runtime::DRONE_ACTIVE.store(drone, Ordering::Relaxed);
             k.drone_stick = Default::default();
             k.drone_stick_y = Default::default();
             k.log.line(if drone { "DRONE mouse steering" } else { "DRONE steering off" });
@@ -4958,6 +4959,14 @@ mod game {
         pub fn atm_hints() -> [bool; 2] {
             let hints = ATM_HINTS.load(Ordering::Relaxed);
             [hints & 1 != 0, hints & 2 != 0]
+        }
+
+        // The renderer cannot borrow Controls: it can run during the input tick.
+        // DRONE_READS includes ordinary helicopters still being classified.
+        pub(super) static DRONE_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+        pub fn drone_active() -> bool {
+            DRONE_ACTIVE.load(Ordering::Relaxed)
         }
 
         static WHEEL_OPEN: AtomicBool = AtomicBool::new(false);
