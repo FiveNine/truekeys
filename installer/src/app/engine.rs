@@ -419,6 +419,27 @@ mod tests {
     }
 
     #[test]
+    fn a_preset_cannot_swap_a_live_primary_key_and_its_combo_partner() {
+        let (d, mut req) = setup("native-order");
+        let path = req.folder.join("truekeys.ini");
+        let old = "[native]\nCapsLock = SPECIAL_ABILITY\nF14 = SPECIAL_ABILITY\n";
+        let next = "[native]\nF14 = SPECIAL_ABILITY\nCapsLock = SPECIAL_ABILITY\n";
+        std::fs::write(&path, old).unwrap();
+        req.preset = true;
+        req.running = true;
+        req.text = next.into();
+        let out = apply(&req);
+        assert!(out.error.is_none() && !out.changed);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+        assert_eq!(out.staged.as_deref(), Some(next));
+        req.running = false;
+        let out = apply(&req);
+        assert!(out.error.is_none() && out.changed && out.staged.is_none());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), next);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn staged_preset_wont_switch_the_host_on_exit() {
         let (d, mut req) = setup("preset-live");
         let old = format!("[options]\nvodka = on\n{OLD}");
