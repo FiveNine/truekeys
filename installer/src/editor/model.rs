@@ -459,6 +459,18 @@ impl Model {
         self.options.get(key).map(|o| o.value.as_str())
     }
 
+    /// A later [options] keybind line replaces earlier native assignments.
+    pub(super) fn native_active(&self, line: usize) -> bool {
+        self.options.get("keybind").is_none_or(|opt| line > opt.idx)
+    }
+
+    /// These older native assignments are not separate rows in the editor.
+    pub(super) fn legacy_keys(&self) -> Vec<String> {
+        let Some(old) = self.option("keybind") else { return Vec::new() };
+        let (cfg, _) = crate::config::Config::parse(&format!("[options]\nkeybind = {old}"));
+        cfg.keybind.iter().map(|(_, k)| crate::config::key_name(*k)).collect()
+    }
+
     pub fn mouse_option(&self, key: &str) -> Option<&str> {
         self.mouse.get(key).map(|o| o.value.as_str())
     }

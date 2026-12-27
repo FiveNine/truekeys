@@ -397,6 +397,7 @@ pub(super) fn text(en: &str) -> &str {
         "Puts truekeys in your app menu and its icon in the taskbar: a .desktop file and icon in ~/.local/share." => "Adiciona o truekeys ao menu de aplicativos e o ícone à barra de tarefas. O arquivo .desktop e o ícone ficam em ~/.local/share.",
         "Quick throw" => "Arremesso rápido",
         "Radio episodes" => "Episódios de rádio",
+        "Check keybind in [options]. It conflicts with this edit. Nothing changed." => "Verifique keybind em [options]. Há um conflito com esta edição. Nada foi alterado.",
         "This radio binding is shared. Move the radio menu in this layout to keep the other layouts unchanged." => "Este atalho de rádio é compartilhado. Mova o menu do rádio neste layout para preservar os outros.",
         "Another key has a custom aiming binding. Move it back or remove that row before resetting this key." => "Outra tecla tem um atalho de mira personalizado. Mova a ação de volta ou remova essa linha antes de redefinir esta tecla.",
         "Another key has a custom pickup binding. Move it back or remove that row before resetting this key." => "Outra tecla tem um atalho personalizado para pegar itens. Mova-o de volta ou remova essa linha antes de redefinir esta tecla.",
