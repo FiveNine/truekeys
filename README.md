@@ -364,10 +364,17 @@ the horn in the car controls, the game keeps its shared control.
 </picture>
 </p>
 
-**Flying without a numpad.** In `truekeys.ini`, find `[plane : vehicle]` for planes or
-`[heli : vehicle]` for helicopters. If I, K, J and L are free in that section, replace just
-the four default `Num8`, `Num5`, `Num4` and `Num6` lines with the lines below. Repeat in the
-other section if you want both aircraft to use the same keys.
+**Flying without a numpad.** In **Bindings**, select **Plane** or **Helicopter**. Use the
+on-screen keypad even if your keyboard has none. Check that I, K, J and L are free here
+and that the four numbered keys below still show pitch and roll. If you have remapped
+any of them, check your bindings first. Moving onto an occupied key swaps its other actions.
+
+Click **Num8**, choose **Move to another key…** and press **I**. Repeat for **Num5 → K**,
+**Num4 → J** and **Num6 → L**. Check the changes and save. Each move has its own Undo.
+Repeat on the other aircraft page if you want both.
+
+To edit `truekeys.ini` directly, find `[plane : vehicle]` for planes or
+`[heli : vehicle]` for helicopters and replace only those four default lines.
 
 ```ini
 Num8 =
