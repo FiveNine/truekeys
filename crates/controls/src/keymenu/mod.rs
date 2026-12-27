@@ -336,8 +336,6 @@ pub trait Alerts {
 const AFTER_ALERT_MS: u64 = 300;
 /// The screen updates every frame: longer without one and the page is gone.
 const GONE_MS: u64 = 250;
-/// And after this long its question is over.
-const LEFT_MS: u64 = 1_000;
 
 impl Ui {
     pub const fn new() -> Self {
@@ -364,6 +362,12 @@ impl Ui {
     pub fn busy(&self) -> bool {
         self.ask.is_some() || self.shown.is_some()
     }
+    /// A hidden page cannot listen, even if a click was waiting for its next update.
+    pub fn lost_focus(&mut self) {
+        self.seen_at = None;
+        self.accept = false;
+    }
+
     /// The page was on screen a moment ago.
     pub fn up(&self, now: u64) -> bool {
         self.seen_at.is_some_and(|t| now.saturating_sub(t) < GONE_MS)
@@ -786,9 +790,11 @@ impl Driver {
                 _ => {}
             }
         }
-        // The page went away with its question (the game closed the menu): no key is asked for.
-        if self.wait.row.is_some() && !ui.up(now) && now.saturating_sub(self.wait.since.max(ui.seen_at.unwrap_or(0))) > LEFT_MS {
+        // Losing the foreground or the page is not a release of the key we heard.
+        // Check after processing Listen, before sampling any key or wheel notch.
+        if self.wait.row.is_some() && !ui.up(now) {
             self.wait.stop(now);
+            ui.hush();
         }
         match self.wait.step(down, wheel, now) {
             Some(Outcome::Cancelled(row)) => {

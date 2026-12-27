@@ -196,7 +196,7 @@ mod game {
     use alloc::string::String;
     use alloc::vec::Vec;
     use core::fmt::Write as _;
-    use core::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
+    use core::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 
     /// A Settings left / right step: the native key held this long, then this long up before the next.
     const LR_HOLD_MS: u64 = 90;
@@ -834,6 +834,8 @@ mod game {
 
     // Keep raw scroll units and legacy wheel-key steps in the same sample.
     static WHEEL: AtomicU64 = AtomicU64::new(0);
+    // Real focus can come and go between steps while the key page already has the camera asleep.
+    static PAGE_FOCUS_LOST: AtomicBool = AtomicBool::new(false);
     /// How long the game's reads are kept before they tell whether the safe drill is on.
     const DRILL_WATCH_MS: u64 = 120;
     /// The same for the pool table's modes (pool.rs).
@@ -862,6 +864,7 @@ mod game {
         }
         if msg == host::os::WM_KILLFOCUS || (msg == host::os::WM_ACTIVATE && wparam & 0xFFFF == 0) {
             camera::set_focused(false);
+            PAGE_FOCUS_LOST.store(true, Ordering::Release);
             crate::discard_window_input(&WHEEL);
         } else if msg == host::os::WM_SETFOCUS || msg == host::os::WM_ACTIVATE {
             camera::set_focused(true);
@@ -869,9 +872,8 @@ mod game {
         // The raw-input thread sleeps during overlay mode. Only the original foreground
         // game window may latch an exit tap, never an unrelated window of this process.
         let overlay = crate::overlay::on();
-        if overlay && matches!(msg, 0x0100 | 0x0104 | 0x0201..=0x020D)
-            && HOOKED_HWND.load(Ordering::Acquire) == hwnd as isize && host::os::in_front(hwnd)
-        {
+        let in_front = || HOOKED_HWND.load(Ordering::Acquire) == hwnd as isize && host::os::in_front(hwnd);
+        if overlay && matches!(msg, 0x0100 | 0x0104 | 0x0201..=0x020D) && in_front() {
             crate::confine::overlay_message(msg, wparam, lparam);
         }
         if msg == camera::WM_INPUT && !overlay && camera::window_focused() {
@@ -883,7 +885,9 @@ mod game {
             return 0;
         }
         // The key page hears the wheel while it waits for a key (the step keeps it from the game).
-        if msg == host::os::WM_MOUSEWHEEL && (!overlay || crate::keymenu::capturing()) && camera::window_focused() {
+        if msg == host::os::WM_MOUSEWHEEL && crate::overlay::accepts_wheel(
+            crate::overlay::external(), crate::keymenu::capturing(), camera::window_focused(), in_front,
+        ) {
             add_wheel(i32::from(((wparam >> 16) as u16) as i16));
         }
         let r = host::os::call_window_proc(OLD_WNDPROC.load(Ordering::Acquire), hwnd, msg, wparam, lparam);
@@ -919,6 +923,7 @@ mod game {
         }
         pointer::poll();
         if pointer::take_focus_loss() {
+            PAGE_FOCUS_LOST.store(true, Ordering::Release);
             camera::set_focused(false);
         }
         let (dx, dy) = pointer::take_motion();
@@ -1107,6 +1112,9 @@ mod game {
             let name = |c: u16| crate::keymenu::key_label(c, host::os::key_sign);
             // The game's screen has it now: next frame.
             let Some(mut ui) = crate::keymenu::UI.try_lock() else { return };
+            if PAGE_FOCUS_LOST.load(Ordering::Acquire) && PAGE_FOCUS_LOST.swap(false, Ordering::AcqRel) {
+                ui.lost_focus();
+            }
             let accept = self.accept_down;
             let change = self.key_page.step(&mut ui, now, accept, down, wheel, &letters, &name);
             let notes = core::mem::take(&mut ui.notes);
@@ -2187,17 +2195,21 @@ mod game {
                 }
             }
         }
+        // One sample for both paths. A notch arriving after this swap belongs to the next step.
+        let wheel_sample = WHEEL.swap(0, Ordering::Relaxed);
         {
+            let page_focus = switch_focus && !crate::overlay::external();
+            if !page_focus {
+                PAGE_FOCUS_LOST.store(true, Ordering::Release);
+            }
             let down = |key: Option<u16>| {
-                let is = |c: &u16| switch_focus && overlay_down(*c);
+                let is = |c: &u16| page_focus && overlay_down(*c);
                 match key {
                     Some(c) => Some(c).filter(is),
                     None => crate::keymenu::candidates().find(is),
                 }
             };
-            // The notches stay for the game when no key is waited for (taken below).
-            let wheel = WHEEL.load(Ordering::Relaxed) as i32;
-            k.key_page_step(now, &down, wheel);
+            k.key_page_step(now, &down, wheel_sample as i32);
         }
         let overlay = crate::overlay::on();
         if was_overlay || overlay {
@@ -2221,7 +2233,6 @@ mod game {
         // Scroll notches become key presses one at a time: each press lasts wheel_ms, then the key
         // stays up for a gap before the next, and at most 2 notches wait (a fast spin is 1-2
         // steps, not a jump through the whole list).
-        let wheel_sample = WHEEL.swap(0, Ordering::Relaxed);
         let wheel_sample = if was_overlay || focus.is_none() { 0 } else { wheel_sample };
         let wheel_delta = (wheel_sample >> 32) as i32;
         let wheel = wheel_sample as i32;

@@ -401,6 +401,46 @@ fn an_answer_is_not_a_press_on_the_row() {
 }
 
 #[test]
+fn a_focus_change_is_not_a_key_release() {
+    for key in ["F8", "LAlt"] {
+        let mut p = Pc::stock();
+        let jump = row(0, "Jump / Climb");
+        p.accept(jump);
+        p.down = vec![code(key)];
+        p.run(1);
+        p.ui.lost_focus();
+        p.down.clear();
+        p.run(1);
+        assert!(p.alert.is_none(), "no swap on Alt+Tab");
+        assert_eq!(p.writes, 0);
+        p.settle();
+        assert!(!p.d.capturing(p.now));
+        p.accept(jump);
+        p.press(code("F8"));
+        assert_eq!(p.key(jump), "F8");
+    }
+}
+
+#[test]
+fn a_queued_listen_cannot_take_a_key_from_an_overlay_or_a_closed_page() {
+    let mut p = Pc::stock();
+    let jump = row(0, "Jump / Climb");
+    p.ui.want(Do::Listen(jump));
+    p.ui.lost_focus();
+    p.run(2);
+    p.press(code("F8"));
+    assert_eq!(p.writes, 0);
+    p.settle();
+    p.accept(jump);
+    assert!(p.d.capturing(p.now));
+    p.open = false;
+    p.run(20);
+    assert!(!p.ui.up(p.now));
+    p.press(code("F8"));
+    assert_eq!(p.writes, 0);
+}
+
+#[test]
 fn leaving_the_page_ends_the_question() {
     let mut p = Pc::stock();
     p.accept(row(0, "Jump / Climb"));
