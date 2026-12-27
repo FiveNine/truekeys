@@ -160,7 +160,7 @@ impl Presence {
 /// prevent the OS from removing it when the game exits.
 #[derive(Default)]
 struct Monitor {
-    session: Option<(std::path::PathBuf, Owner, Option<u64>)>,
+    sessions: std::collections::BTreeMap<std::path::PathBuf, (Owner, Option<u64>)>,
 }
 
 impl Monitor {
@@ -171,13 +171,12 @@ impl Monitor {
         let owner = status.as_ref().and_then(|(s, _)| s.owner);
         // The status file can briefly disappear or be incomplete during replacement.
         // Only bridge a gap for a verified owner in this exact game folder.
-        if let Some((dir, last, live)) = &self.session {
+        // Switching to a second installation must not make the first look closed.
+        self.sessions.retain(|_, (owner, _)| owner.alive());
+        if let Some((last, live)) = self.sessions.get(folder) {
             let missing_live =
                 live.is_some() && status.as_ref().is_some_and(|(s, _)| s.live.is_none());
-            if dir == folder
-                && (owner.is_none() || (owner == Some(*last) && missing_live))
-                && last.alive()
-            {
+            if owner.is_none() || (owner == Some(*last) && missing_live) {
                 return Presence::Running {
                     live: *live,
                     waiting: true,
@@ -192,14 +191,16 @@ impl Monitor {
         if let Some((s, modified)) = status {
             let waiting = !fresh(modified);
             if !waiting || s.owner.is_some_and(Owner::alive) {
-                self.session = s.owner.map(|owner| (folder.to_owned(), owner, s.live));
+                if let Some(owner) = s.owner {
+                    self.sessions.insert(folder.to_owned(), (owner, s.live));
+                }
                 return Presence::Running {
                     live: s.live,
                     waiting,
                 };
             }
         }
-        self.session = None;
+        self.sessions.remove(folder);
         // Older versions can also signal activity through their run log.
         let logging = std::fs::read_dir(folder).ok().is_some_and(|rd| {
             rd.filter_map(|e| e.ok()).any(|e| {
@@ -406,6 +407,48 @@ mod tests {
         }
         .alive());
         (format!("session-linux {pid} {start}"), ())
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn switching_folders_keeps_live_owners_through_a_status_gap() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("truekeys-sessions-{}", std::process::id()));
+        let mut owners = Vec::new();
+        for i in [1, 2] {
+            let dir = root.join(i.to_string());
+            fs::create_dir_all(&dir).unwrap();
+            let id = (i << 32) | u64::from(std::process::id());
+            let (owner, keep) = own_session(id);
+            owners.push(keep);
+            let status = dir.join(STATUS_FILE);
+            fs::write(&status, format!("{LIVE_KEY} {id:016x}\n{owner}\n")).unwrap();
+            age(&status);
+            assert!(running(&dir));
+            fs::remove_file(status).unwrap();
+        }
+        for i in [1, 2, 1] {
+            let dir = root.join(i.to_string());
+            assert!(running(&dir));
+            assert!(last_presence(&dir).waiting());
+            assert_eq!(
+                last_presence(&dir).live(),
+                Some((i << 32) | u64::from(std::process::id()))
+            );
+            assert_eq!(
+                last_presence(&root.join((3 - i).to_string())),
+                Presence::Closed
+            );
+        }
+        #[cfg(windows)]
+        {
+            owners.remove(0);
+            assert!(!running(&root.join("1")));
+            assert!(running(&root.join("2")));
+            owners.clear();
+            assert!(!running(&root.join("2")));
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(any(windows, target_os = "linux"))]
