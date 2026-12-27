@@ -363,6 +363,27 @@ the horn in the car controls, the game keeps its shared control.
   <img alt="Helicopter & plane: keyboard and mouse bindings" src="docs/img/air-light.png" width="100%">
 </picture>
 </p>
+
+**Flying without a numpad.** In `truekeys.ini`, find `[plane : vehicle]` for planes or
+`[heli : vehicle]` for helicopters. If I, K, J and L are free in that section, replace just
+the four default `Num8`, `Num5`, `Num4` and `Num6` lines with the lines below. Repeat in the
+other section if you want both aircraft to use the same keys.
+
+```ini
+Num8 =
+I = @PITCH_DOWN
+Num5 =
+K = @PITCH_UP
+Num4 =
+J = @ROLL_LEFT
+Num6 =
+L = @ROLL_RIGHT
+```
+
+Leave the old keys with empty values. Otherwise the aircraft inherit the lean controls
+on `Num8` and `Num5` from `[vehicle]`. This changes only pitch and roll. Target selection on
+`Num7` and `Num9` is separate.
+
 </details>
 
 <details>
