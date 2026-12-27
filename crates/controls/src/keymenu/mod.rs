@@ -148,6 +148,12 @@ fn groups(tab: Option<usize>) -> Vec<(String, Vec<Item>)> {
     out
 }
 
+/// Use the host's keycap spelling for both the rows and the swap question.
+/// The key kept by the page and written to the file is still the original VK.
+pub fn page_label(cfg: &Config, key: u16, sign: impl Fn(u16) -> u32) -> String {
+    key_label(cfg.prompt_key(key), sign)
+}
+
 /// What a key is called on the player's keyboard. `sign`: what the key types there (0: nothing).
 pub fn key_label(key: u16, sign: impl Fn(u16) -> u32) -> String {
     let words = match key {

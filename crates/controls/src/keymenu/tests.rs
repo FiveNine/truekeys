@@ -234,6 +234,24 @@ fn a_click_takes_the_button_it_is_on() {
 }
 
 #[test]
+fn pengvin_key_names_follow_the_prompt_setting_without_remapping_input() {
+    for (host, enabled) in [(false, true), (true, true), (true, false)] {
+        let text = format!("[options]\npengvin_swap_yz_prompts = {}\npressure_key = Y\noverlay_key = Z\n", if enabled { "on" } else { "off" });
+        let cfg = Config::parse_for_host(&text, host).0;
+        let mut page = Driver::default();
+        page.loaded(&text, &cfg.mouse, US);
+        let names = page.labels(&|k| page_label(&cfg, k, |_| 0));
+        for (item, key, swapped) in [("Pressure Meter", "Y", "Z"), ("Free the Mouse Cursor", "Z", "Y")] {
+            let r = row(5, item);
+            assert_eq!(page.keys[r], Some(code(key)));
+            assert_eq!(names.keys[r], if host && enabled { swapped } else { key });
+        }
+        assert_eq!(page_label(&cfg, code("Num8"), |_| 0), "Numpad 8");
+        assert_eq!(page.text, text);
+    }
+}
+
+#[test]
 fn keys_are_named_as_on_the_keyboard() {
     let french = |k: u16| match k {
         0xBA => u32::from('$'),

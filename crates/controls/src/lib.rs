@@ -1103,13 +1103,13 @@ mod game {
 
         /// The keys and settings in use, on the key page.
         fn key_page_show(&self) {
-            crate::keymenu::shown(&self.key_page.labels(&|c| crate::keymenu::key_label(c, host::os::key_sign)));
+            crate::keymenu::shown(&self.key_page.labels(&|c| crate::keymenu::page_label(&self.cfg, c, host::os::key_sign)));
         }
 
         /// One frame of the key page (keymenu.rs): the key it waits for, and what goes into the file.
         fn key_page_step(&mut self, now: u64, down: &dyn Fn(Option<u16>) -> Option<u16>, wheel: i32) {
             let letters = || crate::rebind::letters(host::os::letter_keys());
-            let name = |c: u16| crate::keymenu::key_label(c, host::os::key_sign);
+            let name = |c: u16| crate::keymenu::page_label(&self.cfg, c, host::os::key_sign);
             // The game's screen has it now: next frame.
             let Some(mut ui) = crate::keymenu::UI.try_lock() else { return };
             if PAGE_FOCUS_LOST.load(Ordering::Acquire) && PAGE_FOCUS_LOST.swap(false, Ordering::AcqRel) {
