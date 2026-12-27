@@ -76,6 +76,10 @@ impl Live {
             self.channel = Channel::open(id);
         }
         if self.available() && !self.follow && !self.highlight {
+            #[cfg(windows)]
+            if let Some(channel) = &mut self.channel {
+                channel.stop_highlighting();
+            }
             // Keep the switches usable, but let this editor's request expire.
             // A second Windows editor may still be refreshing the same page.
             self.snapshot = None;
@@ -83,11 +87,13 @@ impl Live {
             return None;
         }
         if now >= self.next {
-            self.snapshot = self.channel.as_ref().and_then(|channel| {
+            self.snapshot = self.channel.as_mut().and_then(|channel| {
                 let t = platform::now();
-                let frame = channel.frame();
-                frame.request(t, self.highlight);
-                frame.read(t, self.highlight)
+                #[cfg(windows)]
+                channel.request(t, self.highlight);
+                #[cfg(not(windows))]
+                channel.frame().request(t, self.highlight);
+                channel.frame().read(t, self.highlight)
             });
             // Keep polling faster than the 105 ms tap window even if the game
             // has just lost focus. The first press back must remain visible.

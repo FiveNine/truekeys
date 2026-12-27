@@ -264,6 +264,75 @@ fn publisher_reconnects_after_a_stalled_linux_editor() {
     assert_eq!(snapshot.keys[0], 2);
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_readers_share_layout_without_cancelling_highlights() {
+    let folder: Vec<_> = format!("two-editors-{}", std::process::id())
+        .encode_utf16()
+        .collect();
+    let session = Some(wire::folder_id(folder.iter().copied()));
+    let mut game = Publisher::new(&folder);
+    let ctx = egui::Context::default();
+    let mut first = Live {
+        highlight: true,
+        ..Live::default()
+    };
+    let mut second = Live::default();
+    let publish = |game: &mut Publisher| {
+        let keys = game.sample(platform::now(), true, &[0; 256], &[1]).unwrap();
+        game.publish("car", std::iter::empty(), Mode::default(), keys);
+        keys
+    };
+
+    // The layout-only window polls last on every frame.
+    first.poll_now(&ctx, session);
+    second.poll_now(&ctx, session);
+    for _ in 0..3 {
+        assert_ne!(publish(&mut game), Keys::default());
+        assert_eq!(first.poll_now(&ctx, session), Some("car"));
+        assert_eq!(second.poll_now(&ctx, session), Some("car"));
+        assert!(first.pressed("Mouse1"));
+        assert_eq!(second.snapshot.as_ref().unwrap().keys, Keys::default());
+    }
+
+    // Either editor can stop highlighting without cancelling the other.
+    second.highlight = true;
+    second.poll_now(&ctx, session);
+    first.highlight = false;
+    first.poll_now(&ctx, session);
+    assert_ne!(publish(&mut game), Keys::default());
+    second.poll_now(&ctx, session);
+    assert!(second.pressed("Mouse1"));
+    drop(second);
+    assert_eq!(publish(&mut game), Keys::default());
+    assert_eq!(first.poll_now(&ctx, session), Some("car"));
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_readers_expire_and_reclaim_highlights_independently() {
+    let id = wire::folder_id(format!("reclaim-{}", std::process::id()).encode_utf16());
+    let page = Channel::create(id).unwrap();
+    let mut sleeping = Channel::open(id).unwrap();
+    let mut active = Channel::open(id).unwrap();
+    let mut layout = Channel::open(id).unwrap();
+    let expiry = 100 + wire::EXPIRE_MS;
+    sleeping.request(100, true);
+    layout.request(expiry - 1, false);
+    assert_eq!(page.frame().interest(|| expiry - 1), Interest::Highlights);
+    assert_eq!(page.frame().interest(|| expiry), Interest::Layout);
+
+    active.request(expiry, true);
+    drop(sleeping);
+    assert_eq!(page.frame().interest(|| expiry), Interest::Highlights);
+    active.request(expiry + 1, false);
+    assert_eq!(page.frame().interest(|| expiry + 1), Interest::Layout);
+    assert_eq!(
+        page.frame().interest(|| expiry + 1 + wire::EXPIRE_MS),
+        Interest::Idle
+    );
+}
+
 #[test]
 fn expiry_and_folder_isolation() {
     let frame = wire::Frame::default();

@@ -5,7 +5,7 @@ use core::sync::atomic::{fence, AtomicU64, Ordering::*};
 // Bump all channel names together if the shared frame format changes.
 macro_rules! version {
     () => {
-        "v4"
+        "v5"
     };
 }
 
@@ -79,6 +79,9 @@ pub struct Snapshot {
 #[derive(Default)]
 pub struct Frame {
     request: AtomicU64,
+    // Windows readers share one layout heartbeat. Only opt-in readers claim
+    // a slot, so layout polling can never renew another editor's key request.
+    pub highlights: [AtomicU64; 8],
     sequence: AtomicU64,
     updated: AtomicU64,
     base: AtomicU64,
@@ -91,6 +94,10 @@ impl Frame {
     pub fn request(&self, now: u64, highlight: bool) {
         self.request.store(now * 2 + highlight as u64, Release);
     }
+    pub fn request_layout(&self, now: u64) {
+        // A delayed Windows poll must not move the shared heartbeat backwards.
+        self.request.fetch_max(now * 2, Release);
+    }
     pub fn requested(&self) -> u64 {
         self.request.load(Acquire)
     }
@@ -100,8 +107,15 @@ impl Frame {
     pub fn interest(&self, clock: impl FnOnce() -> u64) -> Interest {
         let request = self.requested();
         // Avoid a platform clock call on each tick before an editor attaches.
-        if request == 0 || clock().saturating_sub(request >> 1) >= EXPIRE_MS {
-            Interest::Idle
+        if request == 0 {
+            return Interest::Idle;
+        }
+        let now = clock();
+        if now.saturating_sub(request >> 1) >= EXPIRE_MS {
+            return Interest::Idle;
+        }
+        if self.highlights.iter().any(|slot| slot.load(Acquire) > now) {
+            Interest::Highlights
         } else {
             Interest::from_request(request)
         }

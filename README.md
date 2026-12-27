@@ -235,8 +235,11 @@ The plugin advertises a session identifier in `truekeys-status.txt`. No key data
 that file. Windows uses a named mapping. Linux uses a private temporary page in `/dev/shm` for
 the same user. Wine needs its usual Z: mapping to access that directory from the Linux editor.
 Containers or sandboxes with separate shared memory namespaces cannot use this connection.
-Highlights clear when the game loses focus. The runtime clears each reader’s page when its request
-expires, even if another reader is still active. On Linux, reopening the editor after
+Highlights clear when the game loses focus. Windows editors viewing the same game can choose
+**Highlight keys** independently. A layout-only window gets no key highlights and cannot keep
+another window’s request alive. The game tracks up to eight simultaneous highlight requests.
+Closing a window releases its request. If it stops responding, the request expires after 750 ms.
+The Windows and Linux pages also expire independently. On Linux, reopening the editor after
 a crash reconnects to the running game automatically.
 Other processes running as the same user are not isolated from this data.
 

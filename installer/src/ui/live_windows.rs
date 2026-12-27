@@ -1,4 +1,5 @@
-use super::wire::{name, Frame};
+use super::wire::{name, Frame, EXPIRE_MS};
+use std::sync::atomic::Ordering::Relaxed;
 #[link(name = "kernel32", kind = "raw-dylib")]
 extern "system" {
     fn GetTickCount64() -> u64;
@@ -24,6 +25,8 @@ pub fn now() -> u64 {
 pub struct Channel {
     pub id: u64,
     handle: usize,
+    // Index and deadline of this window's last successful opt-in.
+    highlight: Option<(usize, u64)>,
     view: core::ptr::NonNull<Frame>,
 }
 // SAFETY: process-wide mapping, atomic fields only. The owner unmaps after the last borrow.
@@ -57,7 +60,12 @@ impl Channel {
                 return None;
             }
             match core::ptr::NonNull::new(MapViewOfFile(handle, 2, 0, 0, SIZE)) {
-                Some(view) => Some(Self { handle, view, id }),
+                Some(view) => Some(Self {
+                    handle,
+                    view,
+                    id,
+                    highlight: None,
+                }),
                 None => {
                     CloseHandle(handle);
                     None
@@ -65,6 +73,37 @@ impl Channel {
             }
         }
     }
+    pub fn stop_highlighting(&mut self) {
+        if let Some((i, deadline)) = self.highlight.take() {
+            // A suspended editor must not clear a slot reclaimed by another.
+            let _ = self.frame().highlights[i].compare_exchange(deadline, 0, Relaxed, Relaxed);
+        }
+    }
+
+    pub fn request(&mut self, now: u64, highlight: bool) {
+        if !highlight {
+            self.stop_highlighting();
+        } else {
+            let next = now + EXPIRE_MS;
+            // Only deadlines are shared. No process IDs or input history.
+            let slots = &self.frame().highlights;
+            let renewed = self.highlight.and_then(|(i, old)| {
+                slots[i]
+                    .compare_exchange(old, next, Relaxed, Relaxed)
+                    .ok()
+                    .map(|_| i)
+            });
+            let index = renewed.or_else(|| {
+                slots.iter().position(|slot| {
+                    let old = slot.load(Relaxed);
+                    old <= now && slot.compare_exchange(old, next, Relaxed, Relaxed).is_ok()
+                })
+            });
+            self.highlight = index.map(|i| (i, next));
+        }
+        self.frame().request_layout(now);
+    }
+
     pub fn frame(&self) -> &Frame {
         // SAFETY: page-aligned mapping of SIZE bytes. Every bit pattern is valid.
         unsafe { self.view.as_ref() }
@@ -72,6 +111,7 @@ impl Channel {
 }
 impl Drop for Channel {
     fn drop(&mut self) {
+        self.stop_highlighting();
         // SAFETY: these resources belong to this instance and are released once.
         unsafe {
             UnmapViewOfFile(self.view.as_ptr());
