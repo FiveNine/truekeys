@@ -687,6 +687,27 @@ fn paired_helpers(m: &Model, state: &State, physical: &str) -> BTreeMap<String, 
     pairs
 }
 
+// Moving an inherited binding appends a mask followed by a copy in this section.
+// Only remove that exact pair when the parent still supplies the default action.
+fn inherited_move_copy(d: &Doc, m: &Model, dm: &Model, state: &State, key: &str, mask: usize) -> Option<usize> {
+    let want = state.effective_bind(dm, key)?;
+    if want.words.is_empty() || d.lines[mask].raw != format_bind(key, "") {
+        return None;
+    }
+    let parent = state.section_order(m).iter().skip(1).find_map(|name| {
+        m.section(name)?.binds.iter().rev().find(|b| b.key == key)
+    })?;
+    if parent.words != want.words {
+        return None;
+    }
+    let section = m.section(state.edit_section(m))?;
+    let mut copies = section.binds.iter().filter(|b| b.words == want.words);
+    let copy = copies.next()?;
+    (copy.idx == mask + 1 && copies.next().is_none()
+        && !fallback_binds(m, state, &copy.key) && state.effective_bind(dm, &copy.key).is_none()
+        && d.lines[copy.idx].raw == format_bind(&copy.key, &want.words.join(" "))).then_some(copy.idx)
+}
+
 /// Puts one key back to what the default does with it in this state.
 pub fn reset_key(doc: &Doc, default: &Doc, state_id: &str, key: &str) -> OpResult {
     let state = st(state_id)?;
@@ -716,7 +737,12 @@ pub fn reset_key(doc: &Doc, default: &Doc, state_id: &str, key: &str) -> OpResul
         if same {
             continue;
         }
-        let cur_idx: Vec<usize> = cur.iter().map(|b| b.idx).collect();
+        let mut cur_idx: Vec<usize> = cur.iter().map(|b| b.idx).collect();
+        if name == own && def.is_empty() && cur.len() == 1 {
+            if let Some(copy) = inherited_move_copy(&d, &m, &dm, state, &k, cur[0].idx) {
+                cur_idx.push(copy);
+            }
+        }
         let def_raw: Vec<String> = def.iter().map(|b| default.lines[b.idx].raw.clone()).collect();
         let def_words: Vec<String> = def.iter().map(|b| sig(&b.words)).collect();
         d.remove_lines(&cur_idx);
@@ -1067,6 +1093,33 @@ mod tests {
         let custom = Doc::parse(&format!("{inherited}Q =\n"));
         let reset = reset_key(&custom, &default, "foot", "Q").unwrap().0;
         assert_eq!(reset.text(), inherited);
+    }
+
+    #[test]
+    fn resetting_an_inherited_move_after_reopening_removes_the_extra_key() {
+        let default = def();
+        for (page, source) in [("car", "A"), ("aim", "W"), ("plane", "Q")] {
+            let moved = swap_keys(&default, page, source, "F11").unwrap().0;
+            let reset = reset_key(&Doc::parse(&moved.text()), &default, page, source).unwrap().0;
+            assert_eq!(route(&reset, page, source), route(&default, page, source), "{page}");
+            assert_eq!(route(&reset, page, "F11"), route(&default, page, "F11"), "{page}");
+        }
+    }
+
+    #[test]
+    fn resetting_a_mask_preserves_ambiguous_and_custom_assignments() {
+        let base = "[vehicle]\nA = @STEER_LEFT\n[car : vehicle]\n";
+        let default = Doc::parse(base);
+        for extra in ["J = @STEER_LEFT  # second key\n", "J = @STEER_LEFT\nK = @STEER_LEFT\n",
+                      "# user action\nJ = @STEER_LEFT\n", "J = @STEER_LEFT\nJ = VEH_HORN\n"] {
+            let input = Doc::parse(&format!("{base}A =\n{extra}"));
+            let reset = reset_key(&input, &default, "car", "A").unwrap().0;
+            assert!(reset.text().contains(extra));
+        }
+        let input = Doc::parse("[vehicle]\nA = VEH_HORN\n[car : vehicle]\nA =\nJ = @STEER_LEFT\n");
+        let reset = reset_key(&input, &default, "car", "A").unwrap().0;
+        assert_eq!(route(&reset, "car", "A"), ["VEH_HORN"]);
+        assert_eq!(route(&reset, "car", "J"), ["@STEER_LEFT"]);
     }
 
     #[test]
