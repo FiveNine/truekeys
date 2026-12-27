@@ -447,6 +447,7 @@ pub(super) fn text(en: &str) -> &str {
         "Highlight keys" => "Destacar teclas",
         "Includes unbound keys while the game has focus." => "Inclui teclas sem ação atribuída enquanto o jogo está em foco.",
         "Live" => "Ao vivo",
+        "Show the US Dvorak keyboard diagram" => "Mostrar diagrama do teclado Dvorak dos EUA",
         "Show the numpad" => "Mostrar teclado numérico",
         "Show unnamed and unusable actions" => "Mostrar ações sem nome e indisponíveis",
         "Skip sequence" => "Pular sequência",

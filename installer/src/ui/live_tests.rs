@@ -448,23 +448,27 @@ fn bindings_screen_tracks_layout_and_highlights() {
                     t.galley.job.sections.iter().any(|s| s.format.font_id.size == 22.0)
                 )
             });
-            let lit = output
+            let lit: Vec<_> = output
                 .shapes
                 .iter()
-                .filter(|s| {
-                    matches!(&s.shape,
-                        egui::Shape::Rect(r) if r.fill == egui::Color32::from_rgb(15, 102, 98)
-                    )
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) if r.fill == egui::Color32::from_rgb(15, 102, 98) => {
+                        Some(r.rect)
+                    }
+                    _ => None,
                 })
-                .count();
-            if !opted_in && title_visible {
-                assert_eq!(lit, 0, "unrequested keys lit up");
-                let Some(pos) = output.shapes.iter().find_map(|shape| match &shape.shape {
-                    egui::Shape::Text(t) if t.galley.text() == "Highlight keys" => {
+                .collect();
+            let center = |label: &str| {
+                output.shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
                         Some(t.visual_bounding_rect().center())
                     }
                     _ => None,
-                }) else {
+                })
+            };
+            if !opted_in && title_visible {
+                assert!(lit.is_empty(), "unrequested keys lit up");
+                let Some(pos) = center("Highlight keys") else {
                     assert!(Instant::now() < until, "highlight switch missing");
                     continue;
                 };
@@ -480,12 +484,25 @@ fn bindings_screen_tracks_layout_and_highlights() {
                     let _ = ctx.run(input, |ctx| tab.ui(ctx, &mut shared));
                 }
                 opted_in = true;
-            } else if title_visible && lit == held.len() {
+            } else if title_visible && lit.len() == held.len() {
+                // Switch diagrams while W is held. The highlight must follow its
+                // logical label, even when the same board and live frame are reused.
+                if held == ["W"] {
+                    let w = center("W").expect("W cap");
+                    let comma = center(",").expect("comma cap");
+                    assert!(lit[0].contains(w) && !lit[0].contains(comma));
+                    assert_eq!(w.y > comma.y, shared.settings.dvorak_diagram);
+                    if !shared.settings.dvorak_diagram {
+                        shared.settings.dvorak_diagram = true;
+                        continue;
+                    }
+                    shared.settings.dvorak_diagram = false;
+                }
                 break;
             }
             assert!(
                 Instant::now() < until,
-                "{title} visible={title_visible}, lit={lit}, held={held:?}"
+                "{title} visible={title_visible}, lit={lit:?}, held={held:?}"
             );
             std::thread::sleep(Duration::from_millis(10));
         }

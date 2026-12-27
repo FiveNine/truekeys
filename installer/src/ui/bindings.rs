@@ -1051,6 +1051,7 @@ impl BindingsTab {
         let base = self.live.base_for(state.id).filter(|_| !ed.dirty());
         let board = Arc::clone(ed.board_for(state, base));
         let numpad = self.show_numpad || board.numpad_used;
+        let dvorak = shared.settings.dvorak_diagram;
 
         let avail = ui.available_width().max(700.0);
         // Units: main 15, gap, nav 3, gap, numpad 4, gap, mouse column (3 units).
@@ -1072,7 +1073,8 @@ impl BindingsTab {
                     layout::Row::Gap => y += u * 0.3,
                     layout::Row::Keys(keys) => {
                         let mut x = x0;
-                        for k in keys.iter() {
+                        for &k in *keys {
+                            let k = if dvorak { k.dvorak() } else { k };
                             let w = k.width * u;
                             if !k.key.is_empty() {
                                 cap(ui, this, k.key, k.cap, Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h)));
@@ -1112,10 +1114,16 @@ impl BindingsTab {
         max.x = mx + col_w;
         ui.allocate_rect(Rect::from_min_max(origin, max), Sense::hover());
         self.drag_ghost(ui);
-        if !board.numpad_used {
-            ui.add_space(6.0);
-            ui.checkbox(&mut self.show_numpad, RichText::new(tr("Show the numpad")).color(theme::MUTED).size(12.0));
-        }
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            let label = |s: &str| RichText::new(s).color(theme::MUTED).size(12.0);
+            if !board.numpad_used {
+                ui.checkbox(&mut self.show_numpad, label(tr("Show the numpad")));
+            }
+            if ui.checkbox(&mut shared.settings.dvorak_diagram, label(tr("Show the US Dvorak keyboard diagram"))).changed() {
+                shared.save_settings();
+            }
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
