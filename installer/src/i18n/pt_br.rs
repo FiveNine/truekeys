@@ -43,6 +43,9 @@ pub(super) fn text(en: &str) -> &str {
         "Aiming" => "Mirando",
         "Aims down the sight (L3 while aiming)." => "Usa a mira da arma (L3 ao mirar).",
         "Aims the weapon (LT)." => "Mira com a arma.",
+        "Use the numpad" => "Usar teclado numérico",
+        "Use IJKL" => "Usar IJKL",
+        "Only this aircraft. I/K for pitch, J/L for roll." => "Só para esta aeronave. I/K para arfagem e J/L para rolagem.",
         "Aircraft pitch down" => "Baixar o nariz da aeronave",
         "Aircraft pitch up" => "Levantar o nariz da aeronave",
         "Aircraft roll left" => "Inclinar a aeronave para a esquerda",
@@ -777,6 +780,7 @@ macro_rules! pt_format {
     ("line {}: unknown key \"{}\" (the game skips this line)") => { "linha {} com tecla desconhecida \"{}\". O jogo ignora essa linha" };
     ("line {}: {e} (the game skips this word)") => { "linha {} com erro {e}. O jogo ignora esse termo" };
     ("making {}: {e}") => { "erro ao criar {}. {e}" };
+    ("Check {num} and {letter}. A key is in use or the flight controls were customized. Nothing changed.") => { "Confira {num} e {letter}. Uma tecla está em uso ou os controles de voo foram personalizados. Nada foi alterado." };
     ("no [{name}] section") => { "seção [{name}] ausente" };
     ("no [{section}] section in this file") => { "a seção [{section}] não existe neste arquivo" };
     ("no preset {id}") => { "predefinição {id} ausente" };
