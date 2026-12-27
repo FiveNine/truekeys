@@ -119,7 +119,7 @@ pub fn own_files(exe: &[u16], data: Option<&[u16]>) -> Vec<Vec<u16>> {
     let low = |s: &[u16]| String::from_utf16_lossy(s).to_ascii_lowercase();
     let Some(cut) = exe.iter().rposition(sep) else { return Vec::new() };
     let name = low(&exe[cut + 1..]);
-    if !name.starts_with("vodka") || !name.ends_with(".exe") {
+    if !matches!(name.as_str(), "vodka.exe" | "vodka-continued.exe") {
         return Vec::new();
     }
     let dir = &exe[..cut];
@@ -129,11 +129,53 @@ pub fn own_files(exe: &[u16], data: Option<&[u16]>) -> Vec<Vec<u16>> {
         out.push(file(&dir[..up], "\\bindings.ini"));
     }
     out.push(file(dir, "\\bindings.ini"));
-    if let Some(d) = data.filter(|d| !d.is_empty()) {
+    // Do not infer a writable data file relative to the launcher's working directory.
+    let absolute = |d: &&[u16]| {
+        let Ok(s) = String::from_utf16(d) else { return false };
+        let b = s.as_bytes();
+        b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/')
+            && !s[3..].contains([':', '\0']) && !s[3..].split(['\\', '/']).any(|part| part.ends_with(['.', ' ']))
+    };
+    if let Some(d) = data.filter(absolute) {
         let end = d.iter().rposition(|c| !sep(c)).map_or(0, |i| i + 1);
         out.push(file(&d[..end], "\\larp\\bindings.ini"));
     }
     out
+}
+
+/// A generic bindings.ini or an invalid Enabled setting is not enough evidence.
+fn stock_bindings(text: &str) -> bool {
+    let (mut aim, mut controls) = (false, false);
+    for line in text.trim_start_matches('\u{feff}').lines() {
+        let code = line.split('#').next().unwrap_or("").trim();
+        let Some((name, value)) = code.split_once('=') else { continue };
+        let key = name.trim();
+        if flag(value).is_none() {
+            if key.eq_ignore_ascii_case("Enabled") {
+                return false;
+            }
+            continue;
+        }
+        aim |= key.eq_ignore_ascii_case("NativeAim");
+        controls |= ["KeyboardDriving", "NativeActions", "AircraftTenkeyless", "WheelWeaponSwitch"]
+            .iter().any(|k| key.eq_ignore_ascii_case(k));
+    }
+    aim && controls
+}
+
+fn disabled(mnk: Option<&str>, mousse: Option<&str>) -> bool {
+    mnk.and_then(flag) == Some(false) || matches!(mousse, Some("keys" | "pad"))
+}
+
+/// Fall through only on a confirmed missing file. An inaccessible higher
+/// priority file is not permission to change a different profile.
+fn first_file(files: Vec<Vec<u16>>, mut probe: impl FnMut(&[u16]) -> Option<bool>) -> Option<Vec<u16>> {
+    for f in files {
+        if probe(&f)? {
+            return Some(f);
+        }
+    }
+    None
 }
 
 /// The in-game note after switching VODKA's mode off.
@@ -157,21 +199,27 @@ pub enum Found {
 /// The start-up check: `vodka`: the `vodka = on` option. Returns what it found and a log line.
 #[cfg(not(test))]
 pub fn check(vodka: bool) -> (Found, String) {
-    if host::sys::env_var("LARP_MNK").is_some_and(|v| flag(&String::from_utf16_lossy(&v)) == Some(false)) {
-        return (Found::NoFile, String::from("VODKA: its own keyboard mode is off (LARP_MNK=0)"));
+    let env = |k| host::sys::env_var(k).and_then(|v| String::from_utf16(&v).ok());
+    if disabled(env("LARP_MNK").as_deref(), env("VODKA_MOUSSE_INPUT").as_deref()) {
+        return (Found::NoFile, String::from("VODKA: stock keyboard mode is disabled by the host"));
     }
     let given = host::sys::env_var("LARP_MNK_BINDINGS").filter(|v| !v.is_empty());
+    let direct = given.is_none();
     let own = || {
         let data = host::sys::env_var("LARP_DATA_DIR").or_else(|| host::sys::env_var("LOCALAPPDATA"));
-        own_files(&host::sys::process_exe(), data.as_deref())
-            .into_iter()
-            .find(|f| host::sys::file_stamp(&host::sys::WidePath::from_units(f)).is_some())
+        first_file(own_files(&host::sys::process_exe(), data.as_deref()), |f| {
+            host::sys::regular_file(&host::sys::WidePath::from_units(f))
+        })
     };
     let Some(units) = given.or_else(own) else {
-        let l = if vodka { "VODKA: vodka = on, but no bindings file of VODKA's was found (no LARP_MNK_BINDINGS, none beside its exe): nothing to check" } else { "" };
+        let l = if vodka { "VODKA: no confirmed bindings file. Check Enabled in the active profile or set LARP_MNK_BINDINGS." } else { "" };
         return (Found::NoFile, String::from(l));
     };
     let shown = String::from_utf16_lossy(&units);
+    let name = shown.rsplit(['\\', '/']).next().unwrap_or("").trim_end_matches([' ', '.']);
+    if name.eq_ignore_ascii_case("truekeys.ini") {
+        return (Found::Unchecked, String::from("VODKA WARNING: LARP_MNK_BINDINGS points at truekeys.ini. Choose VODKA's bindings file."));
+    }
     let path = host::sys::WidePath::from_units(&units);
     // VODKA's launcher writes the file before the start; a missing file is VODKA's default (on).
     let size = host::sys::file_stamp(&path).map(|(_, n)| n);
@@ -180,7 +228,13 @@ pub fn check(vodka: bool) -> (Found, String) {
     let Some(text) = bindings_text(bytes.as_deref(), size) else {
         return skipped();
     };
-    let save = |new: &str| host::sys::write_file_checked(&path, bytes.as_deref(), new.as_bytes());
+    if direct && !stock_bindings(text) {
+        return (Found::Unchecked, alloc::format!("VODKA: unrecognized bindings in {shown}. Check Enabled manually. No settings were replaced."));
+    }
+    let save = |new: &str| {
+        (!direct || host::sys::regular_file(&path) == Some(true))
+            && host::sys::write_file_checked(&path, bytes.as_deref(), new.as_bytes())
+    };
     if !vodka {
         // Set up for VODKA before and not now: its file as it was.
         if let Some(old) = switch_back(text) {
@@ -266,9 +320,28 @@ mod tests {
         assert_eq!(files(r"D:\V\BIN\Vodka.EXE", None), [r"D:\V\bindings.ini", r"D:\V\BIN\bindings.ini"]);
         assert_eq!(files("D:/V/vodka-continued.exe", Some("")), [r"D:/V\bindings.ini"]);
         // Other hosts and unknown paths: nothing of theirs is touched.
-        for exe in [r"D:\lmb\larp.exe", r"D:\vodka\game.exe", "vodka.exe", ""] {
+        for exe in [r"D:\lmb\larp.exe", r"D:\vodka\game.exe", r"D:\V\vodka-launcher.exe", r"D:\V\vodka-other.exe", "vodka.exe", ""] {
             assert!(files(exe, Some(r"C:\Local")).is_empty(), "{exe}");
         }
+    }
+
+    #[test]
+    fn only_use_recognized_files_and_stop_at_an_unreadable_parent() {
+        let w = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        for data in ["relative", r"C:relative", r"C:\Data\..\Other", r"\\server\share"] {
+            assert_eq!(own_files(&w(r"C:\V\vodka.exe"), Some(&w(data))).len(), 1);
+        }
+        let files = own_files(&w(r"C:\V\bin\vodka.exe"), None);
+        assert_eq!(first_file(files.clone(), |p| if p == files[0] { None } else { Some(true) }), None);
+        assert_eq!(first_file(files.clone(), |p| Some(p == files[1])), Some(files[1].clone()));
+        assert!(stock_bindings("# custom\nNativeAim = yes\nKeyboardDriving = 0"));
+        for bad in ["", "Enabled = 1", "NativeAim = 1", "NativeAim = 1\nNativeActions = 1\nEnabled = ?"] {
+            assert!(!stock_bindings(bad));
+        }
+        assert!(disabled(Some("off"), None));
+        assert!(disabled(None, Some("keys")));
+        assert!(disabled(None, Some("pad")));
+        assert!(!disabled(None, None));
     }
 
     fn round(text: &str) -> String {
