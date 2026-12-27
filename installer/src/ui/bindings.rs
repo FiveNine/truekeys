@@ -658,6 +658,17 @@ impl BindingsTab {
         self.drawer(ctx, shared);
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::symmetric(24, 18))).show(ctx, |ui| {
             self.header(ui, shared);
+            let state = self.state;
+            if let Some(ed) = self.ed.as_mut().filter(|_| matches!(state.id, "plane" | "heli")) {
+                let label = if presets::flight_on_letters(&ed.model, state.id) {
+                    tr("Move pitch and roll to the numpad")
+                } else {
+                    tr("Move pitch and roll to IJKL")
+                };
+                if ui.button(label).on_hover_text(tr("Only this aircraft. I/K for pitch, J/L for roll.")).clicked() {
+                    ed.edit(shared, |doc| presets::switch_flight_keys(doc, state));
+                }
+            }
             ui.add_space(10.0);
             egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
                 self.board(ui, shared);

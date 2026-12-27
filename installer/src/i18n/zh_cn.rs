@@ -30,6 +30,9 @@ pub(super) fn text(en: &str) -> &str {
         "Adds a second file and switches PengVIn's own keyboard and mouse mode off in its config.toml." => "添加第二个文件，并在 config.toml 中关闭 PengVIn 自带的键鼠模式。",
         "Aim layer" => "瞄准键位层",
         "Aiming" => "瞄准",
+        "Move pitch and roll to the numpad" => "用数字小键盘控制俯仰和横滚",
+        "Move pitch and roll to IJKL" => "用 IJKL 控制俯仰和横滚",
+        "Only this aircraft. I/K for pitch, J/L for roll." => "仅修改当前飞行器。I/K 控制俯仰，J/L 控制横滚。",
         "Aircraft pitch down" => "飞行器低头",
         "Aircraft pitch up" => "飞行器抬头",
         "Aircraft roll left" => "飞行器向左滚转",
@@ -490,6 +493,7 @@ macro_rules! zh_format {
     ("line {}: unknown action {w} (the game skips this word)") => { "第 {} 行：未知动作 {w}（游戏会跳过此项）" };
     ("line {}: unknown key \"{}\" (the game skips this line)") => { "第 {} 行：未知按键 {}（游戏会跳过此行）" };
     ("line {}: {e} (the game skips this word)") => { "第 {} 行：{e}（游戏会跳过此项）" };
+    ("Check {num} and {letter}. A key is in use or the flight controls were customized. Nothing changed.") => { "请检查 {num} 和 {letter}。按键已占用或飞行操作已自定义，未做任何更改。" };
     ("no [{name}] section") => { "没有 [{name}] 配置段" };
     ("no [{section}] section in this file") => { "文件中没有 [{section}] 配置段" };
     ("no preset {id}") => { "没有预设 {id}" };
