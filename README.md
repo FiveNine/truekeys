@@ -318,6 +318,9 @@ both programs are from this build. Normal manual editing still works with older 
   Set `car_throttle_start` and `car_throttle_end` in percent, and `car_throttle_time` and
   `car_throttle_decay` in seconds. An empty decay uses the ramp time. This applies to
   held `*level` car accelerator actions with `host_pad = auto` or `ignore`.
+- **Unarmed:** hold **R** to grab someone and press **J** to let go. The v0.6.3 default used
+  R for both. To change J, search for **Melee grapple release** in Bindings. Close the game
+  before editing the key directly in `[native]`.
 - With a firearm in hand, tap the reload key (R by default) to reload. Hold it
   past the configured `hold_ms` threshold for a melee strike. A visible action
   prompt keeps its own timing. This only affects a shared reload and melee key.
