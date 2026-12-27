@@ -51,8 +51,8 @@ pub struct Outcome {
     pub preset_warning: Option<String>,
 }
 
-pub fn movement_wait(label: &str) -> String {
-    tr_format!("All changes from \"{}\" will apply when the game closes to avoid a movement key conflict.", label)
+pub fn binding_wait(label: &str) -> String {
+    tr_format!("All changes from \"{}\" will apply together when the game closes to avoid a key conflict.", label)
 }
 
 impl Outcome {
@@ -73,8 +73,8 @@ impl Outcome {
             return (tr_format!("{n}: truekeys found problems in the new file, so the old one was put back{first}.", n = n, first = first), false);
         }
         if let (Some((_, live)), Some(target)) = (&self.written, &self.staged) {
-            if !self.changed && swap::movement_conflict(live, target, &self.native_removed) {
-                return (movement_wait(n), true);
+            if !self.changed && swap::wait_together(live, target, &self.native_added, &self.native_removed) {
+                return (binding_wait(n), true);
             }
         }
         let waiting = self.native_added.len() + self.native_removed.len();
@@ -415,6 +415,39 @@ mod tests {
         assert_eq!(out.staged.as_deref(), Some(NEW));
         assert_eq!(out.verdict, Some(Verdict::Clean));
         assert!(out.describe().0.contains("wait"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_old_preset_can_change_a_native_binding_without_editing_native_lines() {
+        let (d, mut req) = setup("legacy-source");
+        let path = req.folder.join("truekeys.ini");
+        let old = "[options]\nkeybind = COVER:H\n[native]\nJ = JUMP\n";
+        let next = old.replace("COVER:H", "COVER:K");
+        std::fs::write(&path, old).unwrap();
+        req.preset = true;
+        req.text = next.clone();
+        req.running = true;
+        let out = apply(&req);
+        assert!(out.error.is_none() && !out.changed);
+        assert_eq!(out.staged.as_ref(), Some(&next));
+        assert!(out.native_added.is_empty() && out.native_removed.is_empty());
+        assert_eq!(out.describe(), (binding_wait("Bindings"), true));
+        assert_eq!(read_checked(&path).unwrap(), old);
+        assert!(backups::list(&req.backups_dir).is_empty());
+
+        req.expected = Some(crate::hash::bytes(old.as_bytes()).unwrap());
+        req.running = false;
+        std::fs::write(&path, format!("{old}# external edit\n")).unwrap();
+        assert!(apply(&req).error.is_some());
+        assert_eq!(read_checked(&path).unwrap(), format!("{old}# external edit\n"));
+        std::fs::write(&path, old).unwrap();
+        let done = apply(&req);
+        assert!(done.error.is_none() && done.changed && done.staged.is_none());
+        assert_eq!(read_checked(&path).unwrap(), next);
+        let backup = backups::list(&req.backups_dir);
+        assert_eq!(backup.len(), 1);
+        assert_eq!(read_checked(&backup[0].path).unwrap(), old);
         let _ = std::fs::remove_dir_all(&d);
     }
 

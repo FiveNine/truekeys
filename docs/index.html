@@ -148,7 +148,7 @@ body.shot h1 { font-size: 30px; }
 
   <div class="lists" id="lists"></div>
 
-  <p class="foot">Everything here can be changed in <span class="kc">truekeys.ini</span> next to the game; saved changes apply within a second. Source and downloads: <a class="site-link" href="https://github.com/FiveNine/truekeys">github.com/FiveNine/truekeys</a>.</p>
+  <p class="foot">Change keys in Bindings or in <span class="kc">truekeys.ini</span> next to the game. Close the game before editing <span class="kc">[native]</span> keys by hand. Source and downloads: <a class="site-link" href="https://github.com/FiveNine/truekeys">github.com/FiveNine/truekeys</a>.</p>
 </div>
 
 <script>
@@ -193,13 +193,14 @@ const PAD = [
 // Per state: keys { id: [label, cat] }, mouse { lmb, rmb, mmb, wheel, move }: [label, cat].
 const S = {};
 S.foot = {
-  name: "On foot", note: "The base layer for every other state. Tap Alt, then mouse up / down: trigger pressure (gym, minigames).",
+  name: "On foot", note: "When unarmed, hold R to grab and press J to let go. In v0.6.3, R does both. Tap Alt, then move the mouse up or down to adjust trigger pressure.",
   keys: {
     W: ["Move", "move"], A: ["Move", "move"], S: ["Move", "move"], D: ["Move", "move"],
     LShift: ["Sprint", "move"], Space: ["Jump / climb", "move"], LCtrl: ["Crouch", "move"], Backspace: ["Rest", "action"],
     LAlt: ["Trigger pressure (tap)", "action"],
     E: ["Interact / talk / loot", "action"], F: ["Enter vehicle", "action"], Q: ["Cover", "action"],
-    R: ["Reload / gun melee / grab (unarmed) / doors", "combat"], G: ["Quick throw", "combat"], T: ["Detonate", "combat"],
+    R: ["Reload / gun melee / grab (unarmed) / doors", "combat"], J: ["Let go", "combat"],
+    G: ["Quick throw", "combat"], T: ["Detonate", "combat"],
     Tab: ["Weapon wheel (hold)", "combat"], X: ["Holster", "combat"], CapsLock: ["Focus mode", "combat"],
     C: ["Look behind", "camera"], V: ["Camera view", "camera"], Z: ["Minimap (hold: nearby locations)", "camera"], B: ["Ping", "camera"],
     N: ["Phone (hold: Waink app)", "menu"], M: ["Map", "menu"], Esc: ["Pause", "menu"], P: ["Pause", "menu"],

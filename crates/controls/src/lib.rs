@@ -703,7 +703,7 @@ mod game {
         /// Last camera request: (heading read, pitch read, heading asked, pitch asked).
         cam_pending: Option<(f32, f32, f32, f32)>,
         /// Per-second mouse report: counts, asked and done (radians), since `stats_at`.
-        stats: [f32; 6],
+        stats: camera::MotionStats,
         stats_at: u64,
         wheel_ptr: (f32, f32),
         wheel_was_open: bool,
@@ -1156,10 +1156,10 @@ mod game {
                         // The camera has used the last request: what did it do?
                         // SAFETY: as above.
                         let (h, p) = unsafe { camera::relative(base) };
-                        k.stats[2] += ah;
-                        k.stats[3] += ap;
-                        k.stats[4] += camera::diff(h0, h);
-                        k.stats[5] += p - p0;
+                        k.stats.values[2] += ah;
+                        k.stats.values[3] += ap;
+                        k.stats.values[4] += camera::diff(h0, h);
+                        k.stats.values[5] += p - p0;
                     }
                 }
                 if dx == 0 && dy == 0 {
@@ -1182,8 +1182,7 @@ mod game {
                 k.cam_target = unsafe { camera::turn(base, h, p, dh, dp) };
                 k.cam_frame = Some(frame);
                 k.cam_pending = Some((h0, p0, ah0 + dh, ap0 + dp));
-                k.stats[0] += dx as f32;
-                k.stats[1] += dy as f32;
+                k.stats.record(m.camera, dx, dy);
             }
             CameraMode::Look => {
                 // Stick-like: counts per tick to a deflection (full at ~40 counts a frame).
@@ -1196,8 +1195,7 @@ mod game {
                         }
                     }
                 }
-                k.stats[0] += dx as f32;
-                k.stats[1] += dy as f32;
+                k.stats.record(m.camera, dx, dy);
             }
             _ => {}
         }
@@ -3794,7 +3792,8 @@ mod game {
                     k.log.line(&l);
                 }
             }
-            let s = k.stats;
+            let stats = core::mem::take(&mut k.stats);
+            let s = stats.values;
             // SAFETY: as for play_state.
             let frame_now = unsafe { camera::frame(base) };
             let frames = frame_now.wrapping_sub(k.frames_at);
@@ -3806,13 +3805,12 @@ mod game {
                 let deg = 180.0 / core::f32::consts::PI;
                 let l = alloc::format!(
                     "MOUSE 1s ({}): counts {:+.0},{:+.0} | asked heading {:+.1}° pitch {:+.1}° | camera moved {:+.1}° / {:+.1}° | raw events {}",
-                    k.cfg.mouse.camera.name(),
+                    stats.label(),
                     s[0], s[1], s[2] * deg, s[3] * deg, s[4] * deg, s[5] * deg,
                     camera::raw_events()
                 );
                 k.log.line(&l);
             }
-            k.stats = [0.0; 6];
             k.stats_at = now;
         }
 
@@ -4668,7 +4666,7 @@ mod game {
                 names: BTreeMap::new(),
                 cam_ok: false,
                 cam_pending: None,
-                stats: [0.0; 6],
+                stats: camera::MotionStats::default(),
                 stats_at: 0,
                 wheel_ptr: (0.0, 0.0),
                 wheel_was_open: false,

@@ -322,6 +322,9 @@ both programs are from this build. Normal manual editing still works with older 
   mouse to steer the nozzle. Use the usual attack button to spray. Release U to go
   back to the normal camera. To change U, choose **Tool aim** in the editor or
   set `aim_look_key` in `[options]` to a free key. Leave it blank to disable.
+- **Unarmed:** hold **R** to grab someone and press **J** to let go. The v0.6.3 default used
+  R for both. To change J, search for **Melee grapple release** in Bindings. Close the game
+  before editing the key directly in `[native]`.
 - With a firearm in hand, tap the reload key (R by default) to reload. Hold it
   past the configured `hold_ms` threshold for a melee strike. A visible action
   prompt keeps its own timing. This only affects a shared reload and melee key.

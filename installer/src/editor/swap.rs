@@ -2,7 +2,8 @@
 //! except the [native] lines: those are set up at start-up, and changing them mid-game can crash the
 //! game (README / CONTRIBUTING). During play, the native keys and the menu shortcut that
 //! follows the extra option stay together. If the walk keys would conflict with the old native
-//! actions, the whole change waits until the game closes.
+//! actions, or a forwarded action moves to a direct key, the whole change waits until exit.
+//! A legacy preset or a key used for the grate can also change a startup binding.
 //!
 //! Ported from ClearW0lf's truekeys editor (GPL-3.0-or-later, used here under GPL-3.0).
 
@@ -83,7 +84,7 @@ pub fn with_native_from(target: &str, current: &str) -> (String, bool) {
 /// A new walk key can still have its old native cover or radar action until
 /// restart. Do not mix those layouts, including when switching back or editing
 /// a waiting preset. Ignore unrelated native edits and existing overlaps.
-pub fn movement_conflict(current: &str, target: &str, removed: &[String]) -> bool {
+fn movement_conflict(current: &str, target: &str, removed: &[String]) -> bool {
     use super::model::{action_of, state};
     let keys: Vec<_> = removed.iter().filter_map(|pair| {
         let (key, action) = pair.split_once('|')?;
@@ -99,6 +100,164 @@ pub fn movement_conflict(current: &str, target: &str, removed: &[String]) -> boo
     });
     let (before, after) = (Model::build(&Doc::parse(current)), Model::build(&Doc::parse(target)));
     keys.into_iter().any(|key| moves(&after, key) && !moves(&before, key))
+}
+
+/// Keep both sides of an edit together when an action moves between an
+/// internal native key and a direct assignment. Otherwise a live save can
+/// give the action two keys, or temporarily leave it without one.
+fn coupled_edit(current: &str, target: &str, added: &[String], removed: &[String]) -> bool {
+    if movement_conflict(current, target, removed) { return true; }
+    // The aiming section is a live option. Changing it before the native
+    // aim button moves leaves shoulder switching and sight controls behind.
+    let aim_moves = added.iter().chain(removed).any(|pair| {
+        pair.split_once('|').and_then(|(_, a)| super::actions::find(a)).is_some_and(|a| a.name == "AIM")
+    });
+    if aim_moves {
+        let modifier = |text| Model::build(&Doc::parse(text)).option("aim_key").and_then(canon_key);
+        if modifier(current) != modifier(target) { return true; }
+    }
+    let affected: BTreeSet<_> = added.iter().chain(removed).filter_map(|pair| {
+        let (key, action) = pair.split_once('|')?;
+        if !super::keys::is_internal_key(key) { return None; }
+        Some(super::actions::find(action)?.index)
+    }).collect();
+    if affected.is_empty() { return false; }
+    let direct = |text: &str| {
+        let model = Model::build(&Doc::parse(text));
+        let mut routes = BTreeSet::new();
+        for section in &model.sections {
+            let mut seen = BTreeSet::new();
+            for bind in section.binds.iter().rev() {
+                if !seen.insert(&bind.key) { continue; }
+                for word in model.expand_words(&bind.words) {
+                    let Some(name) = super::model::action_of(&word) else { continue };
+                    let Some(action) = super::actions::find(&name) else { continue };
+                    if affected.contains(&action.index) {
+                        routes.insert((section.name.clone(), bind.key.clone(), action.index));
+                    }
+                }
+            }
+        }
+        routes
+    };
+    direct(current) != direct(target)
+}
+
+/// Match the runtime's grouping. Unrelated keys can be reordered. The first
+/// and second sources of one action and the order of its half-axes matter.
+fn sources(cfg: &crate::config::Config) -> BTreeMap<(usize, bool), Vec<(u16, Option<char>)>> {
+    let mut entries = BTreeMap::new();
+    for (name, key) in &cfg.keybind {
+        let bare = name.strip_suffix(['-', '+']).unwrap_or(name);
+        let half = name[bare.len()..].chars().next();
+        // The editor catalogue intentionally excludes some unnamed actions.
+        let id = match bare.strip_prefix("ID_") {
+            Some(hex) => usize::from_str_radix(hex, 16).ok().filter(|&id| id < crate::config::ACTION_COUNT),
+            None => super::actions::find(bare).filter(|a| a.name == bare).map(|a| usize::from(a.index)),
+        };
+        let Some(id) = id else { continue };
+        let entry = entries.entry((id, half.is_some())).or_insert_with(Vec::new);
+        if !entry.contains(&(*key, half)) { entry.push((*key, half)); }
+    }
+    entries
+}
+
+/// A whole-key swap can move the inherited reply layer into a local
+/// override. Keep the old key's route, including any shared interaction,
+/// until the native vehicle lock-on can move with it.
+fn vehicle_locks(pairs: &[String]) -> BTreeSet<u16> {
+    pairs.iter().filter_map(|pair| {
+        let (key, action) = pair.split_once('|')?;
+        if super::actions::find(action)?.name != "INTERACT_LOCKON_VEH" { return None; }
+        crate::config::key_code(key)
+    }).collect()
+}
+
+fn reply_route<'a>(cfg: &'a crate::config::Config, state: &str, key: u16) -> Option<&'a [crate::config::Target]> {
+    cfg.lookup(&cfg.chain(state, false), key).filter(|ts| {
+        ts.iter().any(|t| matches!(&t.what, crate::config::What::Layer(n) if n == "talk"))
+    })
+}
+
+pub(super) fn legacy_conflict() -> String {
+    crate::i18n::tr("Check keybind in [options]. It conflicts with this edit. Nothing changed.").into()
+}
+
+// A legacy keybind line replaces all earlier [native] bindings. Do not
+// report a move as saved if loading the same file would undo the edit,
+// or if a hidden binding would survive a clear or become a second key.
+pub(super) fn check_legacy(before: &Doc, after: &Doc, selected: Option<(&str, &[String])>) -> Result<(), String> {
+    use crate::config::Config;
+    let legacy = |l: &super::doc::Line| matches!(&l.info, Info::Bind(b) if b.key == "keybind");
+    if !before.lines.iter().any(legacy) { return Ok(()); }
+    let visible = |doc: &Doc| {
+        let mut native = String::from("[native]\n");
+        for section in doc.sections().into_iter().filter(|s| s.name == "native") {
+            for line in &doc.lines[section.start..section.end] {
+                native.push_str(&line.raw);
+                native.push('\n');
+            }
+        }
+        sources(&Config::parse(&native).0)
+    };
+    let old = visible(before);
+    let new = visible(after);
+    let loaded = sources(&Config::parse(&after.text()).0);
+    // A reset can rewrite a line without changing its visible key, even
+    // when keybind has redirected that action. Verify every requested word.
+    if let Some((key, words)) = selected.filter(|(_, ws)| !ws.is_empty()) {
+        let desired = format!("[native]\n{key} = {}", words.join(" "));
+        for (action, requests) in sources(&Config::parse(&desired).0) {
+            if new.get(&action) != loaded.get(&action)
+                || !loaded.get(&action).is_some_and(|keys| requests.iter().all(|k| keys.contains(k))) {
+                return Err(legacy_conflict());
+            }
+        }
+    }
+    for action in old.keys().chain(new.keys()) {
+        if old.get(action) != new.get(action) && new.get(action) != loaded.get(action) {
+            return Err(legacy_conflict());
+        }
+    }
+    Ok(())
+}
+
+/// Older presets can replace native bindings from [options]. Even a normal
+/// section can claim the internal key the grate borrows. Compare what the
+/// runtime would read from the live file after any native lines were copied.
+fn live_conflict(current: &str, live: &str, added: &[String], removed: &[String]) -> bool {
+    use crate::{config::Config, grate};
+    let special = |s: &str| s.contains("keybind") || s.contains("rebind") || s.contains("24");
+    let (old_locks, new_locks) = (vehicle_locks(removed), vehicle_locks(added));
+    if old_locks == new_locks && !special(current) && !special(live) { return false; }
+    let (a, _) = Config::parse(current);
+    let (b, _) = Config::parse(live);
+    if a.rebind != b.rebind || a.rebind_copy != b.rebind_copy { return true; }
+    if old_locks.symmetric_difference(&new_locks).any(|&key| {
+        ["vehicle", "car", "motorbike", "bicycle", "boat", "passenger", "heli", "plane"]
+            .iter().any(|state| reply_route(&a, state, key) != reply_route(&b, state, key))
+    }) { return true; }
+    let changed = grate::available(&a, &a.keys()) != grate::available(&b, &b.keys());
+    if !changed && a.keybind == b.keybind { return false; }
+    let old = sources(&a);
+    if a.keybind != b.keybind && old != sources(&b) { return true; }
+    // A layout with no native buttons, or with its own move axis, never borrows it.
+    changed && old.keys().any(|&(_, axis)| !axis)
+        && !old.keys().any(|&(id, _)| id == grate::MOVE)
+}
+
+fn live_text(current: &str, target: &str, added: &[String], removed: &[String]) -> Option<String> {
+    if coupled_edit(current, target, added, removed) { return None; }
+    let live = if added.is_empty() && removed.is_empty() {
+        target.to_owned()
+    } else {
+        with_native_from(target, current).0
+    };
+    (!live_conflict(current, &live, added, removed)).then_some(live)
+}
+
+pub fn wait_together(current: &str, target: &str, added: &[String], removed: &[String]) -> bool {
+    live_text(current, target, added, removed).is_none()
 }
 
 /// What to write.
@@ -118,17 +277,19 @@ pub fn plan_swap(current: Option<&str>, target: &str, game_running: bool) -> Swa
     let Some(current) = current else {
         return SwapPlan { write: target.to_string(), staged: None, native_same: true, diff: (Vec::new(), Vec::new()) };
     };
-    let native_same = same_native(current, target);
-    let diff = if native_same { (Vec::new(), Vec::new()) } else { native_diff(current, target) };
-    if !game_running || native_same {
-        return SwapPlan { write: target.to_string(), staged: None, native_same, diff };
+    let diff = native_diff(current, target);
+    let unchanged = diff.0.is_empty() && diff.1.is_empty();
+    if !game_running {
+        return SwapPlan { write: target.to_owned(), staged: None, native_same: unchanged, diff };
     }
-    let merged = if movement_conflict(current, target, &diff.1) {
-        current.to_owned()
-    } else {
-        with_native_from(target, current).0
-    };
-    SwapPlan { write: merged, staged: Some(target.to_string()), native_same, diff }
+    let live = live_text(current, target, &diff.0, &diff.1);
+    let native_same = unchanged && live.is_some();
+    SwapPlan {
+        write: live.unwrap_or_else(|| current.to_owned()),
+        staged: (!native_same).then(|| target.to_owned()),
+        native_same,
+        diff,
+    }
 }
 
 /// Keys that carry something in the ini (native lines, every section, and the keys truekeys
@@ -196,6 +357,81 @@ mod tests {
         let p = plan_swap(Some(CUR), "[options]\nx = 3\n[native]\nF = input_enter  # c\nSpace = JUMP\n[foot]\n", true);
         assert!(p.native_same && p.staged.is_none());
         assert!(plan_swap(None, CUR, true).staged.is_none());
+    }
+
+    #[test]
+    fn a_move_between_a_hidden_interaction_and_a_section_waits_in_both_directions() {
+        let original = crate::editor::default_ini();
+        let moved = original.replacen("TALK INTERACT_LOCKON_Y DYNAMIC_SCENARIO", "TALK DYNAMIC_SCENARIO", 1)
+            .replacen("[foot]\n", "[foot]\nF = INTERACT_LOCKON_Y\n", 1);
+        for (live, proposed) in [(original, moved.as_str()), (moved.as_str(), original)] {
+            let plan = plan_swap(Some(live), proposed, true);
+            assert!(plan.write == live, "the interaction must keep exactly one route");
+            assert_eq!(plan.staged.as_deref(), Some(proposed));
+            let closed = plan_swap(Some(live), proposed, false);
+            assert_eq!((closed.write.as_str(), closed.staged), (proposed, None));
+        }
+    }
+
+    #[test]
+    fn moving_both_aim_controls_waits_but_editing_the_modifier_alone_stays_live() {
+        for action in ["AIM", "INPUT_ID_0034"] {
+            let start = format!("[options]\naim_key = Mouse2\n[native]\nMouse2 = {action}\n[aim]\nX = key:F16\n");
+            let moved = start.replace("Mouse2", "J");
+            for (now, target) in [(&start, &moved), (&moved, &start)] {
+                let plan = plan_swap(Some(now), target, true);
+                assert_eq!(plan.write, *now);
+                assert_eq!(plan.staged.as_ref(), Some(target));
+                assert_eq!(plan_swap(Some(now), target, false).write, *target);
+            }
+            let separate = start.replace("aim_key = Mouse2", "aim_key = K");
+            assert_eq!(plan_swap(Some(&start), &separate, true).write, separate);
+            let native_only = start.replace("Mouse2 =", "J =").replace("X =", "V =");
+            assert_eq!(plan_swap(Some(&start), &native_only, true).write, start.replace("X =", "V ="));
+        }
+    }
+
+    #[test]
+    fn vehicle_replies_wait_with_a_whole_key_swap_in_either_direction() {
+        let original = crate::editor::default_ini();
+        let moved = super::super::ops::swap_keys(&Doc::parse(original), "car", "E", "O").unwrap().0.text();
+        for (now, target) in [(original, moved.as_str()), (moved.as_str(), original)] {
+            let plan = plan_swap(Some(now), target, true);
+            assert!(plan.write == now, "the lock-on and reply keys must change together");
+            assert_eq!(plan.staged.as_deref(), Some(target));
+            assert!(wait_together(now, target, &plan.diff.0, &plan.diff.1));
+            let closed = plan_swap(Some(now), target, false);
+            assert_eq!((closed.write.as_str(), closed.staged), (target, None));
+        }
+    }
+
+    #[test]
+    fn vehicle_replies_follow_effective_bindings_not_an_unrelated_edit() {
+        let start = "[native]\nJ = INPUT_ID_0213\n[groups]\n@answer = layer:talk\n[vehicle]\nJ = @answer\n[passenger : vehicle]\n[talk : -]\nMouse1 = tap:INTERACT_POS\n";
+        let moved = start.replace("J =", "K =");
+        assert_eq!(plan_swap(Some(start), &moved, true).write, start);
+        let separate = start.replace("J = @answer", "K = @answer");
+        assert_eq!(plan_swap(Some(start), &separate, true).write, separate);
+        let native_only = start.replace("J = INPUT", "K = INPUT");
+        let extra = "[foot]\nL = JUMP\n";
+        let live = plan_swap(Some(start), &format!("{native_only}{extra}"), true);
+        assert_eq!(live.write, format!("{start}{extra}"));
+        let masked = format!("{native_only}[vehicle]\nK = @answer\nK =\n");
+        assert_eq!(plan_swap(Some(start), &masked, true).write, with_native_from(&masked, start).0);
+    }
+
+    #[test]
+    fn interaction_staging_recognizes_old_names_and_leaves_unrelated_keys_live() {
+        let start = "[native]\nF24 = INPUT_ID_005A CONTEXT\n[foot]\nJ = key:F24\n[car]\nK = VEH_HORN\n";
+        let next = start.replace("INPUT_ID_005A ", "").replace("[foot]", "[foot]\nU = @REPLY");
+        let next = format!("{next}[groups]\n@REPLY = tap:TALK\n");
+        assert_eq!(plan_swap(Some(start), &next, true).write, start);
+        let other = start.replace("INPUT_ID_005A ", "").replace("K = VEH_HORN", "L = VEH_HORN");
+        assert_eq!(plan_swap(Some(start), &other, true).write, start.replace("K = VEH_HORN", "L = VEH_HORN"));
+        let masked = next.replace("U = @REPLY", "U = @REPLY\nU =");
+        assert_eq!(plan_swap(Some(start), &masked, true).write, with_native_from(&masked, start).0);
+        let live = next.replace("U = @REPLY", "I = @REPLY");
+        assert_eq!(plan_swap(Some(&next), &live, true).write, live);
     }
 
     #[test]
@@ -285,6 +521,63 @@ mod tests {
         let live = plan_swap(Some(next), old, true).write;
         assert!(live.contains("A = COVER") && native_pairs(&live).is_empty());
         assert_eq!(native_pairs("[native]\nC = abcde键\n").len(), 1);
+    }
+
+    #[test]
+    fn legacy_sources_wait_even_if_native_lines_match() {
+        for (old, new) in [
+            ("keybind = COVER:H", "keybind = COVER:K"),
+            ("rebind = JUMP:0x1", "rebind = JUMP:0x2"),
+            ("rebind_copy = JUMP=COVER", "rebind_copy ="),
+        ] {
+            let a = format!("[options]\n{old}\n[native]\nJ = TALK\n");
+            let b = a.replace(old, new);
+            for (now, other) in [(&a, &b), (&b, &a)] {
+                let p = plan_swap(Some(now), other, true);
+                assert_eq!(p.write, *now);
+                assert_eq!(p.staged.as_ref(), Some(other));
+                assert!(wait_together(now, other, &p.diff.0, &p.diff.1));
+                assert_eq!(plan_swap(Some(now), other, false).write, *other);
+            }
+            let note = a.replace(old, &format!("{old} # why"));
+            assert_eq!(plan_swap(Some(&a), &note, true).write, note);
+        }
+        let a = "[native]\nA = JUMP\n[options]\nkeybind = COVER:K\n[native]\nB = TALK\n";
+        let b = "[options]\nkeybind = COVER:K\n[native]\nA = JUMP\nB = TALK\n";
+        for target in [b.to_owned(), b.replace("A = JUMP", "C = JUMP")] {
+            assert_eq!(plan_swap(Some(a), &target, true).write, a);
+        }
+    }
+
+    #[test]
+    fn borrowing_the_internal_grate_key_cannot_change_during_play() {
+        let a = "[native]\nJ = JUMP\n[groups]\n@K = hold:key:F024\n[foot]\nA = COVER\n";
+        for b in [a.replace("A = COVER", "A = @K"), a.replace("A = COVER", "F24 ="),
+                  format!("{a}[options]\npressure_key = F24\n")] {
+            for (current, next) in [(a, b.as_str()), (b.as_str(), a)] {
+                let p = plan_swap(Some(current), next, true);
+                assert_eq!(p.write, current);
+                assert_eq!(p.staged.as_deref(), Some(next));
+            }
+        }
+        for extra in ["J = JUMP\nB = MOVE_LR+", "J = JUMP\nF24 = TALK", "J = MOVE_UD+"] {
+            let now = a.replace("J = JUMP", extra);
+            let next = now.replace("A = COVER", "A = @K");
+            assert_eq!(plan_swap(Some(&now), &next, true).write, next);
+        }
+    }
+
+    #[test]
+    fn startup_check_preserves_unrelated_live_edits_and_accounts_for_unnamed_actions() {
+        let a = "[options]\nkeybind = JUMP:G\n[native]\nH = COVER\nB = ENTER\n[foot]\nZ = JUMP\n";
+        let b = a.replace("H = COVER\nB = ENTER", "B = ENTER\nH = COVER COVER").replace("Z = JUMP", "V = COVER");
+        assert_eq!(plan_swap(Some(a), &b, true).write, b);
+        let unnamed = "[native]\nH = ID_004\n[foot]\nZ = JUMP\n";
+        let next = unnamed.replace("Z = JUMP", "Z = key:F24");
+        assert_eq!(plan_swap(Some(unnamed), &next, true).write, unnamed);
+        let order = "[options]\nkeybind = JUMP:G JUMP:F18\n";
+        let moved = order.replace("JUMP:G JUMP:F18", "JUMP:F18 JUMP:G");
+        assert_eq!(plan_swap(Some(order), &moved, true).write, order);
     }
 
     #[test]
