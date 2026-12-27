@@ -44,6 +44,7 @@ mod weapons;
 #[cfg(not(test))]
 mod srclookup;
 mod vehicle_boost;
+mod car_throttle;
 mod worldmap;
 mod pause_scroll;
 mod fishing;
@@ -535,6 +536,7 @@ mod game {
         /// The trigger pressure meter (`*level` values, config::LEVEL, and `pressure_actions`): 1 to
         /// begin with; set with the pressure key + the mouse's up / down, kept where it is set.
         throttle: f32,
+        car_throttle: crate::car_throttle::CarThrottle,
         /// The meter is open (on screen, has the mouse): the pressure key held, or tapped.
         pressure_held: bool,
         /// There is a player character (none while the game loads).
@@ -1034,6 +1036,7 @@ mod game {
             PRESSURE_ALT.store(matches!(cfg.pressure_key, Some(0x12 | 0xA4 | 0xA5)), Ordering::Relaxed);
             crate::confine::CONFINE.store(cfg.mouse.confine_cursor, Ordering::Relaxed);
             self.boost = crate::vehicle_boost::Route::new(&cfg);
+            self.car_throttle = crate::car_throttle::CarThrottle::new(&cfg);
             self.cfg = cfg;
         }
 
@@ -2852,6 +2855,8 @@ mod game {
         };
         // `*level` values: the throttle level (config::LEVEL).
         let throttle = k.throttle;
+        let driving = binding_state == "car" && kind == 0 && keyboard_live && !overlay && !minigame && throttle > 0.0;
+        let ramp = k.car_throttle.step(now, driving, &k.cfg, &chain, &held);
         let level = |v: f32| if v == config::LEVEL { throttle } else { v };
         let mut level_step = 0.0f32;
         let mut new_presses: Vec<(u16, Vec<Target>)> = Vec::new();
@@ -3008,7 +3013,8 @@ mod game {
                 };
                 match (&t.what, t.tap) {
                     (What::Action(_, Some(id), v), false) => {
-                        *values.entry(*id).or_insert(0.0) += level(*v);
+                        let scale = if crate::car_throttle::accelerator(*id, *v) { ramp } else { 1.0 };
+                        *values.entry(*id).or_insert(0.0) += level(*v) * scale;
                     }
                     (What::Action(_, Some(id), v), true) if pressed => k.taps.push((*id, level(*v), on, off)),
                     (What::Level(d), _) if pressed => level_step += *d,
@@ -4444,6 +4450,7 @@ mod game {
                 map_moved: 0,
                 map_dragging: false,
                 throttle: 1.0,
+                car_throttle: Default::default(),
                 pressure_held: false,
                 world: false,
                 pressure_note: crate::toast::Notice::default(),

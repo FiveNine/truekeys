@@ -226,6 +226,21 @@ impl Default for Mouse {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct CarThrottleSettings {
+    pub enabled: bool,
+    pub start: f32,
+    pub end: f32,
+    pub ramp_ms: u64,
+    pub decay_ms: Option<u64>,
+}
+
+impl Default for CarThrottleSettings {
+    fn default() -> Self {
+        Self { enabled: false, start: 0.20, end: 1.00, ramp_ms: 4000, decay_ms: None }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub sections: Vec<Section>,
@@ -260,6 +275,7 @@ pub struct Config {
     /// Actions whose analog value the meter scales whatever presses them (native keys too).
     /// `*level` targets use the meter as their value already.
     pub pressure_actions: Vec<String>,
+    pub car_throttle: CarThrottleSettings,
     /// The world map: W A S D pan speed (screen pixels per second).
     pub map_pan_speed: f32,
     /// The world map's cursor: screen pixels per mouse count (at 1920 x 1080).
@@ -299,7 +315,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { sections: Vec::new(), aim_key: None, tap_ms: 120, hold_ms: 220, wheel_ms: 120, wheel_gap_ms: 130, host_pad: HostPad::Auto, log: false, log_reads: false, pressure_key: Some(0xA4), pressure_counts: 500.0, pressure_note: true, vodka: false, overlay_key: None, pressure_actions: Vec::new(), map_pan_speed: 600.0, map_cursor_speed: 1.0, map_click_slop: 30, write_watch: false, map_drag_invert: false, map_wheel_invert: false, write_actions: Vec::new(), snap_action: None, caller_action: None, watch_action: None, scan_action: None, rebind: Vec::new(), memscan_action: None, rebind_copy: Vec::new(), native_actions: Vec::new(), keybind: Vec::new(), kinds: Vec::new(), mouse: Mouse::default() }
+        Config { sections: Vec::new(), aim_key: None, tap_ms: 120, hold_ms: 220, wheel_ms: 120, wheel_gap_ms: 130, host_pad: HostPad::Auto, log: false, log_reads: false, pressure_key: Some(0xA4), pressure_counts: 500.0, pressure_note: true, vodka: false, overlay_key: None, pressure_actions: Vec::new(), car_throttle: Default::default(), map_pan_speed: 600.0, map_cursor_speed: 1.0, map_click_slop: 30, write_watch: false, map_drag_invert: false, map_wheel_invert: false, write_actions: Vec::new(), snap_action: None, caller_action: None, watch_action: None, scan_action: None, rebind: Vec::new(), memscan_action: None, rebind_copy: Vec::new(), native_actions: Vec::new(), keybind: Vec::new(), kinds: Vec::new(), mouse: Mouse::default() }
     }
 }
 
@@ -733,6 +749,25 @@ impl Config {
                     .filter(|w| !w.is_empty())
                     .map(|w| w.trim_start_matches("INPUT_").to_uppercase())
                     .collect()
+            }
+            "car_throttle_enabled" => {
+                self.car_throttle.enabled = match value.to_ascii_lowercase().as_str() {
+                    "on" | "true" | "1" => true,
+                    "off" | "false" | "0" => false,
+                    _ => return Err(alloc::format!("{key}: expected on or off")),
+                }
+            }
+            "car_throttle_start" | "car_throttle_end" => {
+                let pct = value.trim_end_matches('%').parse::<f32>().ok().filter(|v| (0.0..=100.0).contains(v))
+                    .ok_or_else(|| alloc::format!("{key}: expected 0-100"))? / 100.0;
+                if key == "car_throttle_start" { self.car_throttle.start = pct } else { self.car_throttle.end = pct }
+            }
+            "car_throttle_decay" if value.is_empty() => self.car_throttle.decay_ms = None,
+            "car_throttle_time" | "car_throttle_decay" => {
+                let secs = value.parse::<f32>().ok().filter(|v| (0.0..=30.0).contains(v))
+                    .ok_or_else(|| alloc::format!("{key}: expected 0-30 seconds"))?;
+                let ms = (secs * 1000.0 + 0.5) as u64;
+                if key == "car_throttle_time" { self.car_throttle.ramp_ms = ms } else { self.car_throttle.decay_ms = Some(ms) }
             }
             "map_pan_speed" | "map_cursor_speed" => {
                 let v = value.parse::<f32>().ok().filter(|v| v.is_finite() && *v > 0.0).ok_or_else(|| alloc::format!("{key}: expected a number above 0"))?;
