@@ -10,7 +10,17 @@ static ON: AtomicBool = AtomicBool::new(false);
 
 #[inline]
 pub fn on() -> bool {
-    ON.load(Relaxed)
+    ON.load(Relaxed) || capturing()
+}
+
+/// The key page waits for a key (keymenu.rs): the game gets none, as in the mode.
+#[cfg(not(test))]
+fn capturing() -> bool {
+    crate::keymenu::capturing()
+}
+#[cfg(test)]
+fn capturing() -> bool {
+    false
 }
 
 /// Own the complete toggle press, including a hold that crosses a settings reload.

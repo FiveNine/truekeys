@@ -59,6 +59,8 @@ const _: () = assert!(core::mem::size_of::<Msg>() == 48);
 static GET_ASYNC_KEY_STATE: Lazy = Lazy::new("user32.dll", "GetAsyncKeyState");
 static GET_FOREGROUND_WINDOW: Lazy = Lazy::new("user32.dll", "GetForegroundWindow");
 static GET_WINDOW_THREAD_PROCESS_ID: Lazy = Lazy::new("user32.dll", "GetWindowThreadProcessId");
+static GET_KEYBOARD_LAYOUT: Lazy = Lazy::new("user32.dll", "GetKeyboardLayout");
+static MAP_VIRTUAL_KEY_EX_W: Lazy = Lazy::new("user32.dll", "MapVirtualKeyExW");
 static GET_WINDOW_LONG_PTR_W: Lazy = Lazy::new("user32.dll", "GetWindowLongPtrW");
 static SET_WINDOW_LONG_PTR_W: Lazy = Lazy::new("user32.dll", "SetWindowLongPtrW");
 static CALL_WINDOW_PROC_W: Lazy = Lazy::new("user32.dll", "CallWindowProcW");
@@ -416,6 +418,37 @@ pub fn cursor_unhide() {
             show(1);
         }
     }
+}
+
+/// `MapVirtualKeyExW` for the keyboard layout of the window in front (0 when user32 isn't there).
+fn map_key(code: u32, how: u32) -> u32 {
+    let (fg, tpid, layout, map) = (GET_FOREGROUND_WINDOW.get(), GET_WINDOW_THREAD_PROCESS_ID.get(), GET_KEYBOARD_LAYOUT.get(), MAP_VIRTUAL_KEY_EX_W.get());
+    if fg == 0 || tpid == 0 || layout == 0 || map == 0 {
+        return 0;
+    }
+    // SAFETY: the documented signatures; the process id isn't asked for.
+    unsafe {
+        let hwnd = core::mem::transmute::<usize, extern "system" fn() -> Hwnd>(fg)();
+        let thread = if hwnd.is_null() { 0 } else { core::mem::transmute::<usize, extern "system" fn(Hwnd, *mut u32) -> u32>(tpid)(hwnd, core::ptr::null_mut()) };
+        let layout = core::mem::transmute::<usize, extern "system" fn(u32) -> usize>(layout)(thread);
+        core::mem::transmute::<usize, extern "system" fn(u32, u32, usize) -> u32>(map)(code, how, layout)
+    }
+}
+
+/// The key (its code on the player's layout) where a US keyboard has each letter, A to Z; 0 where
+/// that isn't known.
+pub fn letter_keys() -> [u16; 26] {
+    /// The letters' scan codes, A to Z.
+    const PLACES: [u8; 26] = [
+        0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32, 0x31, 0x18, 0x19, 0x10, 0x13, 0x1F, 0x14, 0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C,
+    ];
+    PLACES.map(|scan| map_key(u32::from(scan), 1) as u16) // MAPVK_VSC_TO_VK
+}
+
+/// The character a key types on the player's layout without Shift (0: none). The top bit marks a
+/// dead key.
+pub fn key_sign(code: u16) -> u32 {
+    map_key(u32::from(code), 2) // MAPVK_VK_TO_CHAR
 }
 
 /// Copies `out.len()` bytes at `at` of this process through `ReadProcessMemory`: a page that isn't

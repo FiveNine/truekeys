@@ -55,7 +55,15 @@ Without a window: `truekeys --install <game folder>` (also `--uninstall`, `--sta
 
 ### Changing your keys
 
-The **Bindings** tab of the same app edits `truekeys.ini` for you. Pick a player state on the left
+**In the game:** open the pause menu and pick **Key Bindings**, the last row. Each function has a
+row with its key on the right. Click it (or press Accept) and press the new key or mouse button; Esc
+cancels. When another function has that key, the game asks whether to swap the two. The Mouse tab
+has the sensitivities. The game's own buttons for restoring one setting or all of them work there
+too (all: every key, or on the Mouse tab every mouse setting). Changes are written to `truekeys.ini`
+and count at once, `[native]` keys included. Restoring all keeps your old file as
+`truekeys.ini.before-restore`.
+
+**In the app:** the **Bindings** tab edits `truekeys.ini` for you. Pick a player state on the left
 (on foot, a vehicle, the menus); each key on the keyboard and mouse shows what it does there. Click
 a key to see all of it in the panel below, press **Change key** and then the new key, or drag one
 key onto another to swap them. **Save** writes the file (it backs up the old one first). While the
@@ -249,7 +257,7 @@ both programs are from this build. Normal manual editing still works with older 
 ### Controls and settings
 
 - **Bindings:** `truekeys.ini` next to the game. Saved changes apply within a second while the
-  game runs, except `[native]` lines: change those with the game closed. The file documents its own
+  game runs, except `[native]` lines: change those on the in-game page or with the game closed. The file documents its own
   format: besides plain actions a key can carry `tap:` / `tap(from-to):` (timed taps), `toggle:`
   (on until pressed again), `key:` (acts as another key), `layer:` (a section in front while it is
   held or toggled), `level:` (steps the trigger pressure) and `weapon:` (weapon slots).
@@ -338,6 +346,10 @@ both programs are from this build. Normal manual editing still works with older 
   WheelDown = POI_CYCLE_NEXT
   ```
 
+- **Key Bindings in the pause menu:** what it shows is what `truekeys.ini` says, so the page, the app
+  and a text editor can be used in turn. The defaults follow the keyboard: on AZERTY, restoring
+  every key gives Z Q S D. If the row isn't there (another mod changed that list), the same page is
+  a set of tabs at the end of the game's Settings.
 - **Menus with the mouse:** the item under the mouse gets the focus, a click picks it (only over
   an item), and the wheel moves up and down. On the map, a click sets a waypoint, a drag moves the
   map, the middle button adds a marker and the side buttons switch tabs. The cursor stays in the
@@ -680,7 +692,8 @@ as `truekeys.ini.before-<n>`.
   goes through the game's own functions, reached by redirected call sites (and one UI vtable slot)
   checked against the supported build: the cameras' look input (`camera.rs`), the menus' focus, Settings controls and hover
   (`menu.rs`), the world map's camera (`worldmap.rs`), weapon slots through the game's equip
-  function (`weapons.rs`), the pressure meter as a small movie of our own on the game's UI (`ui.rs`,
+  function (`weapons.rs`), the key page in the pause menu (`keymenu/`; `rebind/` works out which lines
+  of `truekeys.ini` a function's key is on and moves them), the pressure meter as a small movie of our own on the game's UI (`ui.rs`,
   `meter.rs`), the note in the game's help text box (`toast.rs`), and the action readers and pad
   writers (`hooks.rs`).
 - **Host layer** (`crates/host`): Windows plumbing without a C runtime: allocator, files, log,
