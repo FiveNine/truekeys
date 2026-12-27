@@ -81,6 +81,32 @@ mod vodka;
 #[cfg(not(test))]
 static LOOK_HOOKED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
+/// Discard unsampled window events on the loss message itself. By the next
+/// input step the window may be back in front and have a new click waiting.
+fn discard_window_input(wheel: &core::sync::atomic::AtomicU64) {
+    truekeys_host::os::take_presses();
+    wheel.store(0, core::sync::atomic::Ordering::Relaxed);
+}
+
+#[test]
+fn a_click_before_focus_loss_cannot_take_the_game_back_from_the_controller() {
+    use core::sync::atomic::{AtomicU64, Ordering};
+    use truekeys_host::os;
+
+    let wheel = AtomicU64::new(1);
+    let mut device = device::Device::default();
+    assert!(device.sample(1000, true, false, (0, false), true));
+    os::note_press(1);
+    discard_window_input(&wheel);
+    let pressed = os::take_presses() != 0 || wheel.load(Ordering::Relaxed) != 0;
+    assert!(!device.sample(1020, true, pressed, (0, true), true));
+    assert!(device.pad);
+
+    os::note_press(5);
+    assert!(device.sample(1040, true, os::take_presses() != 0, (0, false), true));
+    assert!(!device.pad);
+}
+
 /// Drop a previous page's wheel keys and release them for one frame.
 /// Keep only a fresh sample taken on the frame that changed pages.
 fn discard_old_wheel(
@@ -802,9 +828,8 @@ mod game {
             return 1;
         }
         if msg == host::os::WM_KILLFOCUS || (msg == host::os::WM_ACTIVATE && wparam & 0xFFFF == 0) {
-            // The window can be back in front before the next step consumes this sample.
-            WHEEL.store(0, Ordering::Relaxed);
             camera::set_focused(false);
+            crate::discard_window_input(&WHEEL);
         } else if msg == host::os::WM_SETFOCUS || msg == host::os::WM_ACTIVATE {
             camera::set_focused(true);
         }
@@ -816,7 +841,7 @@ mod game {
         {
             crate::confine::overlay_message(msg, wparam, lparam);
         }
-        if msg == camera::WM_INPUT && !overlay {
+        if msg == camera::WM_INPUT && !overlay && camera::window_focused() {
             camera::on_main_window_raw_input(lparam);
         }
         // Alt let go on its own opens the window's system menu, which stops the game until Esc:
@@ -824,7 +849,7 @@ mod game {
         if msg == WM_SYSCOMMAND && wparam & 0xFFF0 == SC_KEYMENU && PRESSURE_ALT.load(Ordering::Relaxed) {
             return 0;
         }
-        if msg == host::os::WM_MOUSEWHEEL && !overlay {
+        if msg == host::os::WM_MOUSEWHEEL && !overlay && camera::window_focused() {
             add_wheel(i32::from(((wparam >> 16) as u16) as i16));
         }
         let r = host::os::call_window_proc(OLD_WNDPROC.load(Ordering::Acquire), hwnd, msg, wparam, lparam);
