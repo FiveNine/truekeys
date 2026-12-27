@@ -99,9 +99,14 @@ pub fn add_action(doc: &Doc, state_id: &str, key: &str, action: &str, to: AddTo)
                 }
             }
             // Off any other key first (one key per action in [native]).
-            for n in m.native.iter().rev().filter(|n| !key_eq(&n.key, &k) && !n.generated) {
-                if n.words.iter().any(|w| action_of(w).as_deref() == Some(up.as_str())) {
-                    let keep: Vec<String> = n.words.iter().filter(|w| action_of(w).as_deref() != Some(up.as_str())).cloned().collect();
+            // Generated rows count too. An older profile may use ID_<hex>
+            // for an action now offered by name. Keep axis halves separate.
+            let matches = |word: &String| action_of(word).is_some_and(|name| {
+                name == up || (name.starts_with("ID_") && super::actions::find(&name).is_some_and(|a| a.named && a.name == up))
+            });
+            for n in m.native.iter().rev().filter(|n| !key_eq(&n.key, &k)) {
+                if n.words.iter().any(matches) {
+                    let keep: Vec<String> = n.words.iter().filter(|w| !matches(w)).cloned().collect();
                     if keep.is_empty() {
                         d.remove_lines(&[n.idx]);
                     } else {
@@ -114,10 +119,11 @@ pub fn add_action(doc: &Doc, state_id: &str, key: &str, action: &str, to: AddTo)
                 retire_rear_view_shortcut(&mut d, rear_view_key(&m), &k)?;
             }
             let m = Model::build(&d);
+            if m.native.iter().any(|n| key_eq(&n.key, &k) && n.words.iter().any(matches)) {
+                notes.push(tr_format!("{} already has it", key_label(&k)));
+                return Ok((d, notes));
+            }
             if let Some(n) = m.native.iter().rev().find(|n| key_eq(&n.key, &k) && !n.generated) {
-                if n.words.iter().any(|w| action_of(w).as_deref() == Some(up.as_str())) {
-                    return Ok((doc.clone(), vec![tr_format!("{} already has it", key_label(&k))]));
-                }
                 let value = format!("{} {word}", n.words.join(" "));
                 d.edit_bind(n.idx, None, Some(&value))?;
             } else {
@@ -1609,6 +1615,40 @@ mod add_action_tests {
         let (d3, notes) = add_action(&d2, "foot", "J", "COVER", AddTo::Section).unwrap();
         assert_eq!(d3.text(), d2.text());
         assert!(notes[0].contains("already"));
+    }
+
+    #[test]
+    fn native_picker_moves_generated_radio_actions_only_once() {
+        let mut doc = def();
+        for action in ["ON_FOOT_NEXT_RADIO", "ON_FOOT_RADIO_ON_OFF"] {
+            let keys = |d: &Doc| Model::build(d).native.iter().filter(|n| {
+                n.words.iter().any(|w| action_of(w).as_deref() == Some(action))
+            }).map(|n| n.key.clone()).collect::<Vec<_>>();
+            let moved = add_action(&doc, "foot", "K", action, AddTo::Native).unwrap().0;
+            assert_eq!(keys(&moved), ["K"]);
+            assert_eq!(add_action(&doc, "foot", "Left", action, AddTo::Native).unwrap().0.text(), doc.text());
+            assert_eq!(add_action(&moved, "foot", "K", action, AddTo::Native).unwrap().0.text(), moved.text());
+            doc = moved;
+        }
+        assert!(doc.text().contains("Left = key:F15 layer:radio"));
+        assert!(doc.text().contains("Left = WEAPON_SPECIAL_THREE WEAPON_HOMING_NEW_TARGET SCOPED_DETONATE"));
+        assert!(crate::editor::swap::plan_swap(Some(crate::editor::default_ini()), &doc.text(), true).staged.is_some());
+    }
+
+    #[test]
+    fn native_picker_matches_an_old_id_without_clearing_axis_halves() {
+        let input = "[native]\nK = COVER\n# >>> generated\nLeft = INPUT_ID_0354 JUMP\nRight = MOVE_LR+ MOVE_LR-\n# <<< generated\n";
+        let moved = add_action(&Doc::parse(input), "foot", "K", "ON_FOOT_NEXT_RADIO", AddTo::Native).unwrap().0;
+        assert_eq!(moved.text(), input.replace("INPUT_ID_0354 ", "").replace("COVER", "COVER ON_FOOT_NEXT_RADIO"));
+        let axis = add_action(&moved, "foot", "K", "MOVE_LR", AddTo::Native).unwrap().0;
+        assert!(axis.text().contains("Right = MOVE_LR+ MOVE_LR-"));
+    }
+
+    #[test]
+    fn native_picker_clears_an_old_generated_copy_when_the_target_already_has_it() {
+        let doc = Doc::parse("[native]\nK = ON_FOOT_NEXT_RADIO\n# >>> generated\nLeft = INPUT_ON_FOOT_NEXT_RADIO JUMP\n# <<< generated\n");
+        let moved = add_action(&doc, "foot", "K", "ON_FOOT_NEXT_RADIO", AddTo::Native).unwrap().0;
+        assert_eq!(moved.text(), doc.text().replace("INPUT_ON_FOOT_NEXT_RADIO ", ""));
     }
 
     #[test]
