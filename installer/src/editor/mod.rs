@@ -13,6 +13,7 @@ pub mod model;
 pub mod ops;
 pub mod presets;
 pub mod swap;
+pub mod vehicle;
 
 /// The default truekeys.ini this build ships (config/truekeys.ini).
 pub fn default_ini() -> &'static str {
