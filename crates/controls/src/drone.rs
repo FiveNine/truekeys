@@ -1,22 +1,18 @@
-//! Helicopters (vehicle kind 5) turn on the right stick: `LOOK_LR` is the yaw ("Rotate" in
-//! the drone prompts). The scripted drone in "Close Surveillance" is counted as a helicopter,
-//! and its camera is fixed to the vehicle, so the sideways mouse — which normally only turns
-//! the camera through its look input — did nothing there. In a helicopter the sideways mouse
-//! is that stick instead (see `cable.rs` for the push timing); up/down stays a stick too.
+//! The FPV drone and ordinary helicopters both use kind 5 and read LOOK.
+//! The reported drone reads flight controls without the separate yaw keys.
+//! Keep the camera on ambiguous reads and while changing modes.
 
-/// The right stick sideways: vehicle yaw in a helicopter, the drone's "Rotate".
 pub const LOOK_LR: usize = 0x06;
-/// The right stick up/down, the camera's pitch as a stick in a helicopter.
 pub const LOOK_UD: usize = 0x07;
+const FLIGHT: [usize; 6] = [LOOK_LR, LOOK_UD, 0xb2, 0xb3, 0xda, 0xe0];
+const OTHER: [usize; 3] = [0xb6, 0xb7, 0x14f]; // helicopter yaw or a bulk poll
 
 pub fn watches_action(id: usize) -> bool {
-    id == LOOK_LR || id == LOOK_UD
+    FLIGHT.contains(&id) || OTHER.contains(&id)
 }
 
-/// The helicopter is being turned by the right stick, by what the game has read lately:
-/// while flying (helicopter or drone) it reads `LOOK_LR` every frame.
-pub fn yawing(read: impl Fn(usize) -> bool) -> bool {
-    read(LOOK_LR)
+pub fn yawing(read: impl Fn(usize, u32) -> bool) -> bool {
+    FLIGHT.iter().all(|&id| read(id, 2)) && !OTHER.iter().any(|&id| read(id, 3))
 }
 
 #[cfg(test)]
@@ -24,12 +20,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn turning_by_its_reads() {
-        // The heli/drone flight reads LOOK_LR (right stick) plus the fly axes.
-        assert!(yawing(|id| id == LOOK_LR));
-        assert!(!yawing(|_| false));
+    fn the_flight_axes_alone_do_not_identify_a_drone() {
+        assert!(yawing(|id, frames| frames == 2 && FLIGHT.contains(&id)));
+        assert!(!yawing(|_, _| true));
+        assert!(!yawing(|_, _| false));
+        for missing in FLIGHT {
+            assert!(!yawing(|id, _| id != missing && FLIGHT.contains(&id)));
+        }
+        // The helicopter cutscene still polls LOOK and all flight axes
+        // after the initial bulk poll, but it also reads both yaw keys.
+        for other in OTHER {
+            assert!(!yawing(|id, frames| FLIGHT.contains(&id) || (id == other && frames == 3)));
+        }
+    }
+
+    #[test]
+    fn tracked_actions_match_the_game_table() {
         let names = include_str!("../../../data/actions.tsv");
-        for (id, name) in [(LOOK_LR, "LOOK_LR"), (LOOK_UD, "LOOK_UD")] {
+        for (id, name) in FLIGHT.into_iter().chain(OTHER).zip([
+            "LOOK_LR", "LOOK_UD", "VEH_FLY_THROTTLE_UP", "VEH_FLY_THROTTLE_DOWN",
+            "VEH_FLY_ROLL_LR", "VEH_FLY_PITCH_UD", "VEH_FLY_YAW_LEFT", "VEH_FLY_YAW_RIGHT",
+            "PARACHUTE_DEPLOY",
+        ]) {
+            assert!(watches_action(id));
             let line = names.lines().find(|l| l.starts_with(&alloc::format!("{id:#05x}\t"))).unwrap();
             assert!(line.trim_end().ends_with(&alloc::format!("\tINPUT_{name}")), "{line}");
         }
