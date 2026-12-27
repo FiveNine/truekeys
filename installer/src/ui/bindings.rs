@@ -29,8 +29,8 @@ struct Editor {
     base: String,
     /// Only replace a waiting draft this editor restored, saved or reviewed.
     queued: Option<String>,
-    /// Use that draft as the baseline when reopening a running game.
-    reopened: bool,
+    /// A saved native edit can be newer than the live file.
+    using_queue: bool,
     /// When the game's file was last read, to notice changes made outside the app.
     stamp: Option<SystemTime>,
     undo: Vec<String>,
@@ -46,12 +46,15 @@ impl Editor {
         let model = Model::build(&doc);
         let warnings = model::warnings(&model);
         let default_model = Model::build(&Doc::parse(crate::editor::default_ini()));
-        Editor { doc, model, warnings, base: text.clone(), queued: None, reopened: false, text, stamp, undo: Vec::new(), redo: Vec::new(), default_model, views: BTreeMap::new() }
+        Editor { doc, model, warnings, base: text.clone(), queued: None, using_queue: false, text, stamp, undo: Vec::new(), redo: Vec::new(), default_model, views: BTreeMap::new() }
+    }
+
+    fn saved_text(&self) -> &str {
+        self.queued.as_deref().filter(|_| self.using_queue).unwrap_or(&self.base)
     }
 
     fn dirty(&self) -> bool {
-        let saved = if self.reopened { self.queued.as_deref() } else { None };
-        self.text != saved.unwrap_or(&self.base)
+        self.text != self.saved_text()
     }
 
     /// Replaces the text (one undo step).
@@ -322,29 +325,32 @@ impl BindingsTab {
                 Some(text) => {
                     // After our own save: keep the history, take the file as the new base.
                     if let (true, Some(ed)) = (saved_ours, self.ed.as_mut()) {
-                        if (!saving && !ed.dirty()) || ed.text == text {
+                        let reload = !saving && !ed.dirty();
+                        if let Some(out) = saved {
+                            // A switch can leave [native] on disk unchanged. Edit the complete
+                            // preset, but never accept a pending edit this tab didn't see.
+                            let matches = written == Some(&text);
+                            ed.queued = out.staged.as_ref().filter(|draft| {
+                                saving || (matches && (reload || ed.text == **draft))
+                            }).cloned();
+                            ed.using_queue = matches && ed.queued.is_some();
+                        } else if ed.base != text {
+                            ed.using_queue = false;
+                        }
+                        if reload || ed.text == text {
                             self.outside_change = false;
-                            ed.base = text.clone();
-                            ed.reopened = false;
-                            if let Some(out) = saved {
-                                ed.queued = out.staged.clone();
-                            }
-                            if ed.text != text {
-                                ed.text = text;
+                            ed.base = text;
+                            if reload && ed.text != ed.saved_text() {
+                                ed.text = ed.saved_text().to_owned();
                                 ed.rebuild();
                             }
-                            ed.stamp = stamp;
                             self.load_error = None;
-                            return;
-                        }
-                        // A second writer can replace the file before we collect the save result.
-                        if text != *written.unwrap_or(&ed.base) {
-                            self.outside_change = true;
-                        }
-                        ed.base = text;
-                        ed.reopened = false;
-                        if let Some(out) = saved {
-                            ed.queued = out.staged.clone();
+                        } else {
+                            // A second writer can replace the file before we collect the save result.
+                            if text != *written.unwrap_or(&ed.base) {
+                                self.outside_change = true;
+                            }
+                            ed.base = text;
                         }
                         ed.stamp = stamp;
                         return;
@@ -359,7 +365,7 @@ impl BindingsTab {
                     self.ed = Some(if let Some(p) = waiting {
                         let mut ed = Editor::new(p.text.clone(), stamp);
                         ed.queued = Some(std::mem::replace(&mut ed.base, text));
-                        ed.reopened = true;
+                        ed.using_queue = true;
                         ed
                     } else {
                         Editor::new(text, stamp)
@@ -394,9 +400,9 @@ impl BindingsTab {
         }
         // Changed outside the app (an editor, the game writing its default, another tool)?
         if let Some(ed) = self.ed.as_mut() {
-            if let Some(saved) = ed.queued.as_ref().filter(|_| ed.reopened) {
+            if let Some(saved) = ed.queued.as_ref().filter(|_| ed.using_queue) {
                 if shared.last_poll.as_ref().and_then(|p| p.waiting.as_ref()).is_none_or(|p| p.text != *saved) {
-                    ed.reopened = false; // The on-disk queue disappeared. Keep the visible draft for retry.
+                    ed.using_queue = false; // The on-disk queue disappeared. Keep the visible draft for retry.
                 }
             }
             if stamp.is_some() && stamp != ed.stamp {
@@ -412,7 +418,7 @@ impl BindingsTab {
                             ed.undo.clear();
                             shared.toast(tr("truekeys.ini changed outside the app: loaded the new file."), true);
                         }
-                        ed.reopened = false;
+                        ed.using_queue = false;
                     }
                 }
             }
@@ -685,8 +691,7 @@ impl BindingsTab {
                 Some(true) => {
                     self.switch_to = None;
                     if let Some(ed) = self.ed.as_mut() {
-                        let base = ed.base.clone();
-                        ed.set_text(base);
+                        ed.set_text(ed.saved_text().to_owned());
                     }
                     shared.apply_profile(&id);
                 }
@@ -2108,6 +2113,63 @@ mod save_sync {
         assert_eq!(fs::read_to_string(d.join("truekeys.ini")).unwrap(), OLD);
         fs::remove_dir_all(d).unwrap();
         fs::remove_dir_all(other).unwrap();
+    }
+
+    #[test]
+    fn movement_edits_keep_the_active_presets_waiting_native_key() {
+        let (d, mut s, mut b) = fixture("active-preset");
+        b.open_text(OLD.into());
+        let status = d.join(game::STATUS_FILE);
+        fs::write(&status, "loads 0\n").unwrap();
+        let ctx = s.ctx.clone();
+        s.tick(&ctx);
+        let jump = OLD.replace("Space", "LShift");
+        let id = s.profiles.create("Jump", &jump).unwrap().id;
+        s.apply_profile(&id);
+        wait(|| { s.tick(&ctx); !s.busy() });
+        b.sync(&mut s);
+        assert!(!b.dirty() && !b.outside_change);
+        let visible = b.ed.as_ref().unwrap().text.clone();
+        b.open_text(visible.replace("W = MOVE_UD*-1", "S = MOVE_UD"));
+        b.save(&mut s);
+        let ini = d.join("truekeys.ini");
+        wait(|| fs::read_to_string(&ini).ok().as_deref() == Some(LIVE));
+        fs::write(&status, "loads 1\n").unwrap();
+        wait(|| { s.tick(&ctx); !s.busy() });
+        b.sync(&mut s);
+        assert_eq!((s.pending(), s.profiles.text(&id)), (Some(NEW.into()), Some(NEW.into())));
+        assert!(!b.dirty() && !b.outside_change);
+        // Explicitly restoring the live key cancels the pending edit with no live write.
+        b.open_text(LIVE.into());
+        assert!(b.dirty());
+        b.ed.as_mut().unwrap().undo();
+        assert!(!b.dirty());
+        b.ed.as_mut().unwrap().redo();
+        b.save(&mut s);
+        wait(|| { s.tick(&ctx); !s.busy() });
+        b.sync(&mut s);
+        assert!(s.pending().is_none() && !b.dirty() && !b.outside_change);
+        assert_eq!(s.profiles.text(&id).as_deref(), Some(LIVE));
+        assert_eq!(fs::read_to_string(ini).unwrap(), LIVE);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_switch_during_editing_does_not_authorize_overwriting_an_unseen_preset() {
+        let (d, mut s, mut b) = fixture("switch-hotkey");
+        let jump = OLD.replace("Space", "H");
+        let id = s.profiles.create("Jump", &jump).unwrap().id;
+        fs::write(d.join(game::STATUS_FILE), "loads 0\n").unwrap();
+        s.tick(&s.ctx.clone());
+        s.apply_profile(&id); // e.g. the profile hotkey, with a draft already in the editor
+        finish(&mut s, &mut b);
+        assert!(b.dirty() && !b.outside_change);
+        assert_eq!(b.ed.as_ref().unwrap().text, NEW);
+        b.save(&mut s);
+        assert!(!s.busy());
+        assert_eq!(s.pending().as_ref(), Some(&jump));
+        assert_eq!(s.profiles.text(&id), Some(jump));
+        fs::remove_dir_all(d).unwrap();
     }
 
     #[test]
