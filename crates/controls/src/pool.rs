@@ -34,20 +34,28 @@ pub fn watches_action(id: usize) -> bool {
 const RECENT: u32 = 6;
 const GRACE: u32 = 20;
 
+/// Placement rules out a fresh shot but can overlap the previous shot's
+/// grace period. Decide this before checking for the optional pool_ball keys.
+pub fn modes(was_placing: bool, was_shooting: bool, read: impl Fn(usize, u32) -> bool) -> (bool, bool, bool) {
+    let placing = placing(was_placing, &read);
+    let shot = !placing && shot(was_shooting, &read);
+    (placing, shot, shot && adjusting(read))
+}
+
 /// The shot's view: aiming, pulling the cue back, "adjust cue". (`read`: the game read this action
 /// within so many frames.)
-pub fn shot(active: bool, read: impl Fn(usize, u32) -> bool) -> bool {
+fn shot(active: bool, read: impl Fn(usize, u32) -> bool) -> bool {
     let age = if active { GRACE } else { RECENT };
     read(AIM_LR, age) && read(RESET_SPIN, age) && !read(WALK_LR, RECENT)
 }
 
 /// Once in the shot's view, "adjust cue" moves the point the cue hits.
-pub fn adjusting(read: impl Fn(usize, u32) -> bool) -> bool {
+fn adjusting(read: impl Fn(usize, u32) -> bool) -> bool {
     read(MOVE_UD, RECENT) && read(MOVE_LR, RECENT) && !read(SET_POWER, RECENT)
 }
 
 /// The cue ball is being placed.
-pub fn placing(active: bool, read: impl Fn(usize, u32) -> bool) -> bool {
+fn placing(active: bool, read: impl Fn(usize, u32) -> bool) -> bool {
     let age = if active { GRACE } else { RECENT };
     read(AIM_LR, age) && read(MOVE_UD, age) && read(MOVE_LR, age) && ![SET_POWER, RESET_SPIN, SPRINT].iter().any(|&id| read(id, RECENT))
 }
@@ -88,8 +96,8 @@ mod tests {
         struct Mode { placing: bool, shot: bool, adjusting: bool }
         let mode = |ids: &'static [usize]| {
             let read = |id: usize, _: u32| ids.contains(&id);
-            let shot = shot(false, read);
-            Mode { placing: placing(false, read), shot, adjusting: shot && adjusting(read) }
+            let (placing, shot, adjusting) = modes(false, false, read);
+            Mode { placing, shot, adjusting }
         };
         const NONE: Mode = Mode { placing: false, shot: false, adjusting: false };
         // As logged.
@@ -116,6 +124,15 @@ mod tests {
             let ball = |id, within| age <= within && [MOVE_UD, MOVE_LR, AIM_LR, WALK_LR].contains(&id);
             assert_eq!(placing(true, ball), age <= 20);
             assert_eq!(placing(false, ball), age <= 6);
+        }
+    }
+
+    #[test]
+    fn placement_ends_the_previous_shot_even_without_a_walk_read() {
+        for age in 7..=20 {
+            let read = |id, within| [AIM_LR, MOVE_UD, MOVE_LR].contains(&id)
+                || (age <= within && [RESET_SPIN, SET_POWER, SPRINT].contains(&id));
+            assert_eq!(modes(false, true, read), (true, false, false));
         }
     }
 
