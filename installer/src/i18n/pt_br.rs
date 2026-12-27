@@ -799,6 +799,7 @@ macro_rules! pt_format {
     ("the new key for {} (now {})") => { "a nova tecla para {} (atualmente {})" };
     ("this file has no [{own}] section") => { "este arquivo não tem a seção [{own}]" };
     ("toggle: does not combine with tap:/short:/hold: ({word})") => { "toggle: não combina com tap:/short:/hold: ({word})" };
+    ("Update truekeys to restore the matching key icons ({game}).{pengvin}") => { "Atualize o truekeys para restaurar os ícones de teclas correspondentes ({game}).{pengvin}" };
     ("truekeys is installed and up to date ({game}).{pengvin}") => { "O truekeys está instalado e atualizado ({game}).{pengvin}" };
     ("unknown action {name}") => { "ação desconhecida {name}" };
     ("unknown group @{g}") => { "grupo desconhecido @{g}" };

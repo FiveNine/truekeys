@@ -512,6 +512,7 @@ macro_rules! zh_format {
     ("the new key for {} (now {})") => { "为 {} 设置新按键（当前：{}）" };
     ("this file has no [{own}] section") => { "文件中没有 [{own}] 配置段" };
     ("toggle: does not combine with tap:/short:/hold: ({word})") => { "toggle: 不能与 tap:/short:/hold: 同时使用（{word}）" };
+    ("Update truekeys to restore the matching key icons ({game}).{pengvin}") => { "更新 truekeys 以恢复配套的按键图标（{game}）。{pengvin}" };
     ("truekeys is installed and up to date ({game}).{pengvin}") => { "已安装当前版本的 truekeys（{game}）。{pengvin}" };
     ("unknown action {name}") => { "未知动作 {name}" };
     ("unknown group @{g}") => { "未知组 @{g}" };
