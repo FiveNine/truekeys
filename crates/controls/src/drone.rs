@@ -7,6 +7,12 @@ pub const LOOK_UD: usize = 0x07;
 const FLIGHT: [usize; 6] = [LOOK_LR, LOOK_UD, 0xb2, 0xb3, 0xda, 0xe0];
 const OTHER: [usize; 3] = [0xb6, 0xb7, 0x14f]; // helicopter yaw or a bulk poll
 
+/// The same controls can be shared with a plane or a car via kind.N.
+/// A focus change between two updates also ends the current turn.
+pub fn candidate(kind: u8, state: &str, interrupted: bool) -> bool {
+    kind == 5 && state == "heli" && !interrupted
+}
+
 pub fn watches_action(id: usize) -> bool {
     FLIGHT.contains(&id) || OTHER.contains(&id)
 }
@@ -39,6 +45,20 @@ mod tests {
         assert!(!yawing(&mut since, true, 102, |id, age| FLIGHT.contains(&id) && age >= 2));
         assert!(yawing(&mut since, true, 102, |id, age| FLIGHT.contains(&id) && age >= 1));
         assert!(!yawing(&mut since, true, 102, |id, age| FLIGHT.contains(&id) || (id == 0xb6 && age >= 3)));
+    }
+
+    #[test]
+    fn only_an_uninterrupted_helicopter_driver_can_steer() {
+        // Both a plane and a car can read all six axes without the yaw buttons.
+        for (kind, state) in [(0, "heli"), (1, "heli"), (5, "plane"), (5, "passenger")] {
+            assert!(!candidate(kind, state, false));
+        }
+        let mut since = None;
+        let flight = |id: usize, _: u32| FLIGHT.contains(&id);
+        assert!(yawing(&mut since, candidate(5, "heli", false), 10, flight));
+        assert!(!yawing(&mut since, candidate(5, "heli", true), 11, flight));
+        assert_eq!(since, None);
+        assert!(!yawing(&mut since, candidate(5, "heli", false), 12, |id, age| age > 0 && flight(id, age)));
     }
 
     #[test]

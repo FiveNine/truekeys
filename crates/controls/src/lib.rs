@@ -3457,7 +3457,8 @@ mod game {
         }
         // Only look for a drone while flying. Reset queued movement whenever
         // another control takes the mouse, even for a single frame.
-        let drone_watch = world && own_pad && live && state == "heli" && k.cfg.mouse.camera != CameraMode::Off
+        let drone_watch = world && own_pad && live && crate::drone::candidate(kind, state, interrupted)
+            && k.cfg.mouse.camera != CameraMode::Off
             && !wheel_now && !radio && !photo && !phone_here && !menu_blocks_look && !pressure_down
             && !minigame && !cable && !pool_shot;
         hooks::learn::set_tracking(hooks::learn::DRONE_READS, drone_watch);
