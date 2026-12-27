@@ -231,6 +231,16 @@ impl Presses {
     /// A firearm has no reload prompt. The native key is already down.
     /// Delay just its plain, added melee key so a tap can reload near a target.
     pub fn armed_reload(&mut self, cfg: &Config, chain: &[usize], code: u16, now: u64) -> bool {
+        self.guard_reload(cfg, chain, code, Some(now))
+    }
+
+    /// A key already down on returning to foot has no new press to time.
+    /// Keep the native key, but require a fresh press for the extra strike.
+    pub fn carry_reload(&mut self, cfg: &Config, chain: &[usize], code: u16) {
+        self.guard_reload(cfg, chain, code, None);
+    }
+
+    fn guard_reload(&mut self, cfg: &Config, chain: &[usize], code: u16, pressed_at: Option<u64>) -> bool {
         if self.0.iter().any(|g| g.code == code) || cfg.hold_ms == 0 {
             return false;
         }
@@ -253,7 +263,7 @@ impl Presses {
             source: "foot",
             filtered: Vec::new(),
             pending_tap: None,
-            armed_hold: Some(now.saturating_add(cfg.hold_ms)),
+            armed_hold: pressed_at.map(|at| at.saturating_add(cfg.hold_ms)),
         });
         true
     }
@@ -430,6 +440,39 @@ mod tests {
             assert_eq!(presses.finish_frame(&cfg, Some(&chain), &hints, &[], 101 + duration), None);
             assert!(alias(presses.lookup(&cfg, &chain, key).unwrap(), "F23"));
         }
+    }
+
+    #[test]
+    fn entering_foot_with_reload_down_waits_for_a_new_press() {
+        let cfg = stock();
+        let hints = configured(&cfg);
+        let chain = cfg.chain("foot", false);
+        let key = key_code("R").unwrap();
+        let mut presses = Presses::default();
+        presses.carry_reload(&cfg, &chain, key);
+        for now in [100, 100 + cfg.hold_ms, 900] {
+            presses.update_reloads(true, &hints, now);
+            assert!(presses.lookup(&cfg, &chain, key).unwrap().is_empty());
+            assert_eq!(presses.finish_frame(&cfg, Some(&chain), &hints, &[key], now), None);
+        }
+        assert_eq!(presses.finish_frame(&cfg, Some(&chain), &hints, &[], 910), None);
+        assert!(presses.armed_reload(&cfg, &chain, key, 950));
+        presses.update_reloads(true, &hints, 950 + cfg.hold_ms);
+        assert!(alias(presses.lookup(&cfg, &chain, key).unwrap(), "F23"));
+    }
+
+    #[test]
+    fn a_carried_key_cannot_replace_an_existing_hold_prompt() {
+        let cfg = stock();
+        let chain = cfg.chain("foot", false);
+        let key = key_code("R").unwrap();
+        let hints = configured(&cfg);
+        hints.observe_icons("INPUT_CONTEXT_X", 990, true);
+        let mut presses = Presses::default();
+        assert!(presses.press(&cfg, &chain, &hints, key, 1000).is_some());
+        presses.carry_reload(&cfg, &chain, key);
+        assert!(presses.awaiting_release_for(key));
+        assert_eq!(presses.finish_frame(&cfg, Some(&chain), &hints, &[], 1040), key_code("F23"));
     }
 
     #[test]

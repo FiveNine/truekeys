@@ -2129,6 +2129,7 @@ mod game {
                 }
             }
         }
+        let entered_foot = state == "foot" && k.state != "foot";
         let menu_changed = (state == "menu") != (k.state == "menu");
         if state != k.state || (in_vehicle && kind != k.kind) {
             let l = alloc::format!("STATE {state}{}", if in_vehicle { alloc::format!(" (kind {kind})") } else { String::new() });
@@ -2808,6 +2809,8 @@ mod game {
                 } else if reload_ready && k.interaction_presses.armed_reload(&k.cfg, &chain, code, now) {
                     host::log::line(format_args!("truekeys: firearm reload, hold for melee"));
                 }
+            } else if entered_foot && reload_ready {
+                k.interaction_presses.carry_reload(&k.cfg, &chain, code);
             }
             let Some(targets) = crate::picker::route(&k.cfg, code, k.picker_open,
                 k.interaction_presses.lookup(&k.cfg, &chain, code)) else { continue };
