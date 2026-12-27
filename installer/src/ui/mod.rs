@@ -7,15 +7,17 @@ pub mod install;
 pub mod logo;
 pub mod settings;
 pub mod theme;
+#[cfg(test)]
+mod pending_tests;
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText};
 
-use crate::app::engine::{self, Outcome, Request};
+use crate::app::engine::{Outcome, Request};
 use crate::app::hotkeys::Action;
-use crate::app::{backups, data, files, game, hotkeys, profiles::Profiles};
+use crate::app::{backups, data, files, game, hotkeys, pending, profiles::Profiles};
 
 /// What every tab shares: settings, profiles, the game's state, notes for the user.
 pub struct Shared {
@@ -24,11 +26,11 @@ pub struct Shared {
     pub profiles: Profiles,
     /// The game is running (truekeys reported in the last few seconds).
     pub running: bool,
-    last_poll: Option<Instant>,
+    last_poll: Option<Poll>,
     toasts: Vec<Toast>,
     pub hotkeys: Option<hotkeys::Hotkeys>,
     /// A save in progress (it may wait a few seconds for truekeys' answer), and the profile it applies.
-    job: Option<(std::sync::mpsc::Receiver<Outcome>, Option<String>)>,
+    job: Option<SaveJob>,
     /// The last save's outcome (the Bindings tab shows it).
     pub last_outcome: Option<Outcome>,
     /// Bumped after every save, so views reading truekeys.ini know to read it again.
@@ -37,6 +39,20 @@ pub struct Shared {
     ctx: egui::Context,
     /// A tab asked to show the Install tab.
     pub show_install: bool,
+}
+
+// Cache only the display. Saving, flushing and closing always verify the files again.
+struct Poll {
+    at: Instant,
+    folder: String,
+    waiting: Option<pending::Pending>,
+    legacy: Option<String>,
+}
+
+struct SaveJob {
+    rx: std::sync::mpsc::Receiver<Outcome>,
+    profile: Option<String>,
+    folder: String,
 }
 
 struct Toast {
@@ -79,6 +95,10 @@ impl Shared {
     /// Saves `text` as the game's truekeys.ini, safely (app::engine), in the background.
     /// `profile`: the profile this applies, which becomes the active one.
     pub fn apply(&mut self, text: String, label: &str, profile: Option<String>) {
+        self.start_save(text, label, profile, None, self.pending());
+    }
+
+    fn start_save(&mut self, text: String, label: &str, profile: Option<String>, expected: Option<String>, previous: Option<String>) {
         if self.job.is_some() {
             self.toast(tr("Wait a moment: the last save isn't finished."), false);
             return;
@@ -94,6 +114,7 @@ impl Shared {
             preset: profile.is_some(),
             label: label.to_string(),
             running: self.running,
+            expected,
             rollback: self.settings.auto_rollback,
             backups_dir: self.backups_dir(),
             backups_keep: self.settings.backups_keep,
@@ -101,37 +122,24 @@ impl Shared {
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = self.ctx.clone();
         let language = self.settings.language;
+        let data_dir = self.data_dir.clone();
         std::thread::spawn(move || {
             crate::i18n::set(language);
-            let _ = tx.send(engine::apply(&req));
+            let _ = tx.send(pending::apply(&data_dir, &req, previous.as_deref()));
             ctx.request_repaint();
         });
-        self.job = Some((rx, profile));
+        self.job = Some(SaveJob { rx, profile, folder: folder.to_string() });
     }
 
     fn finish_job(&mut self) {
-        let Some((rx, _)) = &self.job else { return };
-        let Ok(out) = rx.try_recv() else { return };
-        let profile = self.job.take().and_then(|j| j.1);
+        let Some(job) = &self.job else { return };
+        let Ok(out) = job.rx.try_recv() else { return };
+        let SaveJob { profile, folder, .. } = self.job.take().unwrap();
         let (text, ok) = out.describe();
         self.toast(text, ok);
-        if out.error.is_none() && !out.rolled_back {
+        if out.error.is_none() && !out.rolled_back && self.settings.game_folder.trim() == folder {
             if let Some(id) = profile {
                 self.settings.active_profile = id;
-            }
-            // What waits for the game to close replaces anything that waited before.
-            let pending = engine::pending_path(&self.data_dir);
-            match &out.staged {
-                Some(text) => {
-                    let _ = files::atomic_write(&pending, text.as_bytes());
-                    self.settings.pending_label = out.label.clone();
-                    self.settings.pending_since = data::unix_now();
-                }
-                None => {
-                    let _ = std::fs::remove_file(&pending);
-                    self.settings.pending_label.clear();
-                    self.settings.pending_since = 0;
-                }
             }
             self.save_settings();
         }
@@ -139,22 +147,27 @@ impl Shared {
         self.last_outcome = Some(out);
     }
 
-    /// The [native] changes waiting for the game to close, if any.
-    pub fn pending(&self) -> Option<String> {
-        if self.settings.pending_label.is_empty() {
-            return None;
+    fn waiting(&self) -> std::io::Result<Option<pending::Pending>> {
+        let folder = self.settings.game_folder.trim();
+        if folder.is_empty() {
+            return Ok(None);
         }
-        files::read_checked(&engine::pending_path(&self.data_dir)).ok()
+        pending::current(&self.data_dir, std::path::Path::new(folder))
     }
 
-    /// When the game has closed (or at start-up with it closed), writes what was waiting.
+    /// The [native] changes waiting for this game to close, if any.
+    pub fn pending(&self) -> Option<String> {
+        self.waiting().ok().flatten().map(|p| p.text)
+    }
+
     fn flush_pending(&mut self) {
         if self.running || self.job.is_some() {
             return;
         }
-        if let Some(text) = self.pending() {
-            let label = tr_format!("{} (native keys)", self.settings.pending_label);
-            self.apply(text, &label, None);
+        match self.waiting() {
+            Ok(Some(p)) => self.start_save(p.text, &tr_format!("{} (native keys)", p.label), None, Some(p.base), None),
+            Err(e) => self.toast(tr_format!("Couldn't read the waiting bindings ({e}).", e = e), false),
+            Ok(None) => {}
         }
     }
 
@@ -226,19 +239,23 @@ impl Shared {
 
     /// Every frame: finished saves, hotkeys, the game's state.
     fn tick(&mut self, ctx: &egui::Context) {
+        let generation = self.ini_generation;
         self.finish_job();
-        self.hotkey_actions();
-        self.poll(ctx);
-        if self.was_running != Some(self.running) {
-            let first = self.was_running.is_none();
-            if !first {
-                self.toast(if self.running { tr("The game started.") } else { tr("The game closed.") }, true);
-            }
-            self.was_running = Some(self.running);
-            if !self.running {
-                self.flush_pending();
-            }
+        let same = self.last_poll.as_ref().is_some_and(|p| p.folder == self.settings.game_folder.trim());
+        self.poll(ctx, generation != self.ini_generation);
+        if same && self.was_running.is_some_and(|was| was != self.running) {
+            self.toast(if self.running { tr("The game started.") } else { tr("The game closed.") }, true);
         }
+        if !self.running && (!same || self.was_running != Some(false)) {
+            // Keep this check due while a save is still waiting for the game's answer.
+            if self.busy() {
+                self.was_running = None;
+                return;
+            }
+            self.flush_pending();
+        }
+        self.was_running = Some(self.running);
+        self.hotkey_actions();
     }
 
     pub fn save_settings(&mut self) {
@@ -260,12 +277,15 @@ impl Shared {
     }
 
     /// Looks at the game every 2 s.
-    fn poll(&mut self, ctx: &egui::Context) {
-        if self.last_poll.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+    fn poll(&mut self, ctx: &egui::Context, force: bool) {
+        let f = self.settings.game_folder.trim();
+        if !force && self.last_poll.as_ref().is_some_and(|p| p.folder == f && p.at.elapsed() < Duration::from_secs(2)) {
             return;
         }
-        self.last_poll = Some(Instant::now());
-        let f = self.settings.game_folder.trim();
+        self.last_poll = Some(Poll {
+            at: Instant::now(), folder: f.to_owned(), waiting: self.waiting().ok().flatten(),
+            legacy: pending::legacy(&self.data_dir),
+        });
         self.running = !f.is_empty() && game::running(std::path::Path::new(f));
         ctx.request_repaint_after(Duration::from_secs(2));
     }
