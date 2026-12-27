@@ -414,9 +414,21 @@ fn fallback_binds(m: &Model, state: &State, key: &str) -> bool {
     })
 }
 
+/// A radio opener must still reach F15 after its own layer comes to the front.
+fn radio_destination(m: &Model, words: &[String], to: &str) -> Result<(), String> {
+    let Some((_, alias)) = super::model::radio_menu_pair(m, words) else { return Ok(()) };
+    if let Some(b) = m.section("radio").and_then(|s| s.binds.iter().rev().find(|b| b.key == to)) {
+        if !b.words.iter().any(|w| w.eq_ignore_ascii_case(&words[alias])) {
+            return Err(tr("The radio menu uses that key. Choose another key to open it.").into());
+        }
+    }
+    Ok(())
+}
+
 fn move_section_bind(doc: &Doc, state: &State, control: &Control, from: &str, to: &str) -> OpResult {
     let m = Model::build(doc);
     let own = state.edit_section(&m);
+    radio_destination(&m, &control.words, to)?;
     let sec = m.section(own).ok_or_else(|| tr_format!("this file has no [{own}] section", own = own))?;
     let mut notes = Vec::new();
     if control.section.as_deref() == Some(own) {
@@ -662,6 +674,7 @@ fn append_words(doc: &Doc, st: &'static State, key: &str, add: &[String]) -> OpR
     if m.section(own).is_none() {
         return Err(tr_format!("this file has no [{own}] section", own = own));
     }
+    radio_destination(&m, add, key)?;
     let mut words = st.effective_bind(&m, key).map(|b| b.words.clone()).unwrap_or_default();
     let mut notes = Vec::new();
     for w in add {
@@ -756,6 +769,40 @@ fn inherited_move_copy(d: &Doc, m: &Model, dm: &Model, state: &State, key: &str,
         && d.lines[copy.idx].raw == format_bind(&copy.key, &want.words.join(" "))).then_some(copy.idx)
 }
 
+/// An inherited opener can have a local mask and copy. A mixed or annotated
+/// binding may be a personal shortcut. Only reset an unambiguous move.
+fn check_radio_reset(d: &Doc, m: &Model, dm: &Model, state: &State, key: &str) -> Result<(), String> {
+    let Some(want) = state.effective_bind(dm, key).filter(|b| super::model::radio_menu_pair(m, &b.words).is_some()) else { return Ok(()) };
+    if state.effective_bind(m, key).is_some_and(|b| b.words == want.words) { return Ok(()); }
+    let own = state.edit_section(m);
+    let local = |model: &Model| model.section(own).and_then(|s| s.binds.iter().rev().find(|b| b.key == key)).map(|b| b.idx);
+    let inherited = local(dm).is_none();
+    let copy = if inherited {
+        let Some(mask) = local(m) else {
+            return Err(tr("This radio binding is shared. Move the radio menu in this layout to keep the other layouts unchanged.").into());
+        };
+        let order = state.section_order(m);
+        let parent = order.iter().skip(1).find_map(|n| m.section(n)?.binds.iter().rev().find(|b| b.key == key));
+        if parent.is_none_or(|b| b.words != want.words) { return Ok(()); }
+        inherited_move_copy(d, m, dm, state, key, mask)
+    } else { None };
+    let mut seen = false;
+    for b in m.section(own).into_iter().flat_map(|s| &s.binds) {
+        if b.key == key || super::model::radio_menu_pair(m, &b.words).is_none()
+            || state.effective_bind(dm, &b.key).is_some_and(|v| v.words == b.words) { continue; }
+        let exact = if inherited { copy == Some(b.idx) } else {
+            b.words == want.words && !fallback_binds(m, state, &b.key)
+                && state.effective_bind(dm, &b.key).is_none()
+                && d.lines[b.idx].raw == format_bind(&b.key, &want.words.join(" "))
+        };
+        if seen || !exact {
+            return Err(tr("Another key opens the radio menu. Move the menu back or remove that row before resetting this key.").into());
+        }
+        seen = true;
+    }
+    Ok(())
+}
+
 /// Puts one key back to what the default does with it in this state.
 pub fn reset_key(doc: &Doc, default: &Doc, state_id: &str, key: &str) -> OpResult {
     let state = st(state_id)?;
@@ -764,6 +811,7 @@ pub fn reset_key(doc: &Doc, default: &Doc, state_id: &str, key: &str) -> OpResul
     let mut d = doc.clone();
     let mut m = Model::build(&d);
     let old_extra = menu_extra_key(&m).map(str::to_owned);
+    check_radio_reset(&d, &m, &dm, state, &k)?;
     let default_pairs = paired_helpers(&dm, state, &k);
     let current_pairs = paired_helpers(&m, state, &k);
     // A local binding or mask belongs to this page. Resetting it must not
@@ -1452,6 +1500,110 @@ mod tests {
         assert_eq!(Model::build(&d5).option("pressure_key"), Some("RAlt"));
         let (d6, _) = reset_key(&d2, &d, "foot", "Mouse2").unwrap();
         assert_eq!(Model::build(&d6).option("aim_key"), Some("Mouse2"));
+    }
+
+    #[test]
+    fn radio_menu_moves_as_one_row() {
+        let original = def();
+        for (page, from, words, when) in [
+            ("foot", "Left", ["key:F15", "layer:radio"], "hold"),
+            ("car", "Q", ["toggle:key:F15", "toggle:layer:radio"], "toggle"),
+        ] {
+            let rows = rows_of(&original, page, from);
+            let row = rows.iter().find(|r| matches!(&r.src, RowSrc::Line { words: ws, .. } if ws.iter().any(|w| w == words[0]))).unwrap();
+            let moved = move_row(&original, page, from, row, "K").unwrap().0;
+            let saved = Doc::parse(&moved.text());
+            assert_eq!(route(&saved, page, "K"), words);
+            assert!(route(&saved, page, from).is_empty());
+            assert_eq!(row.kind, RowKind::Note("Radio menu".into()));
+            assert_eq!(row.when, when);
+            assert!(crate::editor::swap::same_native(&original.text(), &saved.text()));
+            assert_eq!(route(&saved, "boat", "Q"), ["toggle:key:F15", "toggle:layer:radio"]);
+            let cleared = remove_row(&original, page, from, row).unwrap().0;
+            assert!(route(&cleared, page, from).is_empty());
+        }
+    }
+
+    #[test]
+    fn radio_menu_keeps_other_words_on_both_keys() {
+        for (alias, layer) in [
+            ("key:f15", "layer:Radio"),
+            ("hold:key:F15", "layer:radio"),
+            ("toggle:key:F15", "toggle:layer:RADIO"),
+        ] {
+            let doc = Doc::parse(&format!("[foot]\nJ = {layer} JUMP {alias}\nK = COVER\n"));
+            let row = rows_of(&doc, "foot", "J").into_iter()
+                .find(|r| matches!(&r.src, RowSrc::Line { words, .. } if words.iter().any(|w| w == layer))).unwrap();
+            let moved = move_row(&doc, "foot", "J", &row, "K").unwrap().0;
+            assert_eq!(route(&moved, "foot", "K"), ["COVER", layer, alias]);
+            assert_eq!(route(&moved, "foot", "J"), ["JUMP"]);
+            let removed = remove_row(&doc, "foot", "J", &row).unwrap().0;
+            assert_eq!(route(&removed, "foot", "J"), ["JUMP"]);
+        }
+        for line in ["key:F15 layer:talk", "key:F15 toggle:layer:radio", "tap(0-650):key:F15 layer:radio", "key:F16 layer:radio"] {
+            let doc = Doc::parse(&format!("[foot]\nJ = {line}\n"));
+            assert_eq!(rows_of(&doc, "foot", "J").len(), 2, "{line}");
+        }
+        let own = Doc::parse("[native]\nF15 = COVER\n[foot]\nJ = key:F15 layer:radio\n");
+        assert!(rows_of(&own, "foot", "J").iter().any(|r| r.kind == RowKind::Action("COVER".into())));
+    }
+
+    #[test]
+    fn radio_menu_reset_keeps_local_and_shared_layouts_separate() {
+        let stock = def();
+        let row = rows_of(&stock, "car", "Q").into_iter().find(|r| r.kind == RowKind::Note("Radio menu".into())).unwrap();
+        let moved = move_row(&stock, "car", "Q", &row, "K").unwrap().0;
+        assert_eq!(route(&moved, "boat", "Q"), route(&stock, "boat", "Q"));
+        assert!(route(&moved, "boat", "K").is_empty());
+        let reset = reset_key(&Doc::parse(&moved.text()), &stock, "car", "Q").unwrap().0;
+        assert_eq!(route(&reset, "car", "Q"), route(&stock, "car", "Q"));
+        assert!(route(&reset, "car", "K").is_empty());
+        assert_eq!(route(&reset, "boat", "Q"), route(&stock, "boat", "Q"));
+        let custom = set_bind(&moved, "vehicle", "Q", "VEH_HORN").unwrap().0;
+        let reset = reset_key(&custom, &stock, "car", "Q").unwrap().0;
+        assert_eq!(route(&reset, "car", "Q"), ["VEH_HORN"]);
+        assert_eq!(route(&reset, "boat", "Q"), ["VEH_HORN"]);
+        assert_eq!(route(&reset, "car", "K"), route(&stock, "car", "Q"));
+        assert!(reset_key(&reset, &stock, "car", "Q").is_err());
+    }
+
+    #[test]
+    fn radio_menu_reset_asks_before_changing_ambiguous_user_bindings() {
+        for (page, from) in [("foot", "Left"), ("car", "Q")] {
+            let stock = def();
+            let doc = set_bind(&stock, page, "K", "JUMP").unwrap().0;
+            let row = rows_of(&doc, page, from).into_iter().find(|r| r.kind == RowKind::Note("Radio menu".into())).unwrap();
+            let moved = move_row(&doc, page, from, &row, "K").unwrap().0;
+            assert!(reset_key(&moved, &stock, page, from).is_err());
+            let back = rows_of(&moved, page, "K").into_iter().find(|r| r.kind == row.kind).unwrap();
+            let returned = move_row(&moved, page, "K", &back, from).unwrap().0;
+            let reset = reset_key(&returned, &stock, page, from).unwrap().0;
+            assert_eq!(route(&reset, page, "K"), ["JUMP"]);
+            assert_eq!(route(&reset, page, from), route(&stock, page, from));
+        }
+        let default = Doc::parse("[foot]\nLeft = key:F15 layer:radio\nK = JUMP\n");
+        for line in ["K = key:F15 layer:radio", "Y = key:F15 layer:radio # personal",
+                     "Y = key:F15 layer:radio\nZ = key:F15 layer:radio", "J = layer:Radio key:f15"] {
+            let current = Doc::parse(&format!("[foot]\n{line}\n"));
+            assert!(reset_key(&current, &default, "foot", "Left").is_err(), "{line}");
+        }
+    }
+
+    #[test]
+    fn radio_menu_opener_cannot_be_hidden_by_its_own_layer() {
+        let doc = def();
+        for (page, from) in [("foot", "Left"), ("car", "Q")] {
+            let row = rows_of(&doc, page, from).into_iter().find(|r| r.kind == RowKind::Note("Radio menu".into())).unwrap();
+            for key in ["R", "Mouse1", "Mouse2", "WheelUp", "WheelDown"] {
+                assert!(move_row(&doc, page, from, &row, key).is_err(), "{page} {key}");
+                assert!(swap_keys(&doc, page, from, key).is_err(), "{page} {key}");
+                assert!(swap_keys(&doc, page, key, from).is_err(), "{page} {key}");
+            }
+            let custom = set_bind(&doc, "radio", "K", "JUMP").unwrap().0;
+            assert!(move_row(&custom, page, from, &row, "K").is_err());
+            let free = remove_bind(&doc, "radio", "R").unwrap().0;
+            assert!(move_row(&free, page, from, &row, "R").is_ok());
+        }
     }
 
     #[test]
