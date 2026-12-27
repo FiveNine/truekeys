@@ -1568,7 +1568,7 @@ mod game {
                     );
                     k.log.line(&l);
                 }
-                if !want.is_empty() {
+                if !want.is_empty() || !want_axis.is_empty() {
                     let get_id: unsafe extern "system" fn(usize) -> u8 = core::mem::transmute(base_now + GET_DEVICE_ID);
                     let dev = get_id(base_now + KEYBOARD_DEVICE);
                     if dev < 32 && !mapper_has_device(base_now + MAPPER, dev) {
