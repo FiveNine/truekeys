@@ -335,15 +335,21 @@ enum Tab {
     Settings,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum CloseState {
+    Open,
+    Confirm,
+    Saving,
+    Approved,
+}
+
 pub struct App {
     tab: Tab,
     shared: Shared,
     install: install::InstallTab,
     bindings: bindings::BindingsTab,
     settings: settings::SettingsTab,
-    /// Closing with unsaved bindings: asked first.
-    confirm_close: bool,
-    closing: bool,
+    close: CloseState,
     /// Debug builds: `TRUEKEYS_SNAPSHOT=<file.ppm>` saves the window as an image after a moment and
     /// quits (`TRUEKEYS_SNAPSHOT_TAB=install|bindings|settings` picks the tab). For checking the look.
     #[cfg(debug_assertions)]
@@ -363,8 +369,7 @@ impl App {
             install: install::InstallTab::new(),
             bindings: bindings::BindingsTab::new(),
             settings: settings::SettingsTab::default(),
-            confirm_close: false,
-            closing: false,
+            close: CloseState::Open,
             #[cfg(debug_assertions)]
             snapshot: std::env::var_os("TRUEKEYS_SNAPSHOT").map(|p| (PathBuf::from(p), 0)),
         };
@@ -429,16 +434,31 @@ impl App {
 impl App {
     /// Closing the window with unsaved bindings asks first: save, discard or keep editing.
     fn close_guard(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.viewport().close_requested()) && !self.closing && self.bindings.dirty() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.confirm_close = true;
-        }
-        // Saved (the save finished): now close.
-        if self.closing && !self.shared.busy() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        // Close sends another close request on the next frame. Only let that
+        // through after a confirmed discard or a successful Save and close.
+        if self.close == CloseState::Approved {
             return;
         }
-        if !self.confirm_close {
+        let requested = ctx.input(|i| i.viewport().close_requested());
+        if self.close == CloseState::Saving {
+            if self.shared.busy() {
+                if requested {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                }
+                return;
+            }
+            if self.bindings.saved_for_close(&self.shared) {
+                self.close = CloseState::Approved;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
+            self.close = CloseState::Open;
+        }
+        if requested && self.bindings.dirty() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.close = CloseState::Confirm;
+        }
+        if self.close != CloseState::Confirm {
             return;
         }
         egui::Modal::new(egui::Id::new("confirm-close")).show(ctx, |ui| {
@@ -448,18 +468,16 @@ impl App {
             ui.label(theme::muted(tr("Your bindings have changes that aren't in truekeys.ini yet.")));
             ui.add_space(14.0);
             ui.horizontal(|ui| {
-                if ui.add(theme::primary(tr("Save and close"))).clicked() {
+                if ui.add_enabled(!self.shared.busy(), theme::primary(tr("Save and close"))).clicked() {
                     self.bindings.save(&mut self.shared);
-                    self.closing = true;
-                    self.confirm_close = false;
+                    self.close = if self.shared.busy() { CloseState::Saving } else { CloseState::Open };
                 }
                 if ui.button(tr("Close without saving")).clicked() {
-                    self.closing = true;
-                    self.confirm_close = false;
+                    self.close = CloseState::Approved;
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
                 if ui.button(tr("Keep editing")).clicked() {
-                    self.confirm_close = false;
+                    self.close = CloseState::Open;
                 }
             });
         });
