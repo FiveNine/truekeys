@@ -114,12 +114,10 @@ impl InstallTab {
                         ui.ctx().request_repaint();
                         return;
                     } else {
-                        shared.settings.game_folder = self.folder.trim().to_string();
                         // Save updates the active preset. The new folder hasn't selected one.
-                        shared.settings.active_profile.clear();
+                        shared.set_selection(self.folder.trim().to_string(), String::new());
                         self.pengvin = None;
                         self.vodka = None;
-                        shared.save_settings();
                     }
                 }
                 self.status = Some(done.status);

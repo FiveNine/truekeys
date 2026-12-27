@@ -155,8 +155,7 @@ impl Shared {
             // A routine save or a deferred native write has no settings to change.
             // Another editor may have selected a new game while this one was waiting.
             if let Some(id) = profile.filter(|id| *id != self.settings.active_profile) {
-                self.settings.active_profile = id;
-                self.save_settings();
+                self.set_selection(folder, id);
             }
         }
         self.ini_generation += 1;
@@ -272,6 +271,15 @@ impl Shared {
         }
         self.was_running = Some(self.running);
         self.hotkey_actions();
+    }
+
+    fn set_selection(&mut self, folder: String, profile: String) {
+        let previous = self.settings.clone();
+        self.settings.game_folder = folder;
+        self.settings.active_profile = profile;
+        if let Err(e) = self.settings.save_selection(&self.data_dir, &previous) {
+            self.toast(tr_format!("Couldn't save the app's settings: {e}", e = e), false);
+        }
     }
 
     pub fn save_settings(&mut self) {

@@ -461,7 +461,7 @@ impl BindingsTab {
                 let Some(update) = shared.profiles.update(&id).filter(|p| {
                     p.matches(ed.saved_text()) || ed.queued.as_ref().is_some_and(|q| p.matches(q))
                 }) else {
-                    shared.settings.active_profile.clear();
+                    shared.set_selection(shared.settings.game_folder.clone(), String::new());
                     return shared.toast(tr("The preset no longer matches and was deselected. Review your bindings before saving again."), false);
                 };
                 shared.start_save(ed.text.clone(), &name, Some(id), None, previous, Some(update));
@@ -2257,6 +2257,7 @@ mod save_sync {
             let preset = if host { OLD.to_owned() } else { OLD.replace("Space", "H") };
             let id = s.profiles.create("Personal", &preset).unwrap().id;
             s.settings.active_profile = id.clone();
+            s.save_settings();
             let original = if host { crate::vodka::set_ini(OLD, true) } else { OLD.into() };
             let next = if host { crate::vodka::set_ini(NEW, true) } else { NEW.into() };
             fs::write(&path, &original).unwrap();
@@ -2267,6 +2268,7 @@ mod save_sync {
             if !host {
                 assert!(!s.busy() && b.dirty() && s.settings.active_profile.is_empty());
                 assert_eq!(fs::read_to_string(&path).unwrap(), original);
+                assert!(data::Settings::load(&d).active_profile.is_empty());
                 b.save(&mut s); // after review, save only to the game
             }
             finish(&mut s, &mut b);

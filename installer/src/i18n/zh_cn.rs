@@ -4,6 +4,7 @@ pub(super) fn text(en: &str) -> &str {
         "The waiting bindings are damaged or belong to another folder." => "待写入的键位已损坏或属于其他目录。",
         "Finish saving or undo your changes in Bindings before switching folders." => "请先在“键位”中保存或撤销更改，再切换游戏目录。",
         "The preset no longer matches and was deselected. Review your bindings before saving again." => "预设内容与原文件不符，已取消选中。请核对键位后重新保存。",
+        "Another window changed the app settings." => "另一窗口已更改应用设置。",
         "The preset changed outside the app." => "预设已被其他程序修改。",
         "The waiting bindings changed outside the app." => "待写入的键位已被其他程序修改。",
         "The game restarted or truekeys.ini changed. The waiting bindings have been kept for review." => "游戏已重启或 truekeys.ini 已更改。待写入的键位已保留，请核对。",

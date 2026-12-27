@@ -129,6 +129,30 @@ impl Settings {
         atomic_write(&dir.join("settings.ini"), self.text().as_bytes())
     }
 
+    /// A background preset switch must not put back another window's old
+    /// folder, profile or preferences. Only change the selection we observed.
+    pub fn save_selection(&self, dir: &Path, previous: &Self) -> std::io::Result<()> {
+        let path = dir.join("settings.ini");
+        let before = match super::files::read_checked(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return self.save(dir),
+            Err(e) => return Err(e),
+        };
+        let changed = || std::io::Error::other(crate::i18n::tr("Another window changed the app settings."));
+        let mut current = Self::parse(&before);
+        if current.game_folder != previous.game_folder
+            || (self.game_folder == previous.game_folder && current.active_profile != previous.active_profile)
+        {
+            return Err(changed());
+        }
+        current.game_folder.clone_from(&self.game_folder);
+        current.active_profile.clone_from(&self.active_profile);
+        super::files::atomic_write_if(&path, current.text().as_bytes(), || {
+            if super::files::read_checked(&path)? != before { return Err(changed()); }
+            Ok(())
+        })
+    }
+
     /// truekeys.ini in the game folder (None without a folder).
     pub fn ini_path(&self) -> Option<PathBuf> {
         let f = self.game_folder.trim();
@@ -175,6 +199,26 @@ mod tests {
         assert_eq!(pt.language, BrazilianPortuguese);
         assert_eq!(Settings::parse(&pt.text()), pt);
         assert!(!crate::editor::default_ini().contains("language ="));
+    }
+
+    #[test]
+    fn changing_the_active_preset_keeps_other_windows_preferences_and_newer_selection() {
+        let dir = std::env::temp_dir().join(format!("truekeys-selection-{}", std::process::id()));
+        let previous = Settings { game_folder: "A".into(), ..Default::default() };
+        let next = Settings { active_profile: "new".into(), ..previous.clone() };
+        let mut current = Settings { dvorak_diagram: true, ..previous.clone() };
+        current.save(&dir).unwrap();
+        next.save_selection(&dir, &previous).unwrap();
+        current.active_profile = "new".into();
+        assert_eq!(Settings::load(&dir), current);
+        for folder in ["A", "B"] {
+            current.game_folder = folder.into();
+            current.active_profile = "other".into();
+            current.save(&dir).unwrap();
+            assert!(next.save_selection(&dir, &previous).is_err());
+            assert_eq!(Settings::load(&dir), current);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
