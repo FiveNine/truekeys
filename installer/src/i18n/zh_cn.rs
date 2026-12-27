@@ -6,6 +6,7 @@ pub(super) fn text(en: &str) -> &str {
         "The preset no longer matches and was deselected. Review your bindings before saving again." => "预设内容与原文件不符，已取消选中。请核对键位后重新保存。",
         "Another window changed the app settings." => "另一窗口已更改应用设置。",
         "The preset changed outside the app." => "预设已被其他程序修改。",
+        "truekeys.ini changed while waiting for the game. Review the new file before saving again." => "等待游戏回应时，truekeys.ini 已更改。请核对新文件后再保存。",
         "The waiting bindings changed outside the app." => "待写入的键位已被其他程序修改。",
         "The game restarted or truekeys.ini changed. The waiting bindings have been kept for review." => "游戏已重启或 truekeys.ini 已更改。待写入的键位已保留，请核对。",
         "Open for review" => "打开检查",
@@ -422,6 +423,7 @@ pub(super) fn text(en: &str) -> &str {
 // Format strings are literals, so rustc checks both languages with the same argument types.
 macro_rules! zh_format {
     ("Couldn't read the waiting bindings ({e}).") => { "无法读取待写入的键位（{e}）。" };
+    ("Couldn't restore the previous bindings ({e}).") => { "无法还原之前的键位（{e}）。" };
     ("Couldn't save the waiting bindings ({e}).") => { "无法保存待写入的键位（{e}）。" };
     ("couldn't read truekeys.ini first ({e}); nothing was written") => { "无法读取现有 truekeys.ini（{e}），未写入任何内容" };
     ("Couldn't read the backup ({e}).") => { "无法读取备份（{e}）。" };
@@ -550,6 +552,9 @@ macro_rules! zh_format {
     ("unknown pad input {p}") => { "未知手柄输入 {p}" };
     ("via hidden key {key}") => { "经由隐藏键 {key}" };
     ("keeping the game's FidelityFX loader as {}: {e}") => { "将游戏的 FidelityFX 加载器备份到 {} 时出错：{e}" };
+    ("creating temporary file {} for {LOADER}: {e}") => { "为 {LOADER} 创建临时文件 {} 时出错：{e}" };
+    ("writing temporary file {} for {LOADER}: {e}") => { "为 {LOADER} 写入临时文件 {} 时出错：{e}" };
+    ("moving the temporary file to {}: {e}") => { "将临时文件移动到 {} 时出错：{e}" };
     ("writing truekeys to {}: {e}") => { "将 truekeys 写入 {} 时出错：{e}" };
     ("writing truekeys for PengVIn: {e}") => { "为 PengVIn 写入 truekeys 时出错：{e}" };
     ("writing {}: {e}") => { "无法写入 {}：{e}" };
