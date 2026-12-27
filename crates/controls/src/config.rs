@@ -658,8 +658,18 @@ impl Config {
         // An older or customized file can already use the suggested modifier. Do not
         // let holding a movement, grapple or pressure key switch camera modes.
         if let Some(key) = cfg.aim_look_key.take() {
-            let used = cfg.keys().contains(&key) || cfg.sections.iter().flat_map(|s| &s.binds)
-                .flat_map(|(_, targets)| targets).any(|t| matches!(t.what, What::Key(k) if k == key));
+            // Map and menu shortcuts such as Mouse5 are inactive while aiming on foot.
+            // Preserve the conflict guard if a custom profile also uses one as a layer or parent.
+            let reserved = cfg.keys_in(|s| {
+                !matches!(s.name.as_str(), "menu" | "map")
+                    || cfg.sections.iter().any(|other| {
+                        other.parent.as_ref() == Some(&s.name) || other.binds.iter().flat_map(|(_, ts)| ts)
+                            .any(|t| matches!(&t.what, What::Layer(n) if n == &s.name))
+                    })
+            });
+            let used = reserved.contains(&key)
+                || cfg.sections.iter().flat_map(|s| &s.binds)
+                    .flat_map(|(_, targets)| targets).any(|t| matches!(t.what, What::Key(k) if k == key));
             if !used {
                 cfg.aim_look_key = Some(key);
             } else {
@@ -1096,7 +1106,12 @@ impl Config {
 
     /// Every key named anywhere (the keys worth polling).
     pub fn keys(&self) -> Vec<u16> {
-        let mut v: Vec<u16> = self.sections.iter().flat_map(|s| s.binds.iter().map(|(c, _)| *c)).collect();
+        self.keys_in(|_| true)
+    }
+
+    fn keys_in(&self, include: impl Fn(&Section) -> bool) -> Vec<u16> {
+        let mut v: Vec<u16> = self.sections.iter().filter(|s| include(s))
+            .flat_map(|s| s.binds.iter().map(|(c, _)| *c)).collect();
         if let Some(a) = self.aim_key {
             v.push(a);
         }
@@ -1172,6 +1187,26 @@ mod tests {
             let (cfg, notes) = Config::parse(&alloc::format!("[options]\naim_look_key = O\n[mouse]\ncamera = {mode}"));
             assert!(notes.is_empty());
             assert_eq!(cfg.aim_camera("foot", true, &[key]), expected);
+        }
+    }
+
+    #[test]
+    fn tool_aim_can_share_a_map_shortcut_without_changing_it() {
+        let ini = include_str!("../../../config/truekeys.ini")
+            .replace("aim_look_key = U", "aim_look_key = Mouse5");
+        let (cfg, notes) = Config::parse(&ini);
+        assert!(notes.is_empty(), "{notes:?}");
+        let side = key_code("Mouse5").unwrap();
+        assert_eq!(cfg.aim_look_key, Some(side));
+        assert_eq!(cfg.aim_camera("foot", true, &[side]), CameraMode::Look);
+        assert_eq!(cfg.aim_camera("foot", true, &[key_code("U").unwrap()]), CameraMode::Native);
+        assert_eq!(cfg.aim_camera("menu", true, &[side]), CameraMode::Native);
+        let map = cfg.with_layer(cfg.chain("menu", false), "map");
+        assert_eq!(cfg.lookup(&map, side).unwrap()[0].what, What::Key(key_code("E").unwrap()));
+        for extra in ["[foot]\nMouse5 = JUMP", "[native]\nMouse5 = AIM", "[foot : map]",
+                      "[foot]\nX = layer:map"] {
+            let (custom, _) = Config::parse(&alloc::format!("{ini}\n{extra}\n"));
+            assert_eq!(custom.aim_look_key, None, "{extra}");
         }
     }
 
