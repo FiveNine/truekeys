@@ -2,6 +2,7 @@
 //! optional global hotkey. `profiles/index.txt` lists them in order (one per line: id, colour,
 //! hotkey, name, separated by tabs); each one's text is `profiles/<id>.ini`.
 
+use crate::i18n::tr;
 use std::path::{Path, PathBuf};
 
 use super::files::{atomic_write, read_text};
@@ -84,14 +85,14 @@ impl Profiles {
 
     pub fn text(&self, id: &str) -> Option<String> {
         self.get(id)?;
-        read_text(&self.file_of(id))
+        super::files::read_checked(&self.file_of(id)).ok()
     }
 
     /// A new profile at the end of the list.
     pub fn create(&mut self, name: &str, text: &str) -> std::io::Result<Profile> {
         let p = Profile {
             id: new_id(&self.list),
-            name: Some(clean(name, 60)).filter(|n| !n.is_empty()).unwrap_or_else(|| "Untitled".into()),
+            name: Some(clean(name, 60)).filter(|n| !n.is_empty()).unwrap_or_else(|| tr("Untitled").into()),
             color: COLORS[self.list.len() % COLORS.len()],
             hotkey: String::new(),
         };
@@ -104,7 +105,7 @@ impl Profiles {
 
     pub fn write_text(&mut self, id: &str, text: &str) -> std::io::Result<()> {
         if self.get(id).is_none() {
-            return Err(std::io::Error::other("no such profile"));
+            return Err(std::io::Error::other(tr("no such profile")));
         }
         atomic_write(&self.file_of(id), text.as_bytes())
     }
@@ -183,5 +184,15 @@ mod tests {
         again.remove(&b.id).unwrap();
         assert_eq!(Profiles::load(&d).list.len(), 1);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_malformed_preset_cannot_be_applied_as_replacement_characters() {
+        let d = std::env::temp_dir().join(format!("truekeys-invalid-preset-{}", std::process::id()));
+        let mut profiles = Profiles::load(&d);
+        let p = profiles.create("Driving", "[foot]\nW = MOVE_UD\n").unwrap();
+        std::fs::write(profiles.file_of(&p.id), b"[foot]\nW = \xff\n").unwrap();
+        assert!(profiles.text(&p.id).is_none());
+        let _ = std::fs::remove_dir_all(d);
     }
 }

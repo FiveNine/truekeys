@@ -196,9 +196,24 @@ pub fn linux_fonts(ctx: &egui::Context) {
         "/usr/share/fonts/TTF/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     ];
-    let Some(bytes) = candidates.iter().find_map(|p| std::fs::read(p).ok()) else { return };
     let mut defs = egui::FontDefinitions::default();
-    defs.font_data.insert("system".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
-    defs.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "system".into());
+    if let Some(bytes) = candidates.iter().find_map(|p| std::fs::read(p).ok()) {
+        defs.font_data.insert("system".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+        defs.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "system".into());
+    }
+    // Use the user's font, when installed. Do not package a system font.
+    let cjk = [
+        ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 2),
+        ("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", 2),
+        ("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc", 0),
+    ];
+    if let Some((bytes, index)) = cjk.iter().find_map(|(p, i)| std::fs::read(p).ok().map(|b| (b, *i))) {
+        let mut font = egui::FontData::from_owned(bytes);
+        font.index = index;
+        defs.font_data.insert("zh-CN".into(), std::sync::Arc::new(font));
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            defs.families.entry(family).or_default().push("zh-CN".into());
+        }
+    }
     ctx.set_fonts(defs);
 }

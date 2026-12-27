@@ -15,6 +15,12 @@
 
 Native keyboard & mouse controls for one console build of a game that PC hosts can run.
 
+**Installer language:** The installer and bindings editor default to English. In **Settings →
+Language**, choose **简体中文** for Simplified Chinese. This changes only the app's display:
+action IDs, physical key names, exported presets, and VODKA/PengVIn settings are unchanged.
+Actions can be searched by English, Chinese, or their canonical name in either language.
+Chinese text uses a locally installed CJK font; no font files are distributed.
+
 ## Install
 
 1. Download from [Releases](https://github.com/FiveNine/truekeys/releases):
