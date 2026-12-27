@@ -884,6 +884,9 @@ mod game {
             k.log.line(&l);
         }
         pointer::poll();
+        if pointer::take_focus_loss() {
+            camera::set_focused(false);
+        }
         let (dx, dy) = pointer::take_motion();
         camera::add_counts(dx, dy);
         add_wheel(pointer::take_wheel());
