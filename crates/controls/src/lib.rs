@@ -1552,8 +1552,12 @@ mod game {
                     crate::srclookup::set_paused(k.lists_pad);
                     changed = true;
                     // The game's listeners are filed by source: it files them again.
-                    ((base_now + LISTENERS_STALE) as *mut u8).write(1);
-                    k.relisten = RELISTEN_FRAMES;
+                    if k.installed.input && listener_registry(base_now) {
+                        ((base_now + LISTENERS_STALE) as *mut u8).write(1);
+                        k.relisten = RELISTEN_FRAMES;
+                    } else {
+                        k.relisten = 0;
+                    }
                     let l = alloc::format!(
                         "DEVICE {} binding lists hold their {}",
                         k.own_lists.len(),
@@ -1976,6 +1980,15 @@ mod game {
     /// Frames the byte is set for after a change of sources, at most.
     const RELISTEN_FRAMES: u8 = 30;
 
+    /// A pending refresh or a return to keys can outlive a successful check.
+    /// SAFETY: `base` is the mapped game image.
+    unsafe fn listener_registry(base: usize) -> bool {
+        let (at, expected) = LISTENERS_STALE_READ;
+        let end = (at + expected.len()).max(ROUTING_DIRTY + 1).max(LISTENERS_STALE + 1);
+        base != 0 && host::hooks::game_size() >= end
+            && unsafe { ((base + at) as *const [u8; 7]).read_unaligned() } == expected
+    }
+
     /// The per-frame step: keys, state, actions, mouse.
     fn tick(k: &mut Controls) {
         let base = host::hooks::game_base();
@@ -2135,7 +2148,7 @@ mod game {
         let auto_ok = k.installed.pad
             && k.installed.input
             && auto
-            && unsafe { core::slice::from_raw_parts((base + LISTENERS_STALE_READ.0) as *const u8, 7) } == LISTENERS_STALE_READ.1;
+            && unsafe { listener_registry(base) };
         if auto && !auto_ok && !k.auto_warned {
             k.auto_warned = true;
             k.log.line("DEVICE host_pad = auto needs the pad hooks, the input update hook and the supported build's listener registry, which are not all there: the host's pad is ignored");
@@ -2177,10 +2190,14 @@ mod game {
         // The lists changed their sources: the game files its input listeners again, in every
         // frame until the routing is rebuilt (the slow work set the byte for this one).
         if k.relisten != 0 {
-            // SAFETY: bytes of the supported image (LISTENERS_STALE_READ matched before any change).
+            // SAFETY: the registry check also bounds both flags in the image.
             unsafe {
-                ((base + LISTENERS_STALE) as *mut u8).write(1);
-                k.relisten = crate::device::relisten_left(k.relisten, ((base + ROUTING_DIRTY) as *const u8).read() != 0);
+                if k.installed.input && listener_registry(base) {
+                    ((base + LISTENERS_STALE) as *mut u8).write(1);
+                    k.relisten = crate::device::relisten_left(k.relisten, ((base + ROUTING_DIRTY) as *const u8).read() != 0);
+                } else {
+                    k.relisten = 0;
+                }
             }
         }
 
