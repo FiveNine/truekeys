@@ -375,15 +375,13 @@ pub fn clear_native_words(doc: &Doc, key: &str, words: &[String]) -> OpResult {
     Ok((d, Vec::new()))
 }
 
-/// Every action a control stands for: a named control's words everywhere, otherwise the words seen.
+/// A shared control ID can have different actions on different pages.
+/// Move only its visible actions when the other page has a separate reset.
 pub fn words_of_control(c: &Control) -> Vec<String> {
     if c.src != Src::Native {
         return Vec::new();
     }
-    match c.id.strip_prefix("n:").and_then(control_by_id) {
-        Some(def) => def.words.iter().map(|w| w.to_string()).collect(),
-        None => c.words.iter().filter_map(|w| norm(w)).collect(),
-    }
+    c.words.iter().filter_map(|w| norm(w)).collect()
 }
 
 // ---------- controls ----------
@@ -1972,6 +1970,62 @@ mod tests {
         let steer = control(&d, "car", "A", "Steer left");
         let (d5, _) = clear_control(&d, "car", &steer, "A").unwrap();
         assert!(Model::build(&d5).section("car").unwrap().binds.iter().any(|b| b.key == "A" && b.words.is_empty()));
+    }
+
+    #[test]
+    fn vehicle_swaps_leave_on_foot_actions_on_their_own_keys() {
+        let stock = def();
+        for (source, key, vehicle, foot) in [
+            ("E", "F", "VEH_EXIT", &["ENTER", "QUICK_SWAP_WEAPON", "PARACHUTE_DETACH"][..]),
+            ("O", "Mouse1", "VEH_ATTACK", &["ATTACK", "DRAW_WEAPON"][..]),
+        ] {
+            let moved = swap_keys(&stock, "car", source, key).unwrap().0;
+            let saved = Doc::parse(&moved.text());
+            assert!(native_line(&saved, source, vehicle).is_some());
+            let cleared = clear_key(&stock, "car", key).unwrap().0;
+            assert!(native_line(&cleared, key, vehicle).is_none());
+            for action in foot {
+                assert_eq!(native_line(&saved, key, action), native_line(&stock, key, action), "{action}");
+                assert!(native_line(&cleared, key, action).is_some(), "{action}");
+            }
+            let reset = reset_key(&saved, &stock, "car", source).unwrap().0;
+            let reset = reset_key(&reset, &stock, "car", key).unwrap().0;
+            assert!(crate::editor::swap::same_native(&reset.text(), &stock.text()));
+        }
+    }
+
+    #[test]
+    fn a_car_page_edit_leaves_bike_and_boat_controls_outside_that_page_alone() {
+        let stock = def();
+        for (key, action, other) in [
+            ("H", "VEH_HEADLIGHT_NEXT", "VEH_PUSHBIKE_BELL"),
+            ("Space", "VEH_HANDBRAKE", "VEH_PUSHBIKE_JUMP"),
+            ("S", "VEH_BRAKE", "VEH_BOAT_BRAKE"),
+            ("S", "VEH_BRAKE", "VEH_PUSHBIKE_FRONT_BRAKE"),
+        ] {
+            let moved = swap_keys(&stock, "car", key, "O").unwrap().0;
+            assert!(native_line(&moved, "O", action).is_some());
+            assert!(native_line(&moved, key, other).is_some());
+            let cleared = clear_key(&stock, "car", key).unwrap().0;
+            assert!(native_line(&cleared, key, other).is_some());
+            let reset = reset_key(&moved, &stock, "car", key).unwrap().0;
+            assert!(crate::editor::swap::same_native(&reset.text(), &stock.text()));
+        }
+    }
+
+    #[test]
+    fn entering_and_shooting_follow_the_visible_page_even_in_a_mixed_line() {
+        let d = Doc::parse("[native]\n# In vehicles\nK = ENTER QUICK_SWAP_WEAPON PARACHUTE_DETACH VEH_EXIT ATTACK DRAW_WEAPON VEH_ATTACK VEH_PLANE_ATTACK VEH_BOAT_ATTACK\n");
+        for (page, expected) in [
+            ("foot", &["ENTER", "QUICK_SWAP_WEAPON", "ATTACK", "DRAW_WEAPON"][..]),
+            ("parachute", &["PARACHUTE_DETACH"][..]),
+            ("boat", &["VEH_EXIT", "VEH_ATTACK", "VEH_PLANE_ATTACK", "VEH_BOAT_ATTACK"][..]),
+        ] {
+            let moved = swap_keys(&d, page, "K", "O").unwrap().0;
+            let got: BTreeSet<_> = Model::build(&moved).native.into_iter().filter(|n| n.key == "O")
+                .flat_map(|n| n.words).collect();
+            assert_eq!(got, expected.iter().map(|s| s.to_string()).collect(), "{page}");
+        }
     }
 
     #[test]
