@@ -2383,9 +2383,12 @@ mod game {
             k.pool_watch_ms = now;
         }
         let pool_told = pool_watch && now.saturating_sub(k.pool_watch_ms) >= POOL_WATCH_MS;
-        let pool_ball = pool_told && k.cfg.has_section("pool_ball") && crate::pool::placing(hooks::learn::read_within);
-        let pool_shot = pool_told && crate::pool::shot(hooks::learn::read_within);
-        let pool_cue = pool_told && crate::pool::adjusting(hooks::learn::read_within);
+        let (placing, pool_shot, pool_cue) = if pool_told {
+            crate::pool::modes(k.pool_ball, k.pool_shot, hooks::learn::read_within)
+        } else {
+            (false, false, false)
+        };
+        let pool_ball = placing && k.cfg.has_section("pool_ball");
         let pool_dt = now.saturating_sub(core::mem::replace(&mut k.pool_ms, now));
         if pool_ball != k.pool_ball {
             k.pool_ball = pool_ball;

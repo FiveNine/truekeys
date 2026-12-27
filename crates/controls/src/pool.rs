@@ -27,25 +27,37 @@ pub fn watches_action(id: usize) -> bool {
     matches!(id, MOVE_UD | MOVE_LR | AIM_LR | RESET_SPIN | SET_POWER | WALK_LR | SPRINT)
 }
 
-/// How many frames back a read counts: one that should be there, and one that should not (shorter,
-/// so a mode is told soon after the one before it ends).
-const THERE: u32 = 20;
-const GONE: u32 = 6;
+/// A broad poll reads all the actions together. On entry the required reads
+/// must be as recent as the ones that rule the mode out, or a fading poll
+/// can take over WASD and the camera. Keep the longer grace only for the
+/// mode already in use.
+const RECENT: u32 = 6;
+const GRACE: u32 = 20;
+
+/// Placement rules out a fresh shot but can overlap the previous shot's
+/// grace period. Decide this before checking for the optional pool_ball keys.
+pub fn modes(was_placing: bool, was_shooting: bool, read: impl Fn(usize, u32) -> bool) -> (bool, bool, bool) {
+    let placing = placing(was_placing, &read);
+    let shot = !placing && shot(was_shooting, &read);
+    (placing, shot, shot && adjusting(read))
+}
 
 /// The shot's view: aiming, pulling the cue back, "adjust cue". (`read`: the game read this action
 /// within so many frames.)
-pub fn shot(read: impl Fn(usize, u32) -> bool) -> bool {
-    read(AIM_LR, THERE) && read(RESET_SPIN, THERE) && !read(WALK_LR, GONE)
+fn shot(active: bool, read: impl Fn(usize, u32) -> bool) -> bool {
+    let age = if active { GRACE } else { RECENT };
+    read(AIM_LR, age) && read(RESET_SPIN, age) && !read(WALK_LR, RECENT)
 }
 
-/// "Adjust cue" in the shot's view: the point the cue hits.
-pub fn adjusting(read: impl Fn(usize, u32) -> bool) -> bool {
-    shot(&read) && read(MOVE_UD, GONE) && read(MOVE_LR, GONE) && !read(SET_POWER, GONE)
+/// Once in the shot's view, "adjust cue" moves the point the cue hits.
+fn adjusting(read: impl Fn(usize, u32) -> bool) -> bool {
+    read(MOVE_UD, RECENT) && read(MOVE_LR, RECENT) && !read(SET_POWER, RECENT)
 }
 
 /// The cue ball is being placed.
-pub fn placing(read: impl Fn(usize, u32) -> bool) -> bool {
-    read(AIM_LR, THERE) && read(MOVE_UD, THERE) && read(MOVE_LR, THERE) && ![SET_POWER, RESET_SPIN, SPRINT].iter().any(|&id| read(id, GONE))
+fn placing(active: bool, read: impl Fn(usize, u32) -> bool) -> bool {
+    let age = if active { GRACE } else { RECENT };
+    read(AIM_LR, age) && read(MOVE_UD, age) && read(MOVE_LR, age) && ![SET_POWER, RESET_SPIN, SPRINT].iter().any(|&id| read(id, RECENT))
 }
 
 /// The mouse as the stick that moves the point the cue hits (cable.rs's, one for each way).
@@ -84,7 +96,8 @@ mod tests {
         struct Mode { placing: bool, shot: bool, adjusting: bool }
         let mode = |ids: &'static [usize]| {
             let read = |id: usize, _: u32| ids.contains(&id);
-            Mode { placing: placing(read), shot: shot(read), adjusting: adjusting(read) }
+            let (placing, shot, adjusting) = modes(false, false, read);
+            Mode { placing, shot, adjusting }
         };
         const NONE: Mode = Mode { placing: false, shot: false, adjusting: false };
         // As logged.
@@ -94,8 +107,33 @@ mod tests {
         assert_eq!(mode(&[MOVE_UD, MOVE_LR, 0x301, WALK_LR, 0x42]), NONE, "walking round the table");
         assert_eq!(mode(&[SPRINT, WALK_LR, 0x42]), NONE, "on foot");
         assert_eq!(mode(&[]), NONE);
-        let all = |_: usize, _: u32| true;
-        assert!(!placing(all) && !shot(all) && !adjusting(all), "nearly everything at once");
+    }
+
+    #[test]
+    fn an_aging_poll_cannot_start_a_mode() {
+        for age in 0..=21 {
+            let all = |_: usize, within: u32| age <= within;
+            assert!(!placing(false, all) && !shot(false, all), "bulk poll aged {age}");
+
+            // An adjustment ending must not turn into cue ball placement.
+            let cue = |id, within| age <= within && [SPRINT, MOVE_UD, MOVE_LR, AIM_LR, RESET_SPIN].contains(&id);
+            assert!(!placing(false, cue));
+            assert_eq!(shot(true, cue), age <= 20);
+            assert_eq!(shot(false, cue), age <= 6);
+
+            let ball = |id, within| age <= within && [MOVE_UD, MOVE_LR, AIM_LR, WALK_LR].contains(&id);
+            assert_eq!(placing(true, ball), age <= 20);
+            assert_eq!(placing(false, ball), age <= 6);
+        }
+    }
+
+    #[test]
+    fn placement_ends_the_previous_shot_even_without_a_walk_read() {
+        for age in 7..=20 {
+            let read = |id, within| [AIM_LR, MOVE_UD, MOVE_LR].contains(&id)
+                || (age <= within && [RESET_SPIN, SET_POWER, SPRINT].contains(&id));
+            assert_eq!(modes(false, true, read), (true, false, false));
+        }
     }
 
     #[test]
