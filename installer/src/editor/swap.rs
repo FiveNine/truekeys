@@ -162,16 +162,38 @@ fn sources(cfg: &crate::config::Config) -> BTreeMap<(usize, bool), Vec<(u16, Opt
     entries
 }
 
+/// A whole-key swap can move the inherited reply layer into a local
+/// override. Keep the old key's route, including any shared interaction,
+/// until the native vehicle lock-on can move with it.
+fn vehicle_locks(pairs: &[String]) -> BTreeSet<u16> {
+    pairs.iter().filter_map(|pair| {
+        let (key, action) = pair.split_once('|')?;
+        if super::actions::find(action)?.name != "INTERACT_LOCKON_VEH" { return None; }
+        crate::config::key_code(key)
+    }).collect()
+}
+
+fn reply_route<'a>(cfg: &'a crate::config::Config, state: &str, key: u16) -> Option<&'a [crate::config::Target]> {
+    cfg.lookup(&cfg.chain(state, false), key).filter(|ts| {
+        ts.iter().any(|t| matches!(&t.what, crate::config::What::Layer(n) if n == "talk"))
+    })
+}
+
 /// Older presets can replace native bindings from [options]. Even a normal
 /// section can claim the internal key the grate borrows. Compare what the
 /// runtime would read from the live file after any native lines were copied.
-fn changes_startup_sources(current: &str, live: &str) -> bool {
+fn live_conflict(current: &str, live: &str, added: &[String], removed: &[String]) -> bool {
     use crate::{config::Config, grate};
     let special = |s: &str| s.contains("keybind") || s.contains("rebind") || s.contains("24");
-    if !special(current) && !special(live) { return false; }
+    let (old_locks, new_locks) = (vehicle_locks(removed), vehicle_locks(added));
+    if old_locks == new_locks && !special(current) && !special(live) { return false; }
     let (a, _) = Config::parse(current);
     let (b, _) = Config::parse(live);
     if a.rebind != b.rebind || a.rebind_copy != b.rebind_copy { return true; }
+    if old_locks.symmetric_difference(&new_locks).any(|&key| {
+        ["vehicle", "car", "motorbike", "bicycle", "boat", "passenger", "heli", "plane"]
+            .iter().any(|state| reply_route(&a, state, key) != reply_route(&b, state, key))
+    }) { return true; }
     let changed = grate::available(&a, &a.keys()) != grate::available(&b, &b.keys());
     if !changed && a.keybind == b.keybind { return false; }
     let old = sources(&a);
@@ -188,7 +210,7 @@ fn live_text(current: &str, target: &str, added: &[String], removed: &[String]) 
     } else {
         with_native_from(target, current).0
     };
-    (!changes_startup_sources(current, &live)).then_some(live)
+    (!live_conflict(current, &live, added, removed)).then_some(live)
 }
 
 pub fn wait_together(current: &str, target: &str, added: &[String], removed: &[String]) -> bool {
@@ -324,6 +346,35 @@ mod tests {
             let native_only = start.replace("Mouse2 =", "J =").replace("X =", "V =");
             assert_eq!(plan_swap(Some(&start), &native_only, true).write, start.replace("X =", "V ="));
         }
+    }
+
+    #[test]
+    fn vehicle_replies_wait_with_a_whole_key_swap_in_either_direction() {
+        let original = crate::editor::default_ini();
+        let moved = super::super::ops::swap_keys(&Doc::parse(original), "car", "E", "O").unwrap().0.text();
+        for (now, target) in [(original, moved.as_str()), (moved.as_str(), original)] {
+            let plan = plan_swap(Some(now), target, true);
+            assert!(plan.write == now, "the lock-on and reply keys must change together");
+            assert_eq!(plan.staged.as_deref(), Some(target));
+            assert!(wait_together(now, target, &plan.diff.0, &plan.diff.1));
+            let closed = plan_swap(Some(now), target, false);
+            assert_eq!((closed.write.as_str(), closed.staged), (target, None));
+        }
+    }
+
+    #[test]
+    fn vehicle_replies_follow_effective_bindings_not_an_unrelated_edit() {
+        let start = "[native]\nJ = INPUT_ID_0213\n[groups]\n@answer = layer:talk\n[vehicle]\nJ = @answer\n[passenger : vehicle]\n[talk : -]\nMouse1 = tap:INTERACT_POS\n";
+        let moved = start.replace("J =", "K =");
+        assert_eq!(plan_swap(Some(start), &moved, true).write, start);
+        let separate = start.replace("J = @answer", "K = @answer");
+        assert_eq!(plan_swap(Some(start), &separate, true).write, separate);
+        let native_only = start.replace("J = INPUT", "K = INPUT");
+        let extra = "[foot]\nL = JUMP\n";
+        let live = plan_swap(Some(start), &format!("{native_only}{extra}"), true);
+        assert_eq!(live.write, format!("{start}{extra}"));
+        let masked = format!("{native_only}[vehicle]\nK = @answer\nK =\n");
+        assert_eq!(plan_swap(Some(start), &masked, true).write, with_native_from(&masked, start).0);
     }
 
     #[test]
