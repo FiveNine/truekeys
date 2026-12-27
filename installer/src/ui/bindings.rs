@@ -666,6 +666,7 @@ impl BindingsTab {
                         theme::title(ui, tr("No bindings to edit yet"), None);
                         ui.label(theme::muted(self.load_error.clone().unwrap_or_else(|| tr("Pick the game folder first. Your key bindings show up here once truekeys is installed.").into())));
                         ui.add_space(10.0);
+                        self.waiting_notice(ui, shared);
                         if ui.add(theme::primary(tr("Go to Install"))).clicked() {
                             shared.show_install = true;
                         }
@@ -771,13 +772,7 @@ impl BindingsTab {
                 ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(tr("Search actions or keys")).desired_width(240.0).margin(egui::vec2(10.0, 6.0)));
             });
         });
-        // Banners: what waits for the game to close; a change made outside the app.
-        if let Some(text) = shared.pending() {
-            let (added, removed) = crate::editor::swap::native_diff(&ed.base, &text);
-            let n = added.len() + removed.len();
-            ui.add_space(8.0);
-            banner(ui, theme::ACCENT, &tr_format!("{n} native key change{} from \"{}\" will be written when the game closes (changing them mid-game can crash it).", if n == 1 { "" } else { "s" }, shared.settings.pending_label, n = n), None);
-        }
+        self.waiting_notice(ui, shared);
         if self.outside_change {
             ui.add_space(8.0);
             let mut reload = false;
@@ -796,6 +791,52 @@ impl BindingsTab {
                 }
                 self.outside_change = false;
             }
+        }
+    }
+
+    fn waiting_notice(&mut self, ui: &mut egui::Ui, shared: &mut Shared) {
+        let Some(poll) = &shared.last_poll else { return };
+        let mut review = None;
+        let mut export = None;
+        let mut recover = |ui: &mut egui::Ui, note: &str, text: &str| {
+            ui.add_space(8.0);
+            ui.label(RichText::new(note).color(theme::WARN));
+            if let Some(path) = shared.settings.ini_path() {
+                ui.monospace(path.display().to_string());
+            }
+            ui.horizontal(|ui| {
+                let ready = self.ed.is_some() && !self.dirty() && !shared.busy();
+                if ui.add_enabled(ready, egui::Button::new(tr("Open for review"))).clicked() {
+                    review = Some(text.to_owned());
+                }
+                if ui.button(tr("Export…")).clicked() {
+                    export = Some(text.to_owned());
+                }
+            });
+        };
+        if let Some(p) = &poll.waiting {
+            if let Some(ed) = self.ed.as_ref().filter(|_| shared.running || shared.busy()) {
+                let (added, removed) = crate::editor::swap::native_diff(&ed.base, &p.text);
+                let n = added.len() + removed.len();
+                ui.add_space(8.0);
+                banner(ui, theme::ACCENT, &tr_format!("{n} native key change{} from \"{}\" will be written when the game closes (changing them mid-game can crash it).", if n == 1 { "" } else { "s" }, p.label, n = n), None);
+            } else {
+                recover(ui, tr("The waiting bindings were not applied. Review them before saving to this file."), &p.text);
+            }
+        }
+        if let Some(text) = &poll.legacy {
+            recover(ui, tr("An older pending.ini has no recorded game folder. Check the destination before saving."), text);
+        }
+        if let Some(text) = review {
+            // The cache is for display only. Never open a replaced file or change the game here.
+            if shared.pending().as_ref() == Some(&text) || crate::app::pending::legacy(&shared.data_dir).as_ref() == Some(&text) {
+                self.open_text(text);
+            } else {
+                shared.toast(tr("The waiting bindings changed outside the app."), false);
+            }
+        }
+        if let Some(text) = export {
+            export_dialog(shared, "pending", Some(&text));
         }
     }
 
@@ -1934,6 +1975,7 @@ mod save_sync {
             wait(|| { s.finish_job(); !s.busy() });
             assert_eq!(s.pending().as_deref(), Some(NEW));
             // tick can launch flush_pending immediately after finish_job, before the Bindings view runs.
+            fs::remove_file(d.join(game::STATUS_FILE)).unwrap();
             s.running = false;
             if case == "blocked" {
                 fs::rename(s.backups_dir(), d.join("existing")).unwrap();
@@ -2002,6 +2044,7 @@ mod save_sync {
         assert_eq!(s.pending().as_deref(), Some(NEW));
         assert_eq!(b.ed.as_ref().unwrap().base, LIVE);
         assert!(!b.outside_change);
+        fs::remove_file(d.join(game::STATUS_FILE)).unwrap();
         s.running = false;
         s.flush_pending();
         b.open_text("# later draft".into());

@@ -1,6 +1,12 @@
 // Partial Brazilian Portuguese localization. Leave untranslated strings in English.
 pub(super) fn text(en: &str) -> &str {
     match en {
+        "The waiting bindings are damaged or belong to another folder." => "As atribuições pendentes estão danificadas ou pertencem a outra pasta.",
+        "The waiting bindings changed outside the app." => "As atribuições pendentes foram alteradas fora do aplicativo.",
+        "The game restarted or truekeys.ini changed. The waiting bindings have been kept for review." => "O jogo reiniciou ou o truekeys.ini foi alterado. As atribuições pendentes foram mantidas para revisão.",
+        "Open for review" => "Abrir para revisar",
+        "The waiting bindings were not applied. Review them before saving to this file." => "As atribuições pendentes não foram aplicadas. Revise-as antes de salvar neste arquivo.",
+        "An older pending.ini has no recorded game folder. Check the destination before saving." => "O pending.ini de uma versão anterior não identifica a pasta do jogo. Confira o destino antes de salvar.",
         " It is set up for PengVIn and VODKA too." => " Também está configurado para PengVIn e VODKA.",
         " It is set up for PengVIn too." => " Também está configurado para PengVIn.",
         " It is set up for VODKA too." => " Também está configurado para VODKA.",
@@ -684,6 +690,8 @@ pub(super) fn text(en: &str) -> &str {
 // Keep the English format arguments explicit. The UI can add a new diagnostic
 // before it has a translation, in which case it stays readable in English.
 macro_rules! pt_format {
+    ("Couldn't read the waiting bindings ({e}).") => { "Falha ao ler as atribuições pendentes ({e})." };
+    ("Couldn't save the waiting bindings ({e}).") => { "Falha ao salvar as atribuições pendentes ({e})." };
     (" Not a truekeys preset: {}.") => { " Arquivo de predefinição inválido para o truekeys. {}." };
     (" truekeys reported {} problem line{}.") => { " O truekeys encontrou {} linha{} com problemas." };
     ("Acts as {}") => { "Funciona como {}" };

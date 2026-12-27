@@ -6,6 +6,25 @@ use std::path::Path;
 /// (retried for a moment: on Windows a reader, such as the game reading truekeys.ini, can hold it
 /// briefly).
 pub fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    stage(path, data, |tmp| std::fs::rename(tmp, path))
+}
+
+/// Recheck the deferred save before each replacement attempt. On Windows
+/// keep writers out between the check and rename, including during a retry.
+pub fn atomic_write_if(path: &Path, data: &[u8], check: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
+    stage(path, data, |tmp| {
+        #[cfg(windows)]
+        let _guard = {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_SHARE_READ | FILE_SHARE_DELETE permits the rename but not concurrent writes.
+            std::fs::OpenOptions::new().read(true).share_mode(1 | 4).open(path)?
+        };
+        check()?;
+        std::fs::rename(tmp, path)
+    })
+}
+
+fn stage(path: &Path, data: &[u8], replace: impl Fn(&Path) -> std::io::Result<()>) -> std::io::Result<()> {
     use std::io::{ErrorKind, Write};
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     // A PID can be reused. Never truncate an existing file or follow a link at a staging name.
@@ -24,14 +43,14 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
     };
     let result = file.write_all(data);
     drop(file);
-    result.and_then(|()| rename_with_retry(&tmp, path)).inspect_err(|_| {
+    result.and_then(|()| rename_with_retry(|| replace(&tmp))).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })
 }
 
-fn rename_with_retry(tmp: &Path, path: &Path) -> std::io::Result<()> {
+fn rename_with_retry(replace: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
     for i in 1..7u64 {
-        match std::fs::rename(tmp, path) {
+        match replace() {
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(32) => {
                 // 32: ERROR_SHARING_VIOLATION
                 std::thread::sleep(std::time::Duration::from_millis(120 * i));
@@ -39,7 +58,7 @@ fn rename_with_retry(tmp: &Path, path: &Path) -> std::io::Result<()> {
             result => return result,
         }
     }
-    std::fs::rename(tmp, path)
+    replace()
 }
 
 /// Read at most one byte past the limit. Before replacing a file we must distinguish
