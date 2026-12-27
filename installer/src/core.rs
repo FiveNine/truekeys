@@ -63,6 +63,8 @@ pub struct Status {
     /// The supported game exe, if one is there.
     pub game: Option<PathBuf>,
     pub loader: Loader,
+    /// A current DLL can be paired with an old or missing library after a failed update.
+    icons_current: bool,
     /// The game's own DLL kept under its other name.
     pub original_kept: bool,
     /// PengVIn's slot, and the game's own DLL of it kept under its other name.
@@ -82,7 +84,7 @@ impl Status {
     }
 
     pub fn up_to_date(&self) -> bool {
-        self.loader == Loader::Truekeys { current: true }
+        self.loader == Loader::Truekeys { current: true } && self.icons_current
     }
 
     /// Set up for PengVIn.
@@ -157,6 +159,13 @@ fn runtime_slot(dir: &Path) -> std::io::Result<Loader> {
     loader_kind(&dir.join(RUNTIME), RUNTIME_SHA256, len, sha256)
 }
 
+fn current_icons(path: &Path) -> bool {
+    use std::io::Read;
+    let limit = payload::LIBRARY.len() as u64 + 1;
+    let mut bytes = Vec::new();
+    path.is_file() && fs::File::open(path).and_then(|f| f.take(limit).read_to_end(&mut bytes)).is_ok() && bytes == payload::LIBRARY
+}
+
 /// Looks at `dir`: the game exe (by hash), the loader slot, what an older truekeys left.
 pub fn inspect(dir: &Path) -> std::io::Result<Status> {
     let mut exes: Vec<PathBuf> = fs::read_dir(dir)?
@@ -184,9 +193,12 @@ pub fn inspect(dir: &Path) -> std::io::Result<Status> {
             break;
         }
     }
+    let loader = fidelityfx_slot(dir)?;
+    let icons_current = loader == Loader::Truekeys { current: true } && current_icons(&dir.join(LIBRARY));
     Ok(Status {
         game,
-        loader: fidelityfx_slot(dir)?,
+        loader,
+        icons_current,
         original_kept: dir.join(LOADER_ORIGINAL).is_file()
             && sha256_file(&dir.join(LOADER_ORIGINAL)).is_ok_and(|h| h == LOADER_SHA256),
         runtime: runtime_slot(dir)?,
@@ -379,8 +391,8 @@ pub fn install(dir: &Path, on_pengvin: Option<bool>, on_vodka: Option<bool>, con
     log.push(format!(
         "{} truekeys ({LOADER})",
         match st.loader {
-            Loader::Truekeys { current: true } => tr("reinstalled"),
-            Loader::Truekeys { current: false } => tr("updated"),
+            Loader::Truekeys { .. } if st.up_to_date() => tr("reinstalled"),
+            Loader::Truekeys { .. } => tr("updated"),
             _ => tr("installed"),
         }
     ));
@@ -572,6 +584,33 @@ mod tests {
     }
 
     #[test]
+    fn a_current_loader_still_needs_its_matching_icon_library() {
+        let d = folder("icons");
+        fs::write(d.join(LOADER), payload::standin().unwrap()).unwrap();
+        let check = |expected| {
+            let st = inspect(&d).unwrap();
+            assert!(st.installed());
+            assert_eq!(st.up_to_date(), expected);
+        };
+        check(false);
+        let icons = d.join(LIBRARY);
+        fs::write(&icons, b"older library").unwrap();
+        check(false);
+        let mut different = payload::LIBRARY.to_vec();
+        different[0] ^= 1;
+        fs::write(&icons, &different).unwrap();
+        check(false);
+        assert_eq!(fs::read(&icons).unwrap(), different);
+        let mut longer = payload::LIBRARY.to_vec();
+        longer.push(0);
+        fs::write(&icons, longer).unwrap();
+        check(false);
+        fs::write(&icons, payload::LIBRARY).unwrap();
+        check(true);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
     fn loader_kinds() {
         let d = folder("kinds");
         assert_eq!(fidelityfx_slot(&d).unwrap(), Loader::Missing);
@@ -751,7 +790,7 @@ mod tests {
         let d = folder("pengvin-slot");
         let config = d.join("config/config.toml");
         let (slot, kept) = (d.join(RUNTIME), d.join(RUNTIME_ORIGINAL));
-        let state = |runtime, runtime_kept| Status { game: None, loader: Loader::Missing, original_kept: false, runtime, runtime_kept, patched_copies: vec![], vodka: false, files: vec![] };
+        let state = |runtime, runtime_kept| Status { game: None, loader: Loader::Missing, icons_current: false, original_kept: false, runtime, runtime_kept, patched_copies: vec![], vodka: false, files: vec![] };
         let mut log = Vec::new();
         // Another file in the slot: left alone, and PengVIn's settings too.
         fs::write(&slot, b"the game's own").unwrap();
