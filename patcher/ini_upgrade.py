@@ -83,18 +83,40 @@ def common(a, b):
 
 
 def by_key(section):
-    # Repeated options use their last value. Only order between different keys is irrelevant.
+    # Repeated options use their last value.
     result = collections.defaultdict(list)
     for key, value in section.entries():
         result[key].append(value)
     return result
 
 
+def focus_sources(lines):
+    """The first SPECIAL_ABILITY source drives the runtime's hidden focus mappings."""
+    for i, line in enumerate(lines):
+        e = entry(line)
+        if e and any(re.fullmatch(r'(?:INPUT_)*(?i:SPECIAL_ABILITY|ID_0*3B)', w)
+                     for w in e[1].replace(',', ' ').split()):
+            yield i, e[0]
+
+
+def keep_focus_order(user, lines, start):
+    before = [key for _, key in focus_sources(user.lines)]
+    after = list(focus_sources(lines[start:]))
+    if len(after) == 2 and before == [after[1][1], after[0][1]] and before[0] != before[1]:
+        # Keep all earlier lines of a remapped key in order.
+        lo, hi = start + after[0][0], start + after[1][0] + 1
+        lines[lo:hi] = sorted(lines[lo:hi], key=lambda line: (entry(line) or (None,))[0] != before[0])
+
+
 def same_bindings(a, b):
+    def focus(section):
+        return [key for _, key in focus_sources(section.lines)]
+
     sa, sb = by_name(a), by_name(b)
     names = {s.name for s in a + b if s.entries() or parent(s) is not None}
     return all(n in sa and n in sb and parent(sa[n]) == parent(sb[n])
-               and by_key(sa[n]) == by_key(sb[n]) for n in names)
+               and by_key(sa[n]) == by_key(sb[n])
+               and (n != 'native' or focus(sa[n]) == focus(sb[n])) for n in names)
 
 
 def changed_keys(user, base):
@@ -118,6 +140,7 @@ def merge(user_text, base_text, new_text):
         if u is not None:
             keys = changed_keys(u, b if b is not None else Section(sec.name, None))
         placed = set()
+        start = len(out)
         lines = list(sec.lines)
         # Trailing blank lines stay at the section's end, after anything appended.
         tail = []
@@ -136,6 +159,8 @@ def merge(user_text, base_text, new_text):
             out.extend(got)
             placed.add(key)
         out.extend(tail)
+        if sec.name == 'native' and u is not None:
+            keep_focus_order(u, out, start)
         if keys:
             kept.append((sec.name or '(top)', sorted(keys)))
     # Sections only the user has (or the new default dropped but the user changed).
