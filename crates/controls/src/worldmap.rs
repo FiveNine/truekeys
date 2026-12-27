@@ -196,6 +196,60 @@ pub fn exp(x: f32) -> f32 {
     e
 }
 
+/// A remote desktop can move the Windows cursor without sending any relative counts.
+/// Use just one source per frame. A newly visible cursor sets a baseline, not a drag.
+#[derive(Default)]
+pub struct MapPointer {
+    client: Option<(f32, f32)>,
+    down: bool,
+    moved: f32,
+    pub dragging: bool,
+}
+
+impl MapPointer {
+    fn track(&mut self, dx: f32, dy: f32, slop: i32) {
+        if self.down && !self.dragging {
+            self.moved += dx.abs() + dy.abs();
+            self.dragging = self.moved > slop as f32;
+        }
+    }
+
+    /// Include the release position before deciding whether a press was a click.
+    pub fn button(&mut self, down: bool, client: Option<(f32, f32)>, slop: i32) -> bool {
+        let previous = core::mem::replace(&mut self.client, client);
+        if let (Some((a, b)), Some((x, y))) = (previous, client) {
+            if (a, b) != (x, y) {
+                self.track((x - a) * 1920.0, (y - b) * 1080.0, slop);
+                let drag = self.down && self.dragging;
+                if drag {
+                    // The first move may already cross the threshold. Start at the previous
+                    // client position, not the centre the game uses when the map opens.
+                    cursor_to(a, b, false);
+                }
+                cursor_to(x, y, drag);
+            }
+        }
+        let click = self.down && !down && !self.dragging;
+        if !down {
+            self.moved = 0.0;
+            self.dragging = false;
+        }
+        self.down = down;
+        click
+    }
+
+    /// A hidden, pinned or unavailable cursor uses counts and the configured pointer speed.
+    pub fn relative(&mut self, counts: (i32, i32), speed: f32, slop: i32) {
+        if self.client.is_some() || counts == (0, 0) {
+            return;
+        }
+        let (x, y) = (counts.0 as f32, counts.1 as f32);
+        self.track(x, y, slop);
+        let (dx, dy) = (x * speed / 1920.0, y * speed / 1080.0);
+        if self.down && self.dragging { drag_cursor(dx, dy) } else { move_cursor(dx, dy) }
+    }
+}
+
 /// Moves the mouse's cursor on the map by a share of the screen (+x right, +y down).
 pub fn move_cursor(dx: f32, dy: f32) {
     if !dx.is_finite() || !dy.is_finite() {
@@ -518,9 +572,45 @@ mod tests {
         assert_eq!(held, [87, 65, 1]);
     }
 
-    // The only test that touches the cursor's statics (tests run in parallel).
+    // Tests of the cursor share the queued drag and the current position.
+    static CURSOR_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn absolute_map_motion_uses_one_source_and_can_finish_on_release() {
+        let _guard = CURSOR_TEST.lock().unwrap();
+        let mut p = super::MapPointer::default();
+        let x = |v| Some((v, 0.5));
+        for release in [false, true] {
+            super::clear();
+            p.button(false, x(0.25), 30);
+            p.button(true, x(0.25), 30);
+            p.relative((100, 100), 1.0, 30);
+            assert!(!p.dragging && super::cursor().is_none(), "ignore simultaneous raw input");
+            assert!(!p.button(!release, x(0.5), 30), "absolute-only drag is not a waypoint");
+            assert_eq!(super::DRAG_ON.load(super::Ordering::Acquire), 1);
+            assert_eq!(f32::from_bits(super::DRAG_FROM_X.load(super::Ordering::Acquire)), 0.25);
+            assert_eq!(f32::from_bits(super::DRAG_TO_X.load(super::Ordering::Acquire)), 0.5);
+            assert!(!p.button(false, x(0.5), 30));
+            p = super::MapPointer::default();
+        }
+        super::clear();
+        p.button(true, x(0.5), 30);
+        p.button(true, x(0.505), 30);
+        assert!(p.button(false, x(0.510), 30), "a little movement is still a click");
+        p.button(true, None, 30);
+        p.relative((48, 0), 2.0, 30);
+        assert!(p.dragging);
+        let at = super::cursor().unwrap().0[0];
+        assert!((at - 0.560).abs() < 1e-5, "hidden cursor uses configured speed");
+        p.button(true, x(0.2), 30);
+        assert_eq!(super::cursor().unwrap().0[0], at, "first absolute sample is a new baseline");
+        assert!(!p.button(false, x(0.2), 30));
+        super::clear();
+    }
+
     #[test]
     fn picking_a_place_gives_the_map_its_centred_cursor_back() {
+        let _guard = CURSOR_TEST.lock().unwrap();
         let on = || super::cursor().map(|c| (c.0[0], c.0[1]));
         super::reset_cursor();
         assert!(on().is_none(), "centred until the mouse moves");
