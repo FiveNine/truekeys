@@ -660,10 +660,10 @@ impl Config {
         // An older or customized file can already use the suggested modifier. Do not
         // let holding a movement, grapple or pressure key switch camera modes.
         if let Some(key) = cfg.aim_look_key.take() {
-            // Map and menu shortcuts such as Mouse5 are inactive while aiming on foot.
+            // Map, menu and studio shortcuts are inactive while aiming on foot.
             // Preserve the conflict guard if a custom profile also uses one as a layer or parent.
             let reserved = cfg.keys_in(|s| {
-                !matches!(s.name.as_str(), "menu" | "map")
+                !matches!(s.name.as_str(), "menu" | "map" | "photo")
                     || cfg.sections.iter().any(|other| {
                         other.parent.as_ref() == Some(&s.name) || other.binds.iter().flat_map(|(_, ts)| ts)
                             .any(|t| matches!(&t.what, What::Layer(n) if n == &s.name))
@@ -1211,6 +1211,21 @@ mod tests {
                       "[foot]\nX = layer:map"] {
             let (custom, _) = Config::parse(&alloc::format!("{ini}\n{extra}\n"));
             assert_eq!(custom.aim_look_key, None, "{extra}");
+        }
+    }
+
+    #[test]
+    fn tool_aim_can_share_a_studio_key_but_not_a_custom_gameplay_layer() {
+        let ini = include_str!("../../../config/truekeys.ini")
+            .replace("aim_look_key = U", "aim_look_key = I");
+        let i = key_code("I").unwrap();
+        let (cfg, notes) = Config::parse(&ini);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(cfg.aim_camera("foot", true, &[i]), CameraMode::Look);
+        assert!(cfg.binds_in("photo", i));
+        for extra in ["[foot : photo]", "[foot]\nX = layer:photo"] {
+            let (custom, _) = Config::parse(&alloc::format!("{ini}\n{extra}\n"));
+            assert_eq!(custom.aim_look_key, None);
         }
     }
 
