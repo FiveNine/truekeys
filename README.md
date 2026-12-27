@@ -60,8 +60,9 @@ row with its key on the right. Click it (or press Accept) and press the new key 
 cancels. When another function has that key, the game asks whether to swap the two. The Mouse tab
 has the sensitivities. The game's own buttons for restoring one setting or all of them work there
 too (all: every key, or on the Mouse tab every mouse setting). Changes are written to `truekeys.ini`
-and count at once, `[native]` keys included. Restoring all keeps your old file as
-`truekeys.ini.before-restore`.
+and count at once, `[native]` keys included. Restoring all keys or mouse settings saves the
+old file as `truekeys.ini.before-restore` first, then `truekeys.ini.before-<n>` on later resets.
+The page can read older encodings. Save the file as UTF-8 before editing it in the game.
 
 **In the app:** the **Bindings** tab edits `truekeys.ini` for you. Pick a player state on the left
 (on foot, a vehicle, the menus); each key on the keyboard and mouse shows what it does there. Click

@@ -217,6 +217,7 @@ mod game {
     const GAMEPLAY_PAD_OF_PED: usize = 0x0507_18B0;
     const KEY_DOWN: u8 = 0x80;
     const INI: &str = "truekeys.ini";
+    const INI_LIMIT: usize = 1 << 20;
     static DEFAULT_INI: &str = include_str!("../../../config/truekeys.ini");
 
     /// The run log, `truekeys-run<N>.log`. Written only with `log = on` in truekeys.ini: until the
@@ -1021,8 +1022,8 @@ mod game {
         /// Reads the bindings file if it changed (or `force`).
         fn load_config(&mut self, force: bool) {
             let path = ini_path();
-            if sys::file_attributes(&path).is_none() {
-                let ok = sys::write_file_atomic(&path, DEFAULT_INI.as_bytes());
+            if self.cfg_stamp.is_none() && sys::file_attributes(&path).is_none() {
+                let ok = sys::write_file_checked(&path, None, DEFAULT_INI.as_bytes());
                 let l = alloc::format!("CONFIG {INI} not found: wrote the default ({})", if ok { "ok" } else { "FAILED" });
                 self.log.line(&l);
             }
@@ -1030,7 +1031,7 @@ mod game {
             if !force && stamp == self.cfg_stamp {
                 return;
             }
-            let text = match sys::read_file(&path, 1 << 20) {
+            let text = match sys::read_file(&path, INI_LIMIT) {
                 Some(b) => crate::keymenu::file_text(b),
                 None => {
                     self.log.line("CONFIG could not read the file; keeping the bindings in use");
@@ -1133,17 +1134,32 @@ mod game {
         /// Writes the key page's change, unless the file changed since it was read.
         fn write_ini(&mut self, change: &crate::keymenu::Change) -> bool {
             let path = ini_path();
-            if sys::file_stamp(&path) != self.cfg_stamp {
+            let Some(old) = sys::read_file(&path, INI_LIMIT) else { return false };
+            if self.cfg_stamp.is_none() || sys::file_stamp(&path) != self.cfg_stamp || !self.key_page.matches_file(&old) {
                 self.load_config(true);
                 return false;
             }
+            let data = change.text.as_bytes();
+            if data.len() > INI_LIMIT || data.is_empty() || data.contains(&0) {
+                return false;
+            }
+            if data == old {
+                return true;
+            }
             if change.keep_old {
-                let old = sys::read_file(&path, 1 << 20);
-                if !old.is_some_and(|b| sys::write_file_atomic(&WidePath::join(&[&sys::exe_dir()], BEFORE_RESTORE), &b)) {
+                // Never overwrite the first restore point or the installer's numbered backups.
+                let mut backup = WidePath::join(&[&sys::exe_dir()], BEFORE_RESTORE);
+                for n in 1..=999 {
+                    if sys::file_attributes(&backup).is_none() {
+                        break;
+                    }
+                    backup = path.with_suffix(&alloc::format!(".before-{n}"));
+                }
+                if !sys::write_file_checked(&backup, None, &old) {
                     return false;
                 }
             }
-            sys::write_file_atomic(&path, change.text.as_bytes())
+            sys::write_file_checked(&path, Some(&old), data)
         }
 
         fn name(&self, id: usize) -> String {

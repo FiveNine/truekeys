@@ -594,6 +594,12 @@ impl Driver {
         self.keys = rebind::keys(text);
         self.layout(letters);
     }
+    /// A timestamp and file length can survive an external edit. Legacy text remains
+    /// readable, but the page can only save a file it decoded byte for byte.
+    pub fn matches_file(&self, bytes: &[u8]) -> bool {
+        !bytes.contains(&0) && bytes == self.text.as_bytes()
+    }
+
     fn layout(&mut self, letters: [u8; 26]) {
         if self.stock.is_empty() || letters != self.letters {
             self.letters = letters;
@@ -749,7 +755,9 @@ impl Driver {
                 }
                 About::AllMouse if yes => {
                     self.pending.clear();
-                    return Some(self.with(SETTINGS.iter().enumerate().map(|(i, s)| (ROWS.len() + i, value_in(&self.stock_mouse, s)))));
+                    let mut change = self.with(SETTINGS.iter().enumerate().map(|(i, s)| (ROWS.len() + i, value_in(&self.stock_mouse, s))));
+                    change.keep_old = true;
+                    return Some(change);
                 }
                 // Its alert has no buttons, but another mod may take it down.
                 About::Press(_) => self.wait.stop(now),
@@ -796,7 +804,7 @@ impl Driver {
             ui.ask(Ask {
                 about: About::Told,
                 title: "Nothing was changed",
-                body: "truekeys.ini could not be written: it is read-only, or another program just changed it. You can try again.".to_string(),
+                body: "Could not save truekeys.ini. Check write access, UTF-8 encoding and changes in other programs.".to_string(),
                 yes: "OK",
                 no: "",
             });
@@ -827,7 +835,7 @@ fn list(names: &[String]) -> String {
 }
 
 /// The file as text. One that isn't UTF-8 (Notepad's ANSI: accents in comments) is read as Latin-1,
-/// so that writing it back keeps every letter.
+/// for display only. Saving requires the original UTF-8 bytes (see Driver::matches_file).
 pub fn file_text(bytes: Vec<u8>) -> String {
     String::from_utf8(bytes).unwrap_or_else(|e| e.into_bytes().into_iter().map(char::from).collect())
 }

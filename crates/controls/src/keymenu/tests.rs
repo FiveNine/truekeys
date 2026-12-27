@@ -615,3 +615,24 @@ fn any_order_of_presses_holds() {
     assert!(!p.d.capturing(p.now));
     assert!(p.writes > 50 && p.seen.len() > 100, "{} writes, {} alerts", p.writes, p.seen.len());
 }
+
+#[test]
+fn only_the_exact_utf8_file_can_be_edited() {
+    for (bytes, can_save) in [
+        (&b"# r\xe9glages\r\n[foot]\n"[..], false),
+        (b"# a\0b", false),
+        ("# réglages\r\n[foot]\n".as_bytes(), true),
+    ] {
+        let p = Pc::new(&file_text(bytes.to_vec()), US);
+        assert_eq!(p.d.matches_file(bytes), can_save);
+        assert!(!p.d.matches_file(b"# different"));
+    }
+}
+
+#[test]
+fn restoring_the_mouse_also_requires_a_backup() {
+    let mut p = Pc::stock();
+    p.ui.answers.push((About::AllMouse, true));
+    let change = p.d.step(&mut p.ui, p.now, false, &|_| None, 0, &|| US, &name).unwrap();
+    assert!(change.keep_old);
+}
