@@ -61,6 +61,15 @@ pub struct Update {
 }
 
 impl Update {
+    /// Applying a preset can adjust just the installation's VODKA flag.
+    pub fn matches(&self, saved: &str) -> bool {
+        if self.before == saved {
+            return true;
+        }
+        let on = crate::vodka::ini_on(saved);
+        on != crate::vodka::ini_on(&self.before) && crate::vodka::set_ini(&self.before, on) == saved
+    }
+
     pub fn write(&self, text: &str) -> std::io::Result<()> {
         super::files::atomic_write_if(&self.path, text.as_bytes(), || {
             if super::files::read_checked(&self.path)? != self.before {

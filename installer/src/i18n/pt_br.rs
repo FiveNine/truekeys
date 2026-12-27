@@ -3,6 +3,7 @@ pub(super) fn text(en: &str) -> &str {
     match en {
         "The waiting bindings are damaged or belong to another folder." => "As atribuições pendentes estão danificadas ou pertencem a outra pasta.",
         "Finish saving or undo your changes in Bindings before switching folders." => "Conclua o salvamento ou desfaça as alterações em Controles antes de trocar de pasta.",
+        "The preset no longer matches and was deselected. Review your bindings before saving again." => "A predefinição não corresponde mais ao arquivo e foi desmarcada. Confira os controles antes de salvar novamente.",
         "The preset changed outside the app." => "A predefinição foi alterada fora do aplicativo.",
         "The waiting bindings changed outside the app." => "As atribuições pendentes foram alteradas fora do aplicativo.",
         "The game restarted or truekeys.ini changed. The waiting bindings have been kept for review." => "O jogo reiniciou ou o truekeys.ini foi alterado. As atribuições pendentes foram mantidas para revisão.",

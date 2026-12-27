@@ -434,7 +434,18 @@ impl BindingsTab {
 
     /// Writes the bindings to the game, and to the preset in use when it is one of yours.
     pub fn save(&mut self, shared: &mut Shared) {
-        let Some(ed) = &self.ed else { return };
+        let Some(ed) = self.ed.as_mut() else { return };
+        // A second window can finish its pending write before our next poll.
+        if let Some(live) = shared.settings.ini_path().and_then(|p| crate::app::files::read_checked(&p).ok()) {
+            if live != ed.base && live != ed.text {
+                ed.base = live;
+                ed.using_queue = false;
+                self.outside_change = true;
+            }
+        }
+        if self.outside_change {
+            return shared.toast(tr("truekeys.ini was changed outside the app while you had unsaved changes here."), false);
+        }
         let previous = match shared.waiting() {
             Ok(entry) => entry.map(|p| p.text),
             Err(e) => return shared.toast(tr_format!("Couldn't read the waiting bindings ({e}).", e = e), false),
@@ -445,8 +456,13 @@ impl BindingsTab {
         }
         match shared.active_preset() {
             Some((id, name, false)) => {
-                let Some(update) = shared.profiles.update(&id) else {
-                    return shared.toast(tr_format!("Couldn't read the preset {}.", name), false);
+                // Older settings can still name a preset from a different game folder.
+                // The draft stays editable. A second Save will target this game only.
+                let Some(update) = shared.profiles.update(&id).filter(|p| {
+                    p.matches(ed.saved_text()) || ed.queued.as_ref().is_some_and(|q| p.matches(q))
+                }) else {
+                    shared.settings.active_profile.clear();
+                    return shared.toast(tr("The preset no longer matches and was deselected. Review your bindings before saving again."), false);
                 };
                 shared.start_save(ed.text.clone(), &name, Some(id), None, previous, Some(update));
             }
@@ -2212,6 +2228,50 @@ mod save_sync {
                 assert_eq!(s.pending().as_deref(), Some(NEW));
             }
             assert!(!b.saved_for_close(&s));
+            fs::remove_dir_all(d).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_newer_file_before_the_next_poll_still_needs_a_choice() {
+        let (d, mut s, mut b) = fixture("before-poll");
+        let path = d.join("truekeys.ini");
+        let latest = OLD.replace("Space", "H");
+        fs::write(&path, &latest).unwrap();
+        b.save(&mut s);
+        b.save(&mut s);
+        assert!(b.dirty() && b.outside_change && !s.busy());
+        assert_eq!(fs::read_to_string(&path).unwrap(), latest);
+        b.outside_change = false; // Keep mine
+        b.save(&mut s);
+        finish(&mut s, &mut b);
+        assert_eq!(fs::read_to_string(path).unwrap(), NEW);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn tracking_requires_the_previous_profile_with_the_installed_host() {
+        for host in [false, true] {
+            let (d, mut s, _) = fixture(if host { "installed-host" } else { "old-profile" });
+            let path = d.join("truekeys.ini");
+            let preset = if host { OLD.to_owned() } else { OLD.replace("Space", "H") };
+            let id = s.profiles.create("Personal", &preset).unwrap().id;
+            s.settings.active_profile = id.clone();
+            let original = if host { crate::vodka::set_ini(OLD, true) } else { OLD.into() };
+            let next = if host { crate::vodka::set_ini(NEW, true) } else { NEW.into() };
+            fs::write(&path, &original).unwrap();
+            let mut b = BindingsTab::new();
+            b.sync(&mut s);
+            b.open_text(next.clone());
+            b.save(&mut s);
+            if !host {
+                assert!(!s.busy() && b.dirty() && s.settings.active_profile.is_empty());
+                assert_eq!(fs::read_to_string(&path).unwrap(), original);
+                b.save(&mut s); // after review, save only to the game
+            }
+            finish(&mut s, &mut b);
+            assert_eq!(fs::read_to_string(path).unwrap(), next);
+            assert_eq!(s.profiles.text(&id), Some(if host { next } else { preset }));
             fs::remove_dir_all(d).unwrap();
         }
     }
