@@ -978,7 +978,6 @@ mod game {
             if !force && stamp == self.cfg_stamp {
                 return;
             }
-            self.cfg_stamp = stamp;
             let text = match sys::read_file(&path, 1 << 20) {
                 Some(b) => String::from_utf8_lossy(&b).into_owned(),
                 None => {
@@ -986,6 +985,8 @@ mod game {
                     return;
                 }
             };
+            // A short-lived read failure should retry the same file on the next check.
+            self.cfg_stamp = stamp;
             let (mut cfg, notes) = Config::parse(&text);
             self.log.set_enabled(cfg.log || cfg.log_reads);
             for n in &notes {
