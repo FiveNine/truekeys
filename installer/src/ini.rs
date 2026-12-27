@@ -279,12 +279,72 @@ fn separate_native(lines: &mut Vec<String>, start: usize, user: &[Section], base
     }
 }
 
+#[allow(dead_code)]
+#[path = "../../crates/controls/src/key_codes.rs"]
+mod codes;
+
+// Only consider direct holds. A second layer, including one hidden in a group,
+// can mask the alias. The vehicle toggle and timed station changes are different.
+fn foot_radio_hold(value: &str) -> bool {
+    let layer = |w: &str| w.strip_prefix("layer:").is_some_and(|s| s.eq_ignore_ascii_case("radio"));
+    words(value).any(layer)
+        && !words(value).any(|w| w.contains('@') || (w.contains("layer:") && !layer(w)))
+        && words(value).any(|w| w.strip_prefix("hold:").unwrap_or(w).strip_prefix("key:")
+            .is_some_and(|k| codes::key_code(k) == codes::key_code("F15")))
+}
+
+fn keep_foot_radio(
+    out: &mut Vec<String>,
+    mut foot: std::ops::Range<usize>,
+    radio: std::ops::Range<usize>,
+    user: &Section,
+    changed: &BTreeSet<String>,
+) {
+    let personal = |(k, v): &(String, String)| changed.contains(k) && foot_radio_hold(v);
+    let keys: BTreeSet<_> = user.entries().iter().filter(|e| personal(e))
+        .filter_map(|(k, _)| codes::key_code(k))
+        .filter(|c| *c < codes::WHEEL_UP && !(0x7C..=0x87).contains(c)) // no wheel pulses or internal slots
+        .collect();
+    let mut moved = false;
+    for code in keys {
+        let same = |line: &str| entry(line).is_some_and(|(k, _)| codes::key_code(&k) == Some(code));
+        let before: Vec<_> = user.lines.iter().filter(|l| same(l)).collect();
+        let slots: Vec<_> = foot.clone().filter(|&i| same(&out[i])).collect();
+        let Some(&last) = slots.last() else { continue };
+        // The parser takes the last line for a physical key, but the merge groups
+        // by spelling. Restore the user's order only if all the same lines survived.
+        if before.len() > 1 && before.len() == slots.len() {
+            let mut old = before.clone();
+            let mut new: Vec<_> = slots.iter().map(|&i| &out[i]).collect();
+            old.sort_unstable();
+            new.sort_unstable();
+            if old == new {
+                for (&i, line) in slots.iter().zip(&before) {
+                    out[i].clone_from(line);
+                }
+            }
+        }
+        if before.last().copied() == Some(&out[last]) && entry(&out[last]).as_ref().is_some_and(personal)
+            && !out[radio.clone()].iter().any(|l| same(l)) {
+            moved = true;
+        }
+    }
+    // Skip only a newly added default. Keep any explicit second opener or empty mask.
+    if moved {
+        if let Some(i) = foot.find(|&i| entry(&out[i]).is_some_and(|(k, v)|
+            v == "key:F15 layer:radio" && user.user_lines(&k).is_empty())) {
+            out.remove(i);
+        }
+    }
+}
+
 /// The new default with the user's changes (relative to `base`) put back; and what was kept,
 /// per section.
 pub fn merge(user_text: &str, base_text: &str, new_text: &str) -> (String, Vec<(String, Vec<String>)>) {
     let (user, base, new) = (parse(user_text), parse(base_text), parse(new_text));
     let mut kept = Vec::new();
     let mut out: Vec<String> = Vec::new();
+    let (mut foot, mut radio) = (None, None);
     for sec in &new {
         let u = find(&user, &sec.name);
         let b = find(&base, &sec.name);
@@ -318,6 +378,12 @@ pub fn merge(user_text: &str, base_text: &str, new_text: &str) -> (String, Vec<(
                 out.extend(u.user_lines(k));
             }
         }
+        if sec.name == "foot" && !keys.is_empty() {
+            foot = u.map(|s| (start..out.len(), s, keys.clone()));
+        }
+        if sec.name == "radio" {
+            radio = Some(start..out.len());
+        }
         if sec.name == "groups" && !keys.is_empty() {
             keep_group_order(u.expect("keys come from the user's section"), &mut out[start..]);
         }
@@ -336,6 +402,9 @@ pub fn merge(user_text: &str, base_text: &str, new_text: &str) -> (String, Vec<(
             let name = if sec.name.is_empty() { "(top)".to_string() } else { sec.name.clone() };
             kept.push((name, keys.into_iter().collect()));
         }
+    }
+    if let (Some((rows, u, keys)), Some(layer)) = (foot, radio) {
+        keep_foot_radio(&mut out, rows, layer, u, &keys);
     }
     // Sections only the user has (or the new default dropped but the user changed).
     for sec in &user {
@@ -606,6 +675,56 @@ mod tests {
         assert!(out.contains("D = MELEE_GRAPPLE_RELEASE"), "{out}");
         assert!(out.contains("E = MINIGAME_ARCADE_SURVIVOR_MEDKIT"), "{out}");
         assert_eq!(upgrade(&out, new, &[("old", old)]), Outcome::Current);
+    }
+
+    #[test]
+    fn update_keeps_a_moved_foot_radio_without_adding_another_opener() {
+        for prior in [include_str!("../../config/previous/030-bb083e8.ini"), include_str!("../../config/previous/031-fb73083.ini")] {
+            let own = "K = JUMP layer:Radio,key:f15  # mine\n";
+            let user = prior.replace("\r\n", "\n").replace("Left = key:F15 layer:radio\n", "")
+                .replacen("[foot]\n", &format!("[foot]\n{own}"), 1);
+            for profile in [&user, &user.replace('\n', "\r\n")] {
+                let Outcome::Upgraded { text, .. } = run(profile) else { panic!("not upgraded") };
+                assert!(text.contains(own));
+                assert!(!bindings(&text, "foot").iter().any(|(k, _)| k == "Left"));
+                assert!(bindings(&text, "vehicle").contains(&("Q".into(), "toggle:key:F15 toggle:layer:radio".into())));
+                assert_eq!(run(&text), Outcome::Current);
+            }
+        }
+    }
+
+    #[test]
+    fn only_an_effective_personal_hold_replaces_an_incoming_foot_radio() {
+        let base = "[foot]\n";
+        let default = "Left = key:F15 layer:radio\n";
+        let new = format!("{base}{default}[radio : -]\nR = JUMP\n");
+        let update = |rows: &str| merge(&format!("{base}{rows}\n"), base, &new).0;
+        let moved = "K = key:F15 layer:radio";
+        for other in [
+            "K = key:F15", "K = layer:radio", "K = toggle:key:F15 toggle:layer:radio",
+            "K = ON_FOOT_NEXT_RADIO ON_FOOT_RADIO_ON_OFF", "K = tap:key:F15 layer:radio",
+            "F16 = key:F15 layer:radio", "Unknown = key:F15 layer:radio", "R = key:F15 layer:radio",
+            "K = key:F15 layer:radio\n[radio : -]\nk =", "K = key:F15 layer:radio\n[foot]\nk =",
+            "F1 = key:F15 layer:radio\nF001 =",
+            "K = key:F15 layer:radio layer:other\n[other : -]\nK = JUMP",
+            "K = key:F15 layer:radio @more\n[groups]\n@more = layer:other\n[other : -]\nK = JUMP",
+        ] {
+            assert!(update(other).contains(default), "{other}");
+        }
+        for rows in [
+            "K = JUMP\nk =\nK = key:F15 layer:radio", "Mouse4 = hold:key:F15 layer:radio",
+            "K = key:F015 layer:radio", "K = key:F15 layer:radio\nJ = key:F15 layer:radio",
+        ] {
+            let text = update(rows);
+            assert!(text.contains(rows) && !text.contains(default), "{text}");
+        }
+        let disabled = "K = JUMP\nk = key:F15 layer:radio\nK =";
+        let text = update(disabled);
+        assert!(text.contains(disabled) && text.contains(default));
+        for explicit in ["Left =", "Left = JUMP", "Left = key:F15 layer:radio"] {
+            let rows = format!("{explicit}\n{moved}");
+            assert!(update(&rows).contains(&rows));
+        }
     }
 
     #[test]
