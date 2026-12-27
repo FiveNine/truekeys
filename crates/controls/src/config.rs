@@ -724,14 +724,13 @@ impl Config {
         let free = !self.binds_in("talk", key)
             && self.lookup(&self.chain("vehicle", false), key).is_none()
             && self.keybind.iter().all(|(name, k)| *k != key || name == "INTERACT_LOCKON_VEH");
+        let opens = |ts: &[Target]| ts.iter().any(|t| matches!(&t.what, What::Layer(n) if n == "talk"));
         if free {
             let interaction = |t: &Target| matches!(t.what, What::Key(k)
                 if self.keybind.iter().any(|(n, c)| n == "CONTEXT" && k == *c))
                 && !t.toggle && !t.tap && !t.hold && !t.short;
             let binds = &self.sections[vehicle].binds;
-            let mut replies = binds.iter().enumerate().filter(|(_, (_, targets))| {
-                targets.iter().any(|t| matches!(&t.what, What::Layer(name) if name == "talk"))
-            });
+            let mut replies = binds.iter().enumerate().filter(|(_, (_, targets))| opens(targets));
             if let Some((i, (old, route))) = replies.next() {
                 // Only split the pair whose first target is the shared interaction.
                 // Keep that shortcut on the old key, including in an aircraft.
@@ -755,9 +754,23 @@ impl Config {
                 }
             }
         }
+        // A local swap can leave an explicit opener on one vehicle page.
+        // Suppress only the inferred shortcut on that page. Never add a
+        // mask to a layer: even an empty binding there owns a mouse click.
+        if free && self.binds_in("vehicle", key) {
+            for name in ["car", "motorbike", "bicycle", "boat", "passenger"] {
+                let Some(i) = self.index(name) else { continue };
+                if !self.sections[i].binds.iter().any(|(_, ts)| opens(ts)) { continue; }
+                let overlay = self.sections.iter().flat_map(|s| &s.binds).flat_map(|(_, ts)| ts)
+                    .any(|t| matches!(&t.what, What::Layer(n) if n == name));
+                if !overlay && matches!(self.lookup_with_source(&self.chain(name, false), key), Some(("vehicle", _))) {
+                    self.sections[i].binds.push((key, Vec::new()));
+                }
+            }
+        }
         // An inherited reply layer must not take the pilot's mouse buttons.
         let replies: Vec<_> = self.sections[vehicle].binds.iter().filter_map(|(key, ts)| {
-            ts.iter().any(|t| matches!(&t.what, What::Layer(n) if n == "talk")).then_some(*key)
+            opens(ts).then_some(*key)
         }).collect();
         for key in replies {
             for state in ["heli", "plane"] {
@@ -1655,6 +1668,53 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
             "E = INTERACT_LOCKON_VEH VEH_FLY_VERTICAL_FLIGHT_MODE",
             &alloc::format!("E = VEH_FLY_VERTICAL_FLIGHT_MODE\n{key} = INTERACT_LOCKON_VEH"), 1,
         )
+    }
+
+    #[test]
+    fn a_local_vehicle_opener_suppresses_only_the_inferred_shortcut() {
+        let moved = moved_lock("O");
+        let old = "E = key:F22 layer:talk";
+        let opens = |c: &Config, page: &str, key: &str| c.with_held_layers(
+            c.chain(page, false), &[], &[key_code(key).unwrap()],
+        ).1;
+        for base in [moved.clone(), moved.replace(old, "")] {
+            for local in ["E =\nK = key:F22 layer:talk", "K = layer:talk", "K = @answer"] {
+                let text = alloc::format!("{base}\n[groups]\n@answer = layer:talk\n[car : vehicle]\n{local}\n");
+                let (cfg, notes) = Config::parse(&text);
+                assert!(notes.is_empty(), "{notes:?}");
+                assert_eq!(opens(&cfg, "car", "K"), ["talk"]);
+                assert!(opens(&cfg, "car", "O").is_empty());
+                assert_eq!(opens(&cfg, "passenger", "O"), ["talk"]);
+                assert!(opens(&cfg, "plane", "O").is_empty());
+                assert!(cfg.keybind.iter().any(|(n, k)| n == "INTERACT_LOCKON_VEH" && *k == key_code("O").unwrap()));
+            }
+        }
+        let explicit = moved.replace(old, "O = layer:talk");
+        let cfg = Config::parse(&alloc::format!("{explicit}\n[car : vehicle]\nK = layer:talk\n")).0;
+        for key in ["K", "O"] {
+            assert_eq!(opens(&cfg, "car", key), ["talk"]);
+        }
+    }
+
+    #[test]
+    fn a_local_vehicle_opener_must_not_claim_the_native_mouse_on_a_layer() {
+        let moved = moved_lock("Mouse4");
+        let key = key_code("Mouse4").unwrap();
+        for (name, edit) in [("radio", "[radio : vehicle]\nK = layer:talk"),
+                            ("car", "[car : vehicle]\nK = layer:talk\n[boat : vehicle]\nL = layer:car")] {
+            let (cfg, notes) = Config::parse(&alloc::format!("{moved}\n{edit}\n"));
+            assert!(notes.is_empty(), "{notes:?}");
+            assert!(!cfg.binds_in(name, key));
+        }
+        let cfg = Config::parse(&alloc::format!("{moved}\n[car : vehicle]\nK = layer:talk\n")).0;
+        for held in [alloc::vec![key], alloc::vec![key_code("K").unwrap(), key]] {
+            let (chain, layers) = cfg.with_held_layers(cfg.chain("car", false), &[], &held);
+            assert_eq!(layers.len(), held.len() - 1);
+            assert!(!layers.iter().any(|n| cfg.binds_in(n, key)));
+            let mut down = held.clone();
+            ReplyButtons::default().filter(&cfg, &chain, !layers.is_empty(), &mut down);
+            assert_eq!(down, held);
+        }
     }
 
     #[test]
