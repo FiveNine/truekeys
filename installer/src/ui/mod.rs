@@ -95,10 +95,10 @@ impl Shared {
     /// Saves `text` as the game's truekeys.ini, safely (app::engine), in the background.
     /// `profile`: the profile this applies, which becomes the active one.
     pub fn apply(&mut self, text: String, label: &str, profile: Option<String>) {
-        self.start_save(text, label, profile, None);
+        self.start_save(text, label, profile, None, self.pending());
     }
 
-    fn start_save(&mut self, text: String, label: &str, profile: Option<String>, expected: Option<String>) {
+    fn start_save(&mut self, text: String, label: &str, profile: Option<String>, expected: Option<String>, previous: Option<String>) {
         if self.job.is_some() {
             self.toast(tr("Wait a moment: the last save isn't finished."), false);
             return;
@@ -125,7 +125,7 @@ impl Shared {
         let data_dir = self.data_dir.clone();
         std::thread::spawn(move || {
             crate::i18n::set(language);
-            let _ = tx.send(pending::apply(&data_dir, &req));
+            let _ = tx.send(pending::apply(&data_dir, &req, previous.as_deref()));
             ctx.request_repaint();
         });
         self.job = Some(SaveJob { rx, profile, folder: folder.to_string() });
@@ -165,7 +165,7 @@ impl Shared {
             return;
         }
         match self.waiting() {
-            Ok(Some(p)) => self.start_save(p.text, &tr_format!("{} (native keys)", p.label), None, Some(p.base)),
+            Ok(Some(p)) => self.start_save(p.text, &tr_format!("{} (native keys)", p.label), None, Some(p.base), None),
             Err(e) => self.toast(tr_format!("Couldn't read the waiting bindings ({e}).", e = e), false),
             Ok(None) => {}
         }

@@ -27,8 +27,10 @@ struct Editor {
     warnings: Vec<Warning>,
     /// The live file, used to detect external writes even while native changes wait.
     base: String,
-    /// The saved draft restored on opening a running game, until the next save or external edit.
-    reopened: Option<String>,
+    /// Only replace a waiting draft this editor restored, saved or reviewed.
+    queued: Option<String>,
+    /// Use that draft as the baseline when reopening a running game.
+    reopened: bool,
     /// When the game's file was last read, to notice changes made outside the app.
     stamp: Option<SystemTime>,
     undo: Vec<String>,
@@ -44,11 +46,12 @@ impl Editor {
         let model = Model::build(&doc);
         let warnings = model::warnings(&model);
         let default_model = Model::build(&Doc::parse(crate::editor::default_ini()));
-        Editor { doc, model, warnings, base: text.clone(), reopened: None, text, stamp, undo: Vec::new(), redo: Vec::new(), default_model, views: BTreeMap::new() }
+        Editor { doc, model, warnings, base: text.clone(), queued: None, reopened: false, text, stamp, undo: Vec::new(), redo: Vec::new(), default_model, views: BTreeMap::new() }
     }
 
     fn dirty(&self) -> bool {
-        self.text != self.reopened.as_deref().unwrap_or(&self.base)
+        let saved = if self.reopened { self.queued.as_deref() } else { None };
+        self.text != saved.unwrap_or(&self.base)
     }
 
     /// Replaces the text (one undo step).
@@ -307,6 +310,7 @@ impl BindingsTab {
             };
             self.loaded_folder = folder;
             self.loaded_generation = shared.ini_generation;
+            let saved = shared.last_outcome.as_ref().filter(|o| written.is_some() && o.error.is_none() && !o.rolled_back);
             match current {
                 Some(text) => {
                     // After our own save: keep the history, take the file as the new base.
@@ -314,7 +318,10 @@ impl BindingsTab {
                         if !ed.dirty() || ed.text == text {
                             self.outside_change = false;
                             ed.base = text.clone();
-                            ed.reopened = None;
+                            ed.reopened = false;
+                            if let Some(out) = saved {
+                                ed.queued = out.staged.clone();
+                            }
                             if ed.text != text {
                                 ed.text = text;
                                 ed.rebuild();
@@ -328,7 +335,10 @@ impl BindingsTab {
                             self.outside_change = true;
                         }
                         ed.base = text;
-                        ed.reopened = None;
+                        ed.reopened = false;
+                        if let Some(out) = saved {
+                            ed.queued = out.staged.clone();
+                        }
                         ed.stamp = stamp;
                         return;
                     }
@@ -341,7 +351,8 @@ impl BindingsTab {
                         .filter(|p| p.matches(&text));
                     self.ed = Some(if let Some(p) = waiting {
                         let mut ed = Editor::new(p.text.clone(), stamp);
-                        ed.reopened = Some(std::mem::replace(&mut ed.base, text));
+                        ed.queued = Some(std::mem::replace(&mut ed.base, text));
+                        ed.reopened = true;
                         ed
                     } else {
                         Editor::new(text, stamp)
@@ -373,9 +384,9 @@ impl BindingsTab {
         }
         // Changed outside the app (an editor, the game writing its default, another tool)?
         if let Some(ed) = self.ed.as_mut() {
-            if let Some(saved) = &ed.reopened {
+            if let Some(saved) = ed.queued.as_ref().filter(|_| ed.reopened) {
                 if shared.last_poll.as_ref().and_then(|p| p.waiting.as_ref()).is_none_or(|p| p.text != *saved) {
-                    ed.reopened = None; // The on-disk queue disappeared. Keep the visible draft for retry.
+                    ed.reopened = false; // The on-disk queue disappeared. Keep the visible draft for retry.
                 }
             }
             if stamp.is_some() && stamp != ed.stamp {
@@ -391,7 +402,7 @@ impl BindingsTab {
                             ed.undo.clear();
                             shared.toast(tr("truekeys.ini changed outside the app: loaded the new file."), true);
                         }
-                        ed.reopened = None;
+                        ed.reopened = false;
                     }
                 }
             }
@@ -408,14 +419,22 @@ impl BindingsTab {
     /// Writes the bindings to the game, and to the preset in use when it is one of yours.
     pub fn save(&mut self, shared: &mut Shared) {
         let Some(ed) = &self.ed else { return };
+        let previous = match shared.waiting() {
+            Ok(entry) => entry.map(|p| p.text),
+            Err(e) => return shared.toast(tr_format!("Couldn't read the waiting bindings ({e}).", e = e), false),
+        };
+        if previous.is_some() && previous != ed.queued {
+            shared.toast(tr("The waiting bindings changed outside the app."), false);
+            return;
+        }
         match shared.active_preset() {
             Some((id, name, false)) => {
                 if let Err(e) = shared.profiles.write_text(&id, &ed.text) {
                     shared.toast(tr_format!("Couldn't update the preset {name}: {e}", name = name, e = e), false);
                 }
-                shared.apply(ed.text.clone(), &name, Some(id));
+                shared.start_save(ed.text.clone(), &name, Some(id), None, previous);
             }
-            _ => shared.apply(ed.text.clone(), tr("Bindings"), None),
+            _ => shared.start_save(ed.text.clone(), tr("Bindings"), None, None, previous),
         }
     }
 
@@ -837,7 +856,7 @@ impl BindingsTab {
             });
         };
         if let Some(p) = &poll.waiting {
-            if let Some(ed) = self.ed.as_ref().filter(|ed| shared.busy() || (shared.running && p.matches(&ed.base))) {
+            if let Some(ed) = self.ed.as_ref().filter(|ed| shared.busy() || (shared.running && ed.queued.as_ref() == Some(&p.text) && p.matches(&ed.base))) {
                 let (added, removed) = crate::editor::swap::native_diff(&ed.base, &p.text);
                 let n = added.len() + removed.len();
                 ui.add_space(8.0);
@@ -851,7 +870,12 @@ impl BindingsTab {
         }
         if let Some(text) = review {
             // The cache is for display only. Never open a replaced file or change the game here.
-            if shared.pending().as_ref() == Some(&text) || crate::app::pending::legacy(&shared.data_dir).as_ref() == Some(&text) {
+            if shared.pending().as_ref() == Some(&text) {
+                if let Some(ed) = &mut self.ed {
+                    ed.queued = Some(text.clone());
+                }
+                self.open_text(text);
+            } else if crate::app::pending::legacy(&shared.data_dir).as_ref() == Some(&text) {
                 self.open_text(text);
             } else {
                 shared.toast(tr("The waiting bindings changed outside the app."), false);
@@ -2024,6 +2048,30 @@ mod save_sync {
     }
 
     #[test]
+    fn an_editor_opened_before_another_window_saved_keeps_both_drafts() {
+        let (d, mut s, mut b) = fixture("stale-window");
+        let (other, mut writer, _) = fixture("second-window");
+        fs::write(d.join(game::STATUS_FILE), "loads 0\n").unwrap();
+        s.tick(&s.ctx.clone());
+        writer.data_dir = s.data_dir.clone();
+        writer.settings.game_folder = s.settings.game_folder.clone();
+        writer.tick(&writer.ctx.clone());
+        let queued = OLD.replace("Space", "LShift");
+        writer.apply(queued.clone(), "Bindings", None);
+        wait(|| { writer.finish_job(); !writer.busy() });
+        assert_eq!(s.pending(), Some(queued.clone()));
+        // This tab never loaded the other editor's queued native edit.
+        b.open_text(LIVE.into());
+        b.save(&mut s);
+        assert!(!s.busy() && b.dirty());
+        assert_eq!(b.ed.as_ref().unwrap().text, LIVE);
+        assert_eq!(s.pending(), Some(queued));
+        assert_eq!(fs::read_to_string(d.join("truekeys.ini")).unwrap(), OLD);
+        fs::remove_dir_all(d).unwrap();
+        fs::remove_dir_all(other).unwrap();
+    }
+
+    #[test]
     fn reopening_a_live_game_keeps_its_saved_native_edit_on_the_next_save() {
         let (d, mut s, mut b) = fixture("reopen");
         let queued = OLD.replace("Space", "LShift");
@@ -2045,6 +2093,13 @@ mod save_sync {
         fs::write(&status, "loads 1\n").unwrap();
         finish(&mut s, &mut b);
         assert_eq!(s.pending().as_deref(), Some(NEW));
+        assert!(!b.outside_change);
+        assert_eq!(b.ed.as_ref().unwrap().text, NEW);
+        let next = NEW.replace("LShift", "H");
+        b.open_text(next.clone());
+        b.save(&mut s);
+        finish(&mut s, &mut b);
+        assert_eq!(s.pending(), Some(next));
         assert!(!b.outside_change);
         fs::remove_dir_all(d).unwrap();
     }

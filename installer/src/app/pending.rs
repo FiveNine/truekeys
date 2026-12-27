@@ -75,19 +75,21 @@ impl Slot {
         Ok(Some(Pending { label: label.into(), text: text.into(), base: base.into() }))
     }
 
+    // Another editor can update the draft while this one waits for a
+    // live reload or for Windows to release the destination file.
+    fn unchanged(&self) -> io::Result<()> {
+        if read(&self.path)? != self.before {
+            return Err(io::Error::other(tr("The waiting bindings changed outside the app.")));
+        }
+        Ok(())
+    }
+
     fn update(&self, out: &Outcome) -> io::Result<()> {
         if out.staged.is_none() && self.before.is_none() {
             return Ok(());
         }
-        // The game can take several seconds to acknowledge a live write.
-        let unchanged = || {
-            if read(&self.path)? != self.before {
-                return Err(io::Error::other(tr("The waiting bindings changed outside the app.")));
-            }
-            Ok(())
-        };
         let Some(text) = out.staged.as_ref() else {
-            unchanged()?;
+            self.unchanged()?;
             return fs::remove_file(&self.path);
         };
         let (_, live) = out.written.as_ref().expect("a successful live save has a base");
@@ -100,7 +102,7 @@ impl Slot {
         }
         fs::create_dir_all(self.path.parent().unwrap())?;
         if self.before.is_some() {
-            return files::atomic_write_if(&self.path, data.as_bytes(), unchanged);
+            return files::atomic_write_if(&self.path, data.as_bytes(), || self.unchanged());
         }
         // Two instances may both have seen an empty first slot. Only one can claim it.
         use io::Write;
@@ -116,15 +118,17 @@ pub fn current(dir: &Path, game: &Path) -> io::Result<Option<Pending>> {
 }
 
 /// Only report a successful save once the waiting part is on disk too.
-pub fn apply(dir: &Path, req: &Request) -> Outcome {
+pub fn apply(dir: &Path, req: &Request, previous: Option<&str>) -> Outcome {
     let failed = |e: io::Error| tr_format!("Couldn't save the waiting bindings ({e}).", e = e);
     let load = || {
         let slot = Slot::find(dir, &req.folder)?;
         let before = slot.entry()?;
-        if let Some(base) = &req.expected {
-            if !before.is_some_and(|p| &p.base == base && p.text == req.text) {
-                return Err(io::Error::other(tr("The waiting bindings changed outside the app.")));
-            }
+        let matches = match &req.expected {
+            Some(base) => before.is_some_and(|p| &p.base == base && p.text == req.text),
+            None => before.as_ref().map(|p| p.text.as_str()) == previous,
+        };
+        if !matches {
+            return Err(io::Error::other(tr("The waiting bindings changed outside the app.")));
         }
         Ok(slot)
     };
@@ -132,7 +136,7 @@ pub fn apply(dir: &Path, req: &Request) -> Outcome {
         Ok(slot) => slot,
         Err(e) => return Outcome { label: req.label.clone(), error: Some(failed(e)), ..Default::default() },
     };
-    let mut out = engine::apply(req);
+    let mut out = engine::apply_if(req, || slot.unchanged());
     if out.error.is_none() && !out.rolled_back {
         if let Err(e) = slot.update(&out) {
             out.error = Some(failed(e));

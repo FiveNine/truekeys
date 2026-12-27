@@ -91,7 +91,7 @@ fn plural(n: usize) -> &'static str {
 
 /// Writes `req.text` to the game folder's truekeys.ini (see the module notes). Blocks while
 /// waiting for truekeys' answer (up to 8 s): run it off the window's thread.
-pub fn apply(req: &Request) -> Outcome {
+pub fn apply_if(req: &Request, check_waiting: impl Fn() -> std::io::Result<()>) -> Outcome {
     let mut out = Outcome { label: req.label.clone(), ..Default::default() };
     let ini = req.folder.join(crate::core::INI);
     // A failed read must never bypass backup or cause the preset to supply the
@@ -154,6 +154,7 @@ pub fn apply(req: &Request) -> Outcome {
     let loads_before = game::read(&req.folder).map_or(0, |(s, _)| s.loads);
     let written = if req.expected.is_some() {
         super::files::atomic_write_if(&ini, plan.write.as_bytes(), || {
+            check_waiting()?;
             if game::running(&req.folder) || read_checked(&ini).ok() != current {
                 return Err(std::io::Error::other(conflict()));
             }
@@ -197,6 +198,10 @@ pub fn pending_path(data_dir: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn apply(req: &Request) -> Outcome {
+        apply_if(req, || Ok(()))
+    }
 
     fn setup(name: &str) -> (PathBuf, Request) {
         let d = std::env::temp_dir().join(format!("truekeys-test-engine-{name}-{}", std::process::id()));

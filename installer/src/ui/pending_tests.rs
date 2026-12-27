@@ -325,3 +325,36 @@ fn neither_an_empty_edit_nor_a_valid_save_can_replace_a_damaged_record() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+#[cfg(windows)]
+#[test]
+fn a_later_window_can_replace_the_queue_while_an_earlier_flush_waits() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (root, a, _, mut s) = fixture("new-queue");
+    queue(&mut s, A_NEXT);
+    let mut other = open(&s.data_dir);
+    select(&mut other, &a);
+    let ini = a.join(crate::core::INI);
+    let lock = fs::OpenOptions::new().read(true).share_mode(3).open(&ini).unwrap();
+    fs::remove_file(a.join(game::STATUS_FILE)).unwrap();
+    s.last_poll = None;
+    s.tick(&s.ctx.clone());
+    let temp = a.join(format!(".truekeys.ini.tmp-{}", std::process::id()));
+    let start = Instant::now();
+    while !temp.exists() {
+        assert!(start.elapsed() < Duration::from_secs(4));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let replacement = A_NEXT.replace("F =", "H =");
+    queue(&mut other, &replacement);
+    drop(lock);
+    finish(&mut s);
+    assert_eq!(read(&a), A);
+    assert_eq!(s.pending(), Some(replacement.clone()));
+    assert!(!temp.exists());
+    let mut reopened = open(&s.data_dir);
+    select(&mut reopened, &a);
+    assert_eq!(read(&a), replacement);
+    assert!(reopened.pending().is_none());
+    fs::remove_dir_all(root).unwrap();
+}
