@@ -1040,7 +1040,7 @@ mod game {
             };
             // A short-lived read failure should retry the same file on the next check.
             self.cfg_stamp = stamp;
-            let (mut cfg, notes) = Config::parse(&text);
+            let (mut cfg, notes) = Config::parse_for_host(&text, host::native::on());
             self.log.set_enabled(cfg.log || cfg.log_reads);
             for n in &notes {
                 let l = alloc::format!("CONFIG {INI} {n}");
@@ -2180,7 +2180,7 @@ mod game {
             k.overlay.publish();
             k.log.line(if on { "OVERLAY mode on: the cursor is free, the game gets no keys or clicks" } else { "OVERLAY mode off" });
             if on {
-                let key = k.cfg.overlay_key.map(config::key_name).unwrap_or_default();
+                let key = k.cfg.prompt_label(k.cfg.overlay_key).unwrap_or_default();
                 // SAFETY: the supported image is mapped at `base`; this is the per-frame step.
                 if let Err(e) = unsafe { crate::toast::post(base, &alloc::format!("Overlay mode: press {key} to go back to the game.")) } {
                     k.log.line(&alloc::format!("TOAST not shown: {e}"));
@@ -2396,8 +2396,8 @@ mod game {
             }
         }
         if now >= k.note_until && k.pressure_note.due(world, state != "menu", now) && k.cfg.pressure_note {
-            if let Some(key) = k.cfg.pressure_key {
-                let text = crate::toast::text(&config::key_name(key));
+            if let Some(label) = k.cfg.prompt_label(k.cfg.pressure_key) {
+                let text = crate::toast::text(&label);
                 // SAFETY: the supported image is mapped at `base`; this is the per-frame step.
                 match unsafe { crate::toast::post(base, &text) } {
                     Ok(true) => {
@@ -2931,6 +2931,10 @@ mod game {
         );
         hooks::learn::set_tracking(hooks::learn::VIEWFINDER_READS, watch_camera);
         let viewfinder = watch_camera && crate::viewfinder::matches(hooks::learn::read_within);
+        let watch_preview = shop_accept && shop_tabs && camera_keys && !viewfinder && !aim
+            && k.cfg.mouse.camera != CameraMode::Off && !crate::picker::cancel_held(&k.cfg, &held);
+        hooks::learn::set_tracking(hooks::learn::SHOP_LOOK_READS, watch_preview);
+        let shop_preview = watch_preview && crate::picker::preview(hooks::learn::read_within);
         // Closing Snapmatic can briefly show the phone or a menu. Neither
         // may turn an existing flash hold into a new shortcut before key-up.
         let flash = k.viewfinder.step(keyboard_live, viewfinder, &k.cfg, &chain, &held);
@@ -3512,7 +3516,7 @@ mod game {
 
         // The pressure meter: on screen while it is open; its level for the action reads.
         {
-            let (level, key) = (k.throttle, k.cfg.pressure_key.map(config::key_name).unwrap_or_default());
+            let (level, key) = (k.throttle, k.cfg.prompt_label(k.cfg.pressure_key).unwrap_or_default());
             let mut lines: Vec<String> = Vec::new();
             let both = triggers_held == [true; 2];
             let picture = |w: f32, h: f32| match split {
@@ -3810,9 +3814,15 @@ mod game {
                 let mut cfg_mouse = k.cfg.mouse;
                 cfg_mouse.camera = camera_mode;
                 if menu_blocks_look {
-                    // This in-world menu still reports `foot`. Drain camera deltas
-                    // while leaving button and scroll-wheel input alone.
-                    cfg_mouse.camera = CameraMode::Off;
+                    // The barber reads LOOK in the preview. Leave explicit
+                    // look bindings alone and drain motion in other in-world lists.
+                    cfg_mouse.camera = if shop_preview && !wheel_now
+                        && [k.ids.look_lr, k.ids.look_ud].iter().all(|id| id.is_some_and(|i| !values.contains_key(&i)))
+                    {
+                        CameraMode::Look
+                    } else {
+                        CameraMode::Off
+                    };
                     k.cam_pending = None;
                 } else if cfg_mouse.camera == CameraMode::Native {
                     // Not hooked: the old way.

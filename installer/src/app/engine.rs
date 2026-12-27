@@ -185,16 +185,24 @@ pub fn apply_if(req: &Request, check_waiting: impl Fn() -> std::io::Result<()>) 
         let verdict = game::wait_for_reload(&req.folder, loads_before, Duration::from_secs(8));
         if matches!(verdict, Verdict::Problems(_)) && req.rollback {
             if let Some(old) = &current {
-                // The live write kept [native] as it was, so putting the old text back is safe too.
-                out.rolled_back = atomic_write(&ini, old.as_bytes()).is_ok();
-                if out.rolled_back {
-                    out.staged = None;
+                // The acknowledgement can arrive after a later save in the game
+                // or another editor. Recheck our exact live file on every retry.
+                let rollback = super::files::atomic_write_if(&ini, old.as_bytes(), || {
+                    if read_checked(&ini)? != plan.write {
+                        return Err(std::io::Error::other(tr("truekeys.ini changed while waiting for the game. Review the new file before saving again.")));
+                    }
+                    Ok(())
+                });
+                out.staged = None;
+                match rollback {
+                    Ok(()) => out.rolled_back = true,
+                    Err(e) => out.error = Some(tr_format!("Couldn't restore the previous bindings ({e}).", e = e)),
                 }
             }
         }
         out.verdict = Some(verdict);
     }
-    if !out.rolled_back {
+    if !out.rolled_back && out.error.is_none() {
         out.written = Some((ini, plan.write));
     }
     out
