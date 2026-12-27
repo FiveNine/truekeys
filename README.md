@@ -314,6 +314,10 @@ both programs are from this build. Normal manual editing still works with older 
 - With a firearm in hand, tap the reload key (R by default) to reload. Hold it
   past the configured `hold_ms` threshold for a melee strike. A visible action
   prompt keeps its own timing. This only affects a shared reload and melee key.
+- **Aircraft** use W / S for throttle, A / D for the rudder and Num4 / Num6 for roll.
+  In planes, set `[mouse] plane_steer = on` for mouse pitch and rudder. Adjust
+  `plane_sensitivity` and `invert_y` as needed. Hold `[options] plane_look_key`
+  (middle mouse by default) to look around, then release to steer again.
 - **Minigames:** while a lockpick minigame is open (slim jim, hotwire) the mouse is the right
   stick and W A S D the left one; a `[minigame]` section goes in front for other keys. The snap gun
   has one stick, on the mouse: move it to find the direction the lock wants, left click pulls the
