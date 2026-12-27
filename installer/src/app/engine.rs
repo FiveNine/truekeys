@@ -47,6 +47,8 @@ pub struct Outcome {
     pub verdict: Option<Verdict>,
     pub rolled_back: bool,
     pub error: Option<String>,
+    /// The game and queue were saved, but the personal preset could not follow.
+    pub preset_warning: Option<String>,
 }
 
 impl Outcome {

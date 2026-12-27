@@ -95,10 +95,13 @@ impl Shared {
     /// Saves `text` as the game's truekeys.ini, safely (app::engine), in the background.
     /// `profile`: the profile this applies, which becomes the active one.
     pub fn apply(&mut self, text: String, label: &str, profile: Option<String>) {
-        self.start_save(text, label, profile, None, self.pending());
+        self.start_save(text, label, profile, None, self.pending(), None);
     }
 
-    fn start_save(&mut self, text: String, label: &str, profile: Option<String>, expected: Option<String>, previous: Option<String>) {
+    fn start_save(
+        &mut self, text: String, label: &str, profile: Option<String>,
+        expected: Option<String>, previous: Option<String>, update: Option<crate::app::profiles::Update>,
+    ) {
         if self.job.is_some() {
             self.toast(tr("Wait a moment: the last save isn't finished."), false);
             return;
@@ -125,7 +128,15 @@ impl Shared {
         let data_dir = self.data_dir.clone();
         std::thread::spawn(move || {
             crate::i18n::set(language);
-            let _ = tx.send(pending::apply(&data_dir, &req, previous.as_deref()));
+            let mut out = pending::apply(&data_dir, &req, previous.as_deref());
+            // A rejected live file, failed backup or queued write must not replace
+            // the player's working preset. A later preset conflict is separate.
+            out.preset_warning = update.filter(|_| out.describe().1).and_then(|edit| {
+                edit.write(&req.text).err().map(|e| tr_format!(
+                    "Couldn't update the preset {name}: {e}", name = req.label, e = e
+                ))
+            });
+            let _ = tx.send(out);
             ctx.request_repaint();
         });
         self.job = Some(SaveJob { rx, profile, folder: folder.to_string() });
@@ -137,6 +148,9 @@ impl Shared {
         let SaveJob { profile, folder, .. } = self.job.take().unwrap();
         let (text, ok) = out.describe();
         self.toast(text, ok);
+        if let Some(warning) = &out.preset_warning {
+            self.toast(warning.clone(), false);
+        }
         if out.error.is_none() && !out.rolled_back && self.settings.game_folder.trim() == folder {
             if let Some(id) = profile {
                 self.settings.active_profile = id;
@@ -165,7 +179,7 @@ impl Shared {
             return;
         }
         match self.waiting() {
-            Ok(Some(p)) => self.start_save(p.text, &tr_format!("{} (native keys)", p.label), None, Some(p.base), None),
+            Ok(Some(p)) => self.start_save(p.text, &tr_format!("{} (native keys)", p.label), None, Some(p.base), None, None),
             Err(e) => self.toast(tr_format!("Couldn't read the waiting bindings ({e}).", e = e), false),
             Ok(None) => {}
         }

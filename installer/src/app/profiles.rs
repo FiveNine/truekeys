@@ -54,6 +54,23 @@ fn new_id(taken: &[Profile]) -> String {
     }
 }
 
+/// The personal preset as it was before the editor started saving.
+pub struct Update {
+    path: PathBuf,
+    before: String,
+}
+
+impl Update {
+    pub fn write(&self, text: &str) -> std::io::Result<()> {
+        super::files::atomic_write_if(&self.path, text.as_bytes(), || {
+            if super::files::read_checked(&self.path)? != self.before {
+                return Err(std::io::Error::other(tr("The preset changed outside the app.")));
+            }
+            Ok(())
+        })
+    }
+}
+
 impl Profiles {
     pub fn load(data_dir: &Path) -> Profiles {
         let dir = data_dir.join("profiles");
@@ -103,11 +120,8 @@ impl Profiles {
         Ok(p)
     }
 
-    pub fn write_text(&mut self, id: &str, text: &str) -> std::io::Result<()> {
-        if self.get(id).is_none() {
-            return Err(std::io::Error::other(tr("no such profile")));
-        }
-        atomic_write(&self.file_of(id), text.as_bytes())
+    pub fn update(&self, id: &str) -> Option<Update> {
+        Some(Update { path: self.file_of(id), before: self.text(id)? })
     }
 
     pub fn rename(&mut self, id: &str, name: &str) -> std::io::Result<()> {

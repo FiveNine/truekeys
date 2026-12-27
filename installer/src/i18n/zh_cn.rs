@@ -2,6 +2,7 @@
 pub(super) fn text(en: &str) -> &str {
     match en {
         "The waiting bindings are damaged or belong to another folder." => "待写入的键位已损坏或属于其他目录。",
+        "The preset changed outside the app." => "预设已被其他程序修改。",
         "The waiting bindings changed outside the app." => "待写入的键位已被其他程序修改。",
         "The game restarted or truekeys.ini changed. The waiting bindings have been kept for review." => "游戏已重启或 truekeys.ini 已更改。待写入的键位已保留，请核对。",
         "Open for review" => "打开检查",

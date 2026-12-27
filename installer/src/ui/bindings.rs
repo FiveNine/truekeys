@@ -445,19 +445,19 @@ impl BindingsTab {
         }
         match shared.active_preset() {
             Some((id, name, false)) => {
-                if let Err(e) = shared.profiles.write_text(&id, &ed.text) {
-                    shared.toast(tr_format!("Couldn't update the preset {name}: {e}", name = name, e = e), false);
-                }
-                shared.start_save(ed.text.clone(), &name, Some(id), None, previous);
+                let Some(update) = shared.profiles.update(&id) else {
+                    return shared.toast(tr_format!("Couldn't read the preset {}.", name), false);
+                };
+                shared.start_save(ed.text.clone(), &name, Some(id), None, previous, Some(update));
             }
-            _ => shared.start_save(ed.text.clone(), tr("Bindings"), None, None, previous),
+            _ => shared.start_save(ed.text.clone(), tr("Bindings"), None, None, previous, None),
         }
         self.saving = shared.busy();
     }
 
     pub(super) fn saved_for_close(&self, shared: &Shared) -> bool {
         let (Some(ed), Some(out)) = (&self.ed, &shared.last_outcome) else { return false };
-        if self.outside_change || !out.describe().1 {
+        if self.outside_change || out.preset_warning.is_some() || !out.describe().1 {
             return false;
         }
         // A live save may be complete even though [native] still differs from the live file.
@@ -2170,6 +2170,50 @@ mod save_sync {
         assert_eq!(s.pending().as_ref(), Some(&jump));
         assert_eq!(s.profiles.text(&id), Some(jump));
         fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_failed_live_save_cannot_replace_the_active_profile() {
+        for mode in ["backup", "rollback", "queue-race", "other-editor"] {
+            let (d, mut s, mut b) = fixture(&format!("profile-{mode}"));
+            let status = d.join(game::STATUS_FILE);
+            fs::write(&status, "loads 0\n").unwrap();
+            let ctx = s.ctx.clone();
+            s.tick(&ctx);
+            let id = s.profiles.create("Mine", OLD).unwrap().id;
+            s.settings.active_profile = id.clone();
+            if mode == "backup" {
+                fs::write(s.backups_dir(), "not a directory").unwrap();
+            }
+            b.save(&mut s);
+            let other = OLD.replace("Space", "H");
+            if mode != "backup" {
+                wait(|| fs::read_to_string(d.join("truekeys.ini")).ok().as_deref() == Some(LIVE));
+                if mode == "queue-race" {
+                    fs::write(d.join("pending.ini"), "another draft").unwrap();
+                }
+                if mode == "other-editor" {
+                    fs::write(d.join("profiles").join(format!("{id}.ini")), &other).unwrap();
+                }
+                let problems = usize::from(mode == "rollback");
+                fs::write(&status, format!("loads 1\nproblems {problems}\n")).unwrap();
+            }
+            wait(|| { s.tick(&ctx); !s.busy() });
+            b.sync(&mut s);
+            let out = s.last_outcome.as_ref().unwrap();
+            assert!(out.error.is_some() || out.rolled_back || mode == "other-editor", "{mode}");
+            assert_eq!(s.profiles.text(&id).as_deref(), Some(if mode == "other-editor" { &other[..] } else { OLD }), "{mode}");
+            assert_eq!(b.ed.as_ref().unwrap().text, NEW);
+            if mode == "queue-race" {
+                assert_eq!(fs::read_to_string(d.join("pending.ini")).unwrap(), "another draft");
+            }
+            if mode == "other-editor" {
+                assert!(out.preset_warning.is_some());
+                assert_eq!(s.pending().as_deref(), Some(NEW));
+            }
+            assert!(!b.saved_for_close(&s));
+            fs::remove_dir_all(d).unwrap();
+        }
     }
 
     #[test]
