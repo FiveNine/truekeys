@@ -1054,7 +1054,12 @@ pub fn extra_count(slot: &Slot) -> usize {
 /// A key's bindings in a state, to compare with the default ("changed" dot).
 pub fn slot_sig(slot: Option<&Slot>) -> String {
     let Some(s) = slot else { return String::new() };
-    s.controls.iter().map(|c| format!("{}|{}|{}", c.section.as_deref().unwrap_or("native"), c.id, c.words.join(" "))).collect::<Vec<_>>().join("\n")
+    s.controls.iter().map(|c| {
+        // A native row's line number identifies where to edit it. Inserting
+        // comments above that row should not mark it as a new binding.
+        let id = if c.id.starts_with("n:line:") { "n:line" } else { &c.id };
+        format!("{}|{}|{}", c.section.as_deref().unwrap_or("native"), id, c.words.join(" "))
+    }).collect::<Vec<_>>().join("\n")
 }
 
 // ---------- warnings ----------
@@ -1215,6 +1220,26 @@ mod tests {
 
     fn default_model() -> Model {
         Model::build(&Doc::parse(crate::editor::default_ini()))
+    }
+
+    #[test]
+    fn comments_do_not_mark_unrelated_keys_as_changed() {
+        let original = Doc::parse(crate::editor::default_ini());
+        let annotated = Doc::parse(&format!("# my keys\n{}", original.text()));
+        let (normal, edited) = (Model::build(&original), Model::build(&annotated));
+        let mut changed = Vec::new();
+        for state in STATES {
+            let (a, b) = (state_view(&normal, state), state_view(&edited, state));
+            for key in a.keys.keys() {
+                if slot_sig(a.keys.get(key)) != slot_sig(b.keys.get(key)) {
+                    changed.push((state.id, key.clone()));
+                }
+            }
+        }
+        assert!(changed.is_empty(), "{} false changes, first: {:?}", changed.len(), changed.first());
+        let moved = crate::editor::ops::swap_keys(&annotated, "foot", "R", "F11").unwrap().0;
+        assert!(crate::editor::ops::key_changed(&moved, &original, "foot", "R"));
+        assert!(crate::editor::ops::key_changed(&moved, &original, "foot", "F11"));
     }
 
     #[test]
