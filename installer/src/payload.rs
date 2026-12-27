@@ -13,8 +13,13 @@ pub const STANDIN_FILE: &str = "truekeys.dll";
 
 /// The stand-in DLL, read (or inflated) on first use.
 pub fn standin() -> Result<&'static [u8], String> {
-    static DLL: std::sync::OnceLock<Result<Vec<u8>, String>> = std::sync::OnceLock::new();
-    DLL.get_or_init(load).as_deref().map_err(Clone::clone)
+    // A retry may use a different language or a newly extracted matching DLL.
+    static DLL: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    if let Some(dll) = DLL.get() {
+        return Ok(dll);
+    }
+    let dll = load()?;
+    Ok(DLL.get_or_init(|| dll))
 }
 
 #[cfg(windows)]
