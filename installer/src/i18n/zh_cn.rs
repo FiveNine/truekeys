@@ -427,6 +427,7 @@ pub(super) fn text(en: &str) -> &str {
 
 // Format strings are literals, so rustc checks both languages with the same argument types.
 macro_rules! zh_format {
+    ("Tool aim cannot use {key}. Choose a free keyboard key or mouse button.") => { "“工具瞄准”无法使用 {key}。请选择空闲的键盘按键或鼠标按钮。" };
     ("Couldn't read the waiting bindings ({e}).") => { "无法读取待写入的键位（{e}）。" };
     ("Couldn't restore the previous bindings ({e}).") => { "无法还原之前的键位（{e}）。" };
     ("Couldn't save the waiting bindings ({e}).") => { "无法保存待写入的键位（{e}）。" };

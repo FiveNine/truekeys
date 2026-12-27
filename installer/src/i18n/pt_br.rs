@@ -719,6 +719,7 @@ pub(super) fn text(en: &str) -> &str {
 // Keep the English format arguments explicit. The UI can add a new diagnostic
 // before it has a translation, in which case it stays readable in English.
 macro_rules! pt_format {
+    ("Tool aim cannot use {key}. Choose a free keyboard key or mouse button.") => { "A mira de ferramentas não aceita {key}. Escolha uma tecla ou um botão do mouse livre." };
     ("Couldn't read the waiting bindings ({e}).") => { "Falha ao ler as atribuições pendentes ({e})." };
     ("Couldn't restore the previous bindings ({e}).") => { "Não foi possível restaurar as atribuições anteriores ({e})." };
     ("Couldn't save the waiting bindings ({e}).") => { "Falha ao salvar as atribuições pendentes ({e})." };

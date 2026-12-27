@@ -176,6 +176,11 @@ pub fn unbind(doc: &Doc, section: &str, key: &str) -> OpResult {
 /// An [options] or [mouse] value: edits the line, or adds one at the end of the section.
 pub fn set_option(doc: &Doc, section: &str, key: &str, value: &str) -> OpResult {
     let m = Model::build(doc);
+    if section == "options" && key == "aim_look_key" {
+        if let Some(e) = m.tool_aim_error(doc, value) {
+            return Err(e);
+        }
+    }
     let cur = if section == "mouse" { m.mouse.get(key) } else { m.options.get(key) };
     let mut d = doc.clone();
     if let Some(o) = cur {
@@ -1819,5 +1824,37 @@ mod add_action_tests {
         assert!(Model::build(&d2).issues.is_empty());
         assert!(add_action(&d, "foot", "Nope", "JUMP", AddTo::Native).is_err());
         assert!(add_action(&d, "foot", "J", "JUMP; rm", AddTo::Native).is_err());
+    }
+
+    #[test]
+    fn tool_aim_only_moves_to_keys_the_game_will_accept() {
+        let d = def();
+        let name = "aim_look_key";
+        for key in ["WheelUp", "wheeldown", "W", "Mouse2", "Mouse3", "LAlt", "Num8"] {
+            assert!(set_option(&d, "options", name, key).is_err(), "{key}");
+        }
+        for key in ["", "Mouse5", "I"] {
+            let (next, _) = set_option(&d, "options", name, key).unwrap();
+            assert_eq!(Model::build(&next).option(name), Some(key));
+        }
+    }
+
+    #[test]
+    fn tool_aim_follows_active_groups_and_final_key_overrides() {
+        let ini = "[options]\naim_look_key = U\n[groups]\n@A = key:O\n@A = key:J\n@B = @A\n[foot]\nC = @B\n";
+        let set = |text, k| set_option(&Doc::parse(text), "options", "aim_look_key", k);
+        assert!(set(ini, "O").is_err());
+        assert!(set(ini, "J").is_ok());
+        assert!(set(&format!("{ini}C = JUMP\n"), "O").is_ok());
+    }
+
+    #[test]
+    fn an_existing_tool_aim_conflict_is_reported_without_removing_the_binding() {
+        let d = Doc::parse("[options]\naim_look_key = O\n[foot]\nC = hold:key:O\n");
+        let m = Model::build(&d);
+        assert!(m.issues.iter().any(|(line, _)| *line == 1));
+        let (fixed, _) = set_option(&d, "options", "aim_look_key", "J").unwrap();
+        assert!(Model::build(&fixed).issues.is_empty());
+        assert_eq!(fixed.text(), d.text().replace("= O", "= J"));
     }
 }

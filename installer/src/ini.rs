@@ -281,7 +281,7 @@ fn separate_native(lines: &mut Vec<String>, start: usize, user: &[Section], base
 
 #[allow(dead_code)]
 #[path = "../../crates/controls/src/key_codes.rs"]
-mod codes;
+pub(crate) mod codes;
 
 // Only consider direct holds. A second layer, including one hidden in a group,
 // can mask the alias. The vehicle toggle and timed station changes are different.

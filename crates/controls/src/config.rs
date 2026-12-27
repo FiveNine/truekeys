@@ -687,19 +687,13 @@ impl Config {
         // An older or customized file can already use the suggested modifier. Do not
         // let holding a movement, grapple or pressure key switch camera modes.
         if let Some(key) = cfg.aim_look_key.take() {
-            // Map, menu and studio shortcuts are inactive while aiming on foot.
-            // Preserve the conflict guard if a custom profile also uses one as a layer or parent.
-            let reserved = cfg.keys_in(|s| {
-                !matches!(s.name.as_str(), "menu" | "map" | "photo")
-                    || cfg.sections.iter().any(|other| {
-                        other.parent.as_ref() == Some(&s.name) || other.binds.iter().flat_map(|(_, ts)| ts)
-                            .any(|t| matches!(&t.what, What::Layer(n) if n == &s.name))
-                    })
-            });
-            let used = cfg.overlay_key == Some(key) || reserved.contains(&key)
-                || cfg.sections.iter().flat_map(|s| &s.binds)
-                    .flat_map(|(_, targets)| targets).any(|t| matches!(t.what, What::Key(k) if k == key));
-            if !used {
+            let targets = || cfg.sections.iter().flat_map(|s| &s.binds).flat_map(|(_, targets)| targets);
+            let aliases = targets().filter_map(|t| if let What::Key(k) = t.what { Some(k) } else { None });
+            let reserved = cfg.global_keys().chain(cfg.overlay_key).chain(aliases);
+            let bound = cfg.sections.iter().filter(|s| s.binds.iter().any(|(k, _)| *k == key)).map(|s| s.name.as_str());
+            let linked = |name: &str| cfg.sections.iter().any(|s| s.parent.as_deref() == Some(name))
+                || targets().any(|t| matches!(&t.what, What::Layer(n) if n == name));
+            if key_codes::tool_key_free(key, reserved, bound, linked) {
                 cfg.aim_look_key = Some(key);
             } else {
                 notes.push(alloc::format!("aim_look_key: {} already bound, keeping its original function", key_name(key)));
@@ -1192,26 +1186,15 @@ impl Config {
             .unwrap_or(0x51)
     }
 
-    /// Every key named anywhere (the keys worth polling).
-    pub fn keys(&self) -> Vec<u16> {
-        self.keys_in(|_| true)
+    fn global_keys(&self) -> impl Iterator<Item = u16> + '_ {
+        [self.aim_key, self.plane_look_key, self.aim_look_key, self.pressure_key, self.mouse.arcade_fire_key]
+            .into_iter().flatten().chain(self.keybind.iter().map(|(_, c)| *c))
     }
 
-    fn keys_in(&self, include: impl Fn(&Section) -> bool) -> Vec<u16> {
-        let mut v: Vec<u16> = self.sections.iter().filter(|s| include(s))
-            .flat_map(|s| s.binds.iter().map(|(c, _)| *c)).collect();
-        if let Some(a) = self.aim_key {
-            v.push(a);
-        }
-        if let Some(l) = self.plane_look_key {
-            v.push(l);
-        }
-        v.extend(self.aim_look_key);
-        if let Some(p) = self.pressure_key {
-            v.push(p);
-        }
-        v.extend(self.mouse.arcade_fire_key);
-        v.extend(self.keybind.iter().map(|(_, c)| *c));
+    /// Every key named anywhere (the keys worth polling).
+    pub fn keys(&self) -> Vec<u16> {
+        let mut v: Vec<u16> = self.sections.iter().flat_map(|s| s.binds.iter().map(|(c, _)| *c))
+            .chain(self.global_keys()).collect();
         v.sort_unstable();
         v.dedup();
         v
