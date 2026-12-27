@@ -41,6 +41,11 @@ pub(super) fn text(en: &str) -> &str {
         "Aim layer" => "瞄准键位层",
         "Aiming" => "瞄准",
         "Use the numpad" => "使用小键盘",
+        "No numpad for vehicles" => "所有载具不用小键盘",
+        "Restore vehicle keys" => "还原载具按键",
+        "I/K for lean and the arm, IJKL for flight, [ and ] for targets. Keeps GTA flight and motorbike controls." => "I/K 控制倾斜和机械臂，IJKL 控制飞行，[ 和 ] 切换目标。保留 GTA 预设的飞行和摩托车按键。",
+        "Restore the numpad for vehicles. Keeps any aircraft already set to IJKL before the change." => "还原所有载具的数字小键盘设置。保留转换前已使用 IJKL 的机型。",
+        "Check the vehicle keys before saving. Changes to target selection take effect on the next game start." => "保存前请检查载具按键。切换目标的新按键下次启动游戏时生效。",
         "Use IJKL" => "使用 IJKL",
         "Only this aircraft. I/K for pitch, J/L for roll." => "仅修改当前飞行器。I/K 控制俯仰，J/L 控制横滚。",
         "Aircraft pitch down" => "飞行器低头",
@@ -515,6 +520,7 @@ macro_rules! zh_format {
     ("line {}: unknown action {w} (the game skips this word)") => { "第 {} 行：未知动作 {w}（游戏会跳过此项）" };
     ("line {}: unknown key \"{}\" (the game skips this line)") => { "第 {} 行：未知按键 {}（游戏会跳过此行）" };
     ("line {}: {e} (the game skips this word)") => { "第 {} 行：{e}（游戏会跳过此项）" };
+    ("Check {key} in [{section}]. A vehicle key is in use or customized. Nothing changed.") => { "请检查 [{section}] 的 {key}。载具按键已被占用或修改，未做更改。" };
     ("Check {num} and {letter}. A key is in use or the flight controls were customized. Nothing changed.") => { "请检查 {num} 和 {letter}。按键已占用或飞行操作已自定义，未做任何更改。" };
     ("no [{name}] section") => { "没有 [{name}] 配置段" };
     ("no [{section}] section in this file") => { "文件中没有 [{section}] 配置段" };

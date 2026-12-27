@@ -54,6 +54,11 @@ pub(super) fn text(en: &str) -> &str {
         "Aims down the sight (L3 while aiming)." => "Usa a mira da arma (L3 ao mirar).",
         "Aims the weapon (LT)." => "Mira com a arma.",
         "Use the numpad" => "Usar teclado numérico",
+        "No numpad for vehicles" => "Veículos sem numérico",
+        "Restore vehicle keys" => "Restaurar teclas de veículos",
+        "I/K for lean and the arm, IJKL for flight, [ and ] for targets. Keeps GTA flight and motorbike controls." => "I/K para inclinar e mover o braço, IJKL para voar e [ e ] para os alvos. Mantém o voo e a moto do GTA.",
+        "Restore the numpad for vehicles. Keeps any aircraft already set to IJKL before the change." => "Restaura o teclado numérico dos veículos. Mantém as aeronaves que já usavam IJKL antes da mudança.",
+        "Check the vehicle keys before saving. Changes to target selection take effect on the next game start." => "Confira as teclas dos veículos antes de salvar. A troca de alvos muda na próxima vez que iniciar o jogo.",
         "Use IJKL" => "Usar IJKL",
         "Only this aircraft. I/K for pitch, J/L for roll." => "Só para esta aeronave. I/K para arfagem e J/L para rolagem.",
         "Aircraft pitch down" => "Baixar o nariz da aeronave",
@@ -801,6 +806,7 @@ macro_rules! pt_format {
     ("line {}: unknown key \"{}\" (the game skips this line)") => { "linha {} com tecla desconhecida \"{}\". O jogo ignora essa linha" };
     ("line {}: {e} (the game skips this word)") => { "linha {} com erro {e}. O jogo ignora esse termo" };
     ("making {}: {e}") => { "erro ao criar {}. {e}" };
+    ("Check {key} in [{section}]. A vehicle key is in use or customized. Nothing changed.") => { "Confira {key} em [{section}]. Uma tecla de veículo está em uso ou foi alterada. Nada mudou." };
     ("Check {num} and {letter}. A key is in use or the flight controls were customized. Nothing changed.") => { "Confira {num} e {letter}. Uma tecla está em uso ou os controles de voo foram personalizados. Nada foi alterado." };
     ("no [{name}] section") => { "seção [{name}] ausente" };
     ("no [{section}] section in this file") => { "a seção [{section}] não existe neste arquivo" };
