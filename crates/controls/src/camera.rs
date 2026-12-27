@@ -156,8 +156,16 @@ pub fn set_focused(focused: bool) {
     let focused = focused && !crate::overlay::on();
     let was = RAW_FOCUSED.swap(focused, Ordering::Relaxed);
     if was && !focused {
-        RAW_DELTA.clear();
+        discard_motion();
+        // A window can lose and regain focus between two input frames.
+        FOCUS_LOST.store(true, Ordering::Release);
     }
+}
+
+/// Discard both pending look movement and the counts used to wake the keyboard.
+pub fn discard_motion() {
+    RAW_DELTA.clear();
+    MOVED.store(0, Ordering::Relaxed);
 }
 
 /// Returns `(state, thread_events)` where state is 0=idle, 1=starting, 2=active, 3=fallback.
@@ -355,8 +363,12 @@ pub fn add_counts(dx: i32, dy: i32) {
 /// the counts themselves: tells the step that the mouse is in use (device.rs).
 static MOVED: AtomicU32 = AtomicU32::new(0);
 
-pub fn take_moved() -> u32 {
-    MOVED.swap(0, Ordering::Relaxed)
+static FOCUS_LOST: AtomicBool = AtomicBool::new(false);
+
+/// Return motion since the last step and whether the wake interval was interrupted.
+pub fn take_moved() -> (u32, bool) {
+    let interrupted = FOCUS_LOST.swap(false, Ordering::Acquire);
+    (MOVED.swap(0, Ordering::Relaxed), interrupted)
 }
 
 /// Mouse counts since the last call.

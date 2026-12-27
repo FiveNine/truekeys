@@ -168,14 +168,14 @@ mod tests {
         let mut device = crate::device::Device::default();
         let pressure = 0.10;
         for now in (0..=4000).step_by(200) {
-            device.step(now, true, 0, false);
+            device.sample(now, true, true, (0, false), false);
             let value = pressure * pedal.step(now, !device.pad, &cfg, &chain, &gas);
             assert!((value - pressure * (0.2 + now as f32 / 5000.)).abs() < 1e-5);
             assert!(value <= pressure);
         }
-        assert!(device.step(4400, false, 0, true));
+        assert!(device.sample(4400, true, false, (0, false), true));
         assert_eq!(pedal.step(4400, !device.pad, &cfg, &chain, &[]), 1.0);
-        assert!(device.step(4500, true, 0, false));
+        assert!(device.sample(4500, true, true, (0, false), false));
         assert_eq!(pedal.step(4500, !device.pad, &cfg, &chain, &gas), 0.2);
         assert!(pedal.step(4700, true, &cfg, &chain, &gas) > 0.2);
 

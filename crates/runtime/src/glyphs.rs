@@ -149,6 +149,16 @@ struct State {
     logged_tokens: Vec<String>,
 }
 
+impl State {
+    fn replace_settings(&mut self, stamp: u64, cfg: Config) {
+        self.ini_stamp = stamp;
+        self.cfg = cfg;
+        // The same action and state can have a different key, or no key,
+        // after a reload. Drop both hits and misses from the old layout.
+        self.caps.clear();
+    }
+}
+
 static STATE: Lock<Option<State>> = Lock::new(None);
 static NEXT_REFRESH: AtomicU64 = AtomicU64::new(0);
 static FINDS: AtomicU32 = AtomicU32::new(0);
@@ -216,13 +226,12 @@ fn refresh(st: &mut State) {
     let stamp = fs::stamp(INI);
     let mut changed = false;
     if stamp != st.ini_stamp {
-        st.ini_stamp = stamp;
         if let Some(bytes) = fs::read(INI, 1 << 20) {
             let (cfg, notes) = Config::parse(&String::from_utf8_lossy(&bytes));
             // truekeys.log only with `log = on` (the run log follows the same setting).
             log::set_enabled(cfg.log || cfg.log_reads);
             log::line(format_args!("settings: {INI} read ({} problem lines)", notes.len()));
-            st.cfg = cfg;
+            st.replace_settings(stamp, cfg);
             changed = true;
         }
     }
@@ -1173,6 +1182,39 @@ unsafe extern "system" fn hint_pre_update(w: usize, b: usize) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reloading_bindings_invalidates_cached_keys_and_misses_in_every_state() {
+        let mut st = State {
+            cfg: Config::parse("[foot]\nJ = JUMP\n[car : -]\nG = JUMP\n").0,
+            ini_stamp: 1,
+            state: "foot",
+            on_map: false,
+            keycaps: keycap_codes(),
+            map: Vec::new(),
+            url: None,
+            logged_states: Vec::new(),
+            caps: Default::default(),
+            logged_tokens: Vec::new(),
+        };
+        let shown = |s: &mut State, action: &str| {
+            let id = keycap_for(s, action, &alloc::format!("INPUT_{action}"))?;
+            s.keycaps.get((id - icons::KEYCAP_BASE) as usize).copied()
+        };
+        let key = crate::config::key_code;
+        assert_eq!(shown(&mut st, "JUMP"), key("J"));
+        assert_eq!(shown(&mut st, "COVER"), None);
+        st.state = "car";
+        assert_eq!(shown(&mut st, "JUMP"), key("G"));
+        st.replace_settings(2, Config::parse("[foot]\nK = JUMP\nR = COVER\n[car : -]\nH = JUMP\n").0);
+        assert_eq!(shown(&mut st, "JUMP"), key("H"));
+        st.state = "foot";
+        assert_eq!(shown(&mut st, "JUMP"), key("K"));
+        assert_eq!(shown(&mut st, "COVER"), key("R"));
+        st.replace_settings(3, Config::parse("[foot]\nK =\n").0);
+        assert_eq!(shown(&mut st, "JUMP"), None);
+        assert_eq!(shown(&mut st, "COVER"), None);
+    }
 
     #[test]
     fn only_a_populated_visible_hint_refreshes_the_click_context() {
