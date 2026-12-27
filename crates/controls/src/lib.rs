@@ -1543,6 +1543,9 @@ mod game {
                 atm_amount = atm_amount_targets(k.atm_amount_keys).map(&mut remap_atm);
             }
             let (mut fresh, mut again) = (0u32, 0u32);
+            // Attaching the keyboard requires routing, but does not replace any
+            // binding source. Retrying it must not restart the prompt refresh.
+            let mut route_keyboard = false;
             // SAFETY: game functions at their checked addresses, called with the game's own
             // objects; every pointer is checked before it is followed, and a mapping is only
             // touched while it is in its action's current mapping array.
@@ -1581,7 +1584,7 @@ mod game {
                             k.log.line(&l);
                         }
                         k.kb_filtered = true;
-                        changed = true;
+                        route_keyboard = true;
                         let l = if again {
                             alloc::format!("KEYBIND keyboard device id {dev} attached again (the game had taken it off the player's mapper)")
                         } else {
@@ -1784,12 +1787,12 @@ mod game {
                 runtime::set_atm_hints(
                     [0, 1].map(|i| atm_amount[i] && is_bound(atm_amount_targets(k.atm_amount_keys)[i])),
                 );
-                if changed {
+                if changed || route_keyboard {
                     let mark: unsafe extern "system" fn(usize) = core::mem::transmute(base_now + MARK_ROUTING_DIRTY);
                     mark(base_now + MAPPER);
                     // ATM amount keys, hidden mappings and device hand-offs all change
                     // which sources the game's active prompts must be filed under.
-                    if update_listeners(base_now, k.installed.input, &mut k.relisten, true) {
+                    if changed && update_listeners(base_now, k.installed.input, &mut k.relisten, true) {
                         k.log.line("KEYBIND refreshing input listeners after source change");
                     }
                     let l = alloc::format!(
