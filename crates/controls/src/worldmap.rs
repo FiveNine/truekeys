@@ -196,11 +196,56 @@ pub fn exp(x: f32) -> f32 {
     e
 }
 
+/// Corroborate a fast absolute drag with one ordered pair from the foreground
+/// map. A second press, a missed edge or a resize leaves click handling alone.
+#[derive(Clone, Copy)]
+pub enum MapButtons {
+    Off,
+    Idle,
+    Down([i32; 2], [i32; 2]),
+    Pair([i32; 2], [i32; 2], [i32; 2]),
+    Mixed,
+}
+
+impl MapButtons {
+    pub fn edge(&mut self, up: bool, pos: isize, size: Option<[i32; 2]>) {
+        let [x, y] = [pos as i16 as i32, (pos >> 16) as i16 as i32];
+        let size = size.filter(|&[w, h]| (0..w).contains(&x) && (0..h).contains(&y));
+        *self = match (*self, up, size) {
+            (Self::Off, _, _) => Self::Off,
+            (Self::Idle, false, Some(s)) => Self::Down([x, y], s),
+            (Self::Down(a, s), true, Some(t)) if s == t => Self::Pair(a, [x, y], s),
+            _ => Self::Mixed,
+        };
+    }
+
+    pub fn sample(&mut self, active: bool, held: bool) -> Self {
+        if !active {
+            *self = Self::Off;
+        }
+        let result = *self;
+        if active && (!held || !matches!(result, Self::Down(..) | Self::Mixed)) {
+            *self = Self::Idle;
+        }
+        result
+    }
+
+    fn confirms(self, from: (f32, f32), to: (f32, f32)) -> bool {
+        let Self::Pair(a, b, [w, h]) = self else { return false };
+        // Both the Windows cursor and the scaled message coordinates round to pixels.
+        let at = |(x, y): (f32, f32), p: [i32; 2]| {
+            (x * w as f32 - p[0] as f32).abs() <= 2.0 && (y * h as f32 - p[1] as f32).abs() <= 2.0
+        };
+        a != b && at(from, a) && at(to, b)
+    }
+}
+
 /// A remote desktop can move the Windows cursor without sending any relative counts.
 /// Use just one source per frame. A newly visible cursor sets a baseline, not a drag.
 #[derive(Default)]
 pub struct MapPointer {
     absolute: Option<(i32, (f32, f32))>,
+    fast_from: Option<(f32, f32)>,
     client: Option<(f32, f32)>,
     down: bool,
     moved: f32,
@@ -213,6 +258,7 @@ impl MapPointer {
     pub fn sample_client(&mut self, down: bool, point: Option<(f32, f32, bool)>, sequence: i32, relative: bool,
                          clip: impl FnOnce() -> Option<[i32; 4]>) -> Option<(f32, f32)> {
         let previous = self.absolute.take();
+        let start = self.fast_from.take();
         let (x, y, visible) = point?;
         if visible {
             if clip().is_some_and(crate::confine::pinned) {
@@ -224,6 +270,11 @@ impl MapPointer {
             }
             let (last, from) = previous.unwrap_or((sequence, (x, y)));
             if last == sequence {
+                if self.down && start.is_some() && from == (x, y)
+                    && (down || clip().is_some_and(|r| !crate::confine::pinned(r)))
+                {
+                    self.fast_from = start;
+                }
                 // A quick move before the button went down must not count towards a drag.
                 self.absolute = Some((sequence, if down && !self.down { (x, y) } else { from }));
                 return None;
@@ -231,10 +282,30 @@ impl MapPointer {
             if crate::confine::pinned(clip()?) {
                 return None;
             }
+            if down && !self.down && from != (x, y) {
+                self.fast_from = Some(from);
+            }
             self.client = Some(from);
         }
         self.absolute = Some((sequence, (x, y)));
         Some((x, y))
+    }
+
+    /// A press and its first move may share a sample. Count that move only if
+    /// the actual down and up straddle it. Keep the usual slop and click route.
+    pub fn map_button(&mut self, down: bool, mut client: Option<(f32, f32)>, edges: MapButtons, slop: i32) -> bool {
+        if let (Some(from), Some((_, to))) = (self.fast_from, self.absolute) {
+            if (down || self.down) && edges.confirms(from, to) {
+                self.down = true;
+                self.client = Some(from);
+                client = Some(to);
+                self.fast_from = None;
+            }
+        }
+        if !down {
+            self.fast_from = None;
+        }
+        self.button(down, client, slop)
     }
 
     fn track(&mut self, dx: f32, dy: f32, slop: i32) {
@@ -658,6 +729,91 @@ mod tests {
         sample(10, true, 0.348);
         assert!(sample(10, false, 0.348));
         assert_eq!(super::DRAG_ON.load(super::Ordering::Acquire), 0);
+        super::clear();
+    }
+
+    #[test]
+    fn quick_drag_needs_matching_down_and_up_in_message_units() {
+        use super::{MapButtons, MapPointer, Ordering::Acquire, DRAG_FROM_X, DRAG_ON, DRAG_TO_X};
+        let _guard = CURSOR_TEST.lock().unwrap();
+        // The first sample with the button down already sees the end of the move.
+        // The two window messages can arrive in one step or straddle two steps.
+        for (a, b, w, h, x, y, single, drag) in [
+            (0.448, 0.632, 1264, 681, 566, 800, false, true),
+            (0.764, 0.553, 1264, 681, 966, 700, true, true),
+            (0.25, 0.50, 1920, 1080, 480, 960, true, true),
+            (0.25, 0.50, 1920, 1080, 960, 960, false, false), // moved before down
+            (0.25, 0.50, 1920, 1080, 480, 480, true, false), // moved after up
+            (0.25, 0.50, 1920, 1080, 480, 720, true, false), // different endpoint
+            (0.25, 0.26, 1920, 1080, 480, 499, false, false), // under the threshold
+        ] {
+            super::clear();
+            let mut p = MapPointer::default();
+            let mut m = MapButtons::Idle;
+            let mut step = |down, seq, x, edges| {
+                let sample = p.sample_client(down, Some((x, 0.5, false)), seq, false, || Some([0, 0, 1920, 1080]));
+                p.map_button(down, sample, edges, 30)
+            };
+            let at = |x: i32| ((h / 2) << 16 | x) as isize;
+            step(false, 4, a, m.sample(true, false));
+            m.edge(false, at(x), Some([w, h]));
+            if single { m.edge(true, at(y), Some([w, h])); }
+            assert!(!step(true, 5, b, m.sample(true, true)));
+            if !single { m.edge(true, at(y), Some([w, h])); }
+            assert_eq!(step(false, 5, b, m.sample(true, false)), !drag);
+            assert_eq!(DRAG_ON.load(Acquire) != 0, drag);
+            if drag {
+                assert!((f32::from_bits(DRAG_FROM_X.load(Acquire)) - a).abs() < 1e-5);
+                assert!((f32::from_bits(DRAG_TO_X.load(Acquire)) - b).abs() < 1e-5);
+            }
+        }
+        super::clear();
+    }
+
+    #[test]
+    fn quick_drag_rejects_missing_reversed_or_interrupted_messages() {
+        use super::MapButtons;
+        let size = Some([100, 100]);
+        let (down, up) = ((50 << 16) | 25, (50 << 16) | 75);
+        for mut m in [MapButtons::Off, MapButtons::Idle] {
+            m.edge(false, down, size);
+            assert!(!m.sample(true, true).confirms((0.25, 0.5), (0.75, 0.5)));
+            m.sample(false, false);
+            m.edge(true, up, size);
+            assert!(!m.sample(true, false).confirms((0.25, 0.5), (0.75, 0.5)));
+        }
+        for (first, pos, end_size) in [(true, down, size), (false, -1, size), (false, down, None), (false, down, Some([120, 100]))] {
+            let mut m = MapButtons::Idle;
+            m.edge(first, pos, size);
+            m.edge(true, up, end_size);
+            assert!(!m.sample(true, false).confirms((0.25, 0.5), (0.75, 0.5)));
+        }
+    }
+
+    #[test]
+    fn quick_drag_needs_new_absolute_motion_and_an_uninterrupted_release() {
+        use super::MapButtons;
+        let _guard = CURSOR_TEST.lock().unwrap();
+        let pair = MapButtons::Pair([25, 50], [75, 50], [100, 100]);
+        let free = Some([0, 0, 100, 100]);
+        for (seq, raw, position, release_clip) in [
+            (1, false, 0.75, free), // recenter without an absolute event
+            (2, true, 0.75, free),
+            (2, false, 0.5, free), // recentered before release
+            (2, false, 0.75, None),
+            (2, false, 0.75, Some([75, 50, 76, 51])),
+        ] {
+            super::clear();
+            let mut p = super::MapPointer::default();
+            let mut step = |held, x, seq, raw, clip, edges| {
+                let at = p.sample_client(held, Some((x, 0.5, false)), seq, raw, || clip);
+                p.map_button(held, at, edges, 30)
+            };
+            step(false, 0.25, 1, false, free, MapButtons::Idle);
+            step(true, 0.75, seq, raw, free, MapButtons::Idle);
+            assert!(step(false, position, seq, false, release_clip, pair));
+            assert_eq!(super::DRAG_ON.load(super::Ordering::Acquire), 0);
+        }
         super::clear();
     }
 

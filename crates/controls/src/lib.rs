@@ -816,6 +816,8 @@ mod game {
     static PRESSURE_ALT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
     static HOOKED_HWND: AtomicIsize = AtomicIsize::new(0);
     static OLD_WNDPROC: AtomicIsize = AtomicIsize::new(0);
+    use crate::worldmap::MapButtons;
+    static MAP_BUTTONS: host::lock::Lock<MapButtons> = host::lock::Lock::new(MapButtons::Off);
 
     unsafe extern "system" fn wheel_wndproc(hwnd: host::os::Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize {
         // The cursor: kept in the window, out while a menu is up, back when it closes (confine.rs);
@@ -832,6 +834,7 @@ mod game {
         if msg == host::os::WM_KILLFOCUS || (msg == host::os::WM_ACTIVATE && wparam & 0xFFFF == 0) {
             camera::set_focused(false);
             crate::discard_window_input(&WHEEL);
+            *MAP_BUTTONS.lock() = MapButtons::Off;
         } else if msg == host::os::WM_SETFOCUS || msg == host::os::WM_ACTIVATE {
             camera::set_focused(true);
         }
@@ -842,6 +845,17 @@ mod game {
             && HOOKED_HWND.load(Ordering::Acquire) == hwnd as isize && host::os::in_front(hwnd)
         {
             crate::confine::overlay_message(msg, wparam, lparam);
+        }
+        // A short drag can finish before the first map sample with Mouse1 down.
+        // The window messages only corroborate motion. They never press a key.
+        if matches!(msg, 0x0201..=0x0203) && !overlay && camera::window_focused()
+            && HOOKED_HWND.load(Ordering::Acquire) == hwnd as isize
+        {
+            let watch = !matches!(*MAP_BUTTONS.lock(), MapButtons::Off);
+            if watch && host::os::in_front(hwnd) {
+                let size = host::os::message_client_size(hwnd);
+                MAP_BUTTONS.lock().edge(msg == 0x0202, lparam, size);
+            }
         }
         if msg == camera::WM_INPUT && !overlay && camera::window_focused() {
             camera::on_main_window_raw_input(lparam);
@@ -2287,11 +2301,12 @@ mod game {
             if interrupted || pad_mode {
                 k.map_pointer = Default::default();
             }
+            let edges = MAP_BUTTONS.lock().sample(!interrupted && !pad_mode && !host::native::on(), button);
             if let Some(hwnd) = focus.filter(|_| !pad_mode) {
                 let absolute = camera::ABSOLUTE.load(Ordering::Relaxed);
                 let client = k.map_pointer.sample_client(button, host::os::cursor_in_client(hwnd),
                     absolute, moved.0 != 0, host::os::clip_now);
-                if k.map_pointer.button(button, client, k.cfg.map_click_slop) {
+                if k.map_pointer.map_button(button, client, edges, k.cfg.map_click_slop) {
                     map_click = Some(0x01);
                 }
             }
@@ -2299,6 +2314,7 @@ mod game {
         } else if k.map_open {
             k.map_pan_run = None;
             crate::worldmap::clear();
+            *MAP_BUTTONS.lock() = MapButtons::Off;
             k.map_pointer = Default::default();
         }
         k.map_open = on_map;
