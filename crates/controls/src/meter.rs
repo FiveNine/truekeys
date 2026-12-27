@@ -273,6 +273,14 @@ pub struct Toggle {
 }
 
 impl Toggle {
+    /// A new key must not inherit the old key's tap or an unfinished press.
+    /// The safe drill opens the meter independently of the key.
+    pub fn rebind(&mut self, old: Option<u16>, new: Option<u16>, drill: bool) {
+        if old != new && !drill {
+            self.set(false);
+        }
+    }
+
     /// Opens the meter as a tap would, or closes it.
     #[cfg_attr(test, allow(dead_code))]
     pub fn set(&mut self, open: bool) {
@@ -752,6 +760,29 @@ mod tests {
         t.step(false, true, 11100, 0);
         assert!(!t.step(false, false, 11200, 0));
         assert!(!t.step(false, true, 11300, 0));
+    }
+
+    #[test]
+    fn changing_the_pressure_key_releases_only_the_manual_meter() {
+        let mouse = crate::config::key_code("Mouse3");
+        let alt = crate::config::key_code("LAlt");
+        for new in [alt, None] {
+            let mut t = Toggle::default();
+            t.step(true, true, 0, 0);
+            assert!(t.step(false, true, 36, 0));
+            t.rebind(mouse, mouse, false);
+            assert!(t.step(false, true, 100, 0));
+            t.rebind(mouse, new, false);
+            assert!(!t.step(false, true, 120, 0));
+            // Changing the binding mid-press is not a tap of the new key.
+            t.step(true, true, 200, 0);
+            t.rebind(mouse, new, false);
+            assert!(!t.step(false, true, 230, 0));
+
+            t.set(true);
+            t.rebind(mouse, new, true);
+            assert!(t.step(false, true, 300, 0));
+        }
     }
 
     #[test]

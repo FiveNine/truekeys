@@ -1025,6 +1025,7 @@ mod game {
             self.keys = cfg.keys();
             self.grate.available = crate::grate::available(&cfg, &self.keys);
             self.tap_hold.clear();
+            self.pressure_toggle.rebind(self.cfg.pressure_key, cfg.pressure_key, self.rings_opened);
             self.interaction_presses.reload(&cfg);
             runtime::INTERACTIONS.configure(&cfg, &self.hashes);
             self.map_pan_keys = cfg.map_pan_keys();
