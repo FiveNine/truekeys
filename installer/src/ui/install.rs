@@ -23,7 +23,8 @@ pub fn describe(s: &Status) -> (String, bool) {
         (false, false) => "",
     };
     match s.loader {
-        Loader::Truekeys { current: true } => (tr_format!("truekeys is installed and up to date ({game}).{pengvin}", game = game, pengvin = pengvin), true),
+        Loader::Truekeys { .. } if s.up_to_date() => (tr_format!("truekeys is installed and up to date ({game}).{pengvin}", game = game, pengvin = pengvin), true),
+        Loader::Truekeys { current: true } => (tr_format!("Update truekeys to restore the matching key icons ({game}).{pengvin}", game = game, pengvin = pengvin), true),
         Loader::Truekeys { current: false } => (tr_format!("An older truekeys is installed ({game}). Update to this version.{pengvin}", game = game, pengvin = pengvin), true),
         Loader::Original => (tr_format!("Supported game found ({game}). Ready to install.", game = game), true),
         Loader::Missing if s.original_kept => (tr_format!("Supported game found ({game}). Ready to install.", game = game), true),

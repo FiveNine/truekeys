@@ -801,12 +801,12 @@ mod game {
             crate::confine::after(hwnd, msg);
             return 1;
         }
-        if msg == host::os::WM_ACTIVATE {
-            camera::set_focused((wparam & 0xFFFF) != 0);
-        } else if msg == host::os::WM_SETFOCUS {
-            camera::set_focused(true);
-        } else if msg == host::os::WM_KILLFOCUS {
+        if msg == host::os::WM_KILLFOCUS || (msg == host::os::WM_ACTIVATE && wparam & 0xFFFF == 0) {
+            // The window can be back in front before the next step consumes this sample.
+            WHEEL.store(0, Ordering::Relaxed);
             camera::set_focused(false);
+        } else if msg == host::os::WM_SETFOCUS || msg == host::os::WM_ACTIVATE {
+            camera::set_focused(true);
         }
         // The raw-input thread sleeps during overlay mode. Only the original foreground
         // game window may latch an exit tap, never an unrelated window of this process.
@@ -966,7 +966,6 @@ mod game {
             if !force && stamp == self.cfg_stamp {
                 return;
             }
-            self.cfg_stamp = stamp;
             let text = match sys::read_file(&path, 1 << 20) {
                 Some(b) => String::from_utf8_lossy(&b).into_owned(),
                 None => {
@@ -974,6 +973,8 @@ mod game {
                     return;
                 }
             };
+            // A short-lived read failure should retry the same file on the next check.
+            self.cfg_stamp = stamp;
             let (mut cfg, notes) = Config::parse(&text);
             self.log.set_enabled(cfg.log || cfg.log_reads);
             for n in &notes {
@@ -1015,6 +1016,7 @@ mod game {
             self.keys = cfg.keys();
             self.grate.available = crate::grate::available(&cfg, &self.keys);
             self.tap_hold.clear();
+            self.pressure_toggle.rebind(self.cfg.pressure_key, cfg.pressure_key, self.rings_opened);
             self.interaction_presses.reload(&cfg);
             runtime::INTERACTIONS.configure(&cfg, &self.hashes);
             self.map_pan_keys = cfg.map_pan_keys();
@@ -1994,7 +1996,8 @@ mod game {
         // Discard clicks, motion and wheel input from the last frame owned by the overlay.
         let presses = if was_overlay { 0 } else { presses };
         if was_overlay && !overlay {
-            let _ = camera::take();
+            // A native host polled the overlay's last motion before the switch.
+            camera::discard_motion();
         }
         let focus = window.filter(|_| !overlay);
         camera::set_focused(focus.is_some());
@@ -2008,7 +2011,7 @@ mod game {
         // stays up for a gap before the next, and at most 2 notches wait (a fast spin is 1-2
         // steps, not a jump through the whole list).
         let wheel_sample = WHEEL.swap(0, Ordering::Relaxed);
-        let wheel_sample = if was_overlay || overlay { 0 } else { wheel_sample };
+        let wheel_sample = if was_overlay || focus.is_none() { 0 } else { wheel_sample };
         let wheel_delta = (wheel_sample >> 32) as i32;
         let wheel = wheel_sample as i32;
         let wheel_pending = k.wheel_queue != 0 || now < k.wheel_next;
@@ -2078,6 +2081,12 @@ mod game {
         // lists then change between two updates, never inside one.
         let pad_seen = hooks::take_host_pad_seen();
         let moved = camera::take_moved();
+        let interrupted = focus.is_none() || moved.1;
+        // A queued notch from before the focus change must not wake the keyboard
+        // or change weapons on return. Keep a new foreground notch.
+        if wheel_pending && interrupted {
+            crate::discard_old_wheel(wheel, &mut held, &mut k.wheel_queue, &mut k.wheel_until, &mut k.wheel_next);
+        }
         let spare = |c: usize| (0x7C..=0x87).contains(&c);
         let keys_down = wheel != 0
             || held.iter().any(|&c| !spare(usize::from(c)))
@@ -2093,7 +2102,7 @@ mod game {
             k.log.line("DEVICE host_pad = auto needs the pad hooks, the input update hook and the supported build's listener registry, which are not all there: the host's pad is ignored");
         }
         let switched = if auto && auto_ok {
-            k.device.step(now, keys_down, moved, pad_seen && focus.is_some())
+            k.device.sample(now, focus.is_some(), keys_down, moved, pad_seen)
         } else {
             k.device.reset()
         };
@@ -2243,8 +2252,8 @@ mod game {
                 k.map_dragging = false;
             }
             if !button && k.map_button {
-                // Released: a click if it didn't drag; either way the drag is over.
-                if !k.map_dragging {
+                // Losing the mouse to another window, overlay or device is not a click.
+                if !k.map_dragging && !interrupted && !pad_mode {
                     map_click = Some(0x01);
                 }
                 k.map_dragging = false;

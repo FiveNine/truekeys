@@ -136,6 +136,7 @@ struct State {
     cfg: Config,
     ini_stamp: u64,
     state: &'static str,
+    on_map: bool,
     keycaps: Vec<u16>,
     /// (Xbox icon number, keycap icon number) for `state`.
     map: Vec<(u32, u32)>,
@@ -146,6 +147,16 @@ struct State {
     caps: alloc::collections::BTreeMap<(String, &'static str), Option<u32>>,
     /// Tokens logged once.
     logged_tokens: Vec<String>,
+}
+
+impl State {
+    fn replace_settings(&mut self, stamp: u64, cfg: Config) {
+        self.ini_stamp = stamp;
+        self.cfg = cfg;
+        // The same action and state can have a different key, or no key,
+        // after a reload. Drop both hits and misses from the old layout.
+        self.caps.clear();
+    }
 }
 
 static STATE: Lock<Option<State>> = Lock::new(None);
@@ -215,23 +226,24 @@ fn refresh(st: &mut State) {
     let stamp = fs::stamp(INI);
     let mut changed = false;
     if stamp != st.ini_stamp {
-        st.ini_stamp = stamp;
         if let Some(bytes) = fs::read(INI, 1 << 20) {
             let (cfg, notes) = Config::parse(&String::from_utf8_lossy(&bytes));
             // truekeys.log only with `log = on` (the run log follows the same setting).
             log::set_enabled(cfg.log || cfg.log_reads);
             log::line(format_args!("settings: {INI} read ({} problem lines)", notes.len()));
-            st.cfg = cfg;
-            set_walk_stick_icons(st);
+            st.replace_settings(stamp, cfg);
             changed = true;
         }
     }
     let base = game_base();
     // SAFETY: the supported image; the reads the controls make every frame.
     let state = unsafe { player_state(base, &st.cfg) };
-    if state != st.state || changed {
+    let on_map = state == "menu" && truekeys_controls::runtime::layer_on("map");
+    if state != st.state || st.on_map != on_map || changed {
         st.state = state;
+        st.on_map = on_map;
         st.map = icons::icon_map(&st.cfg, state, &st.keycaps);
+        set_walk_stick_icons(st);
         if !st.logged_states.contains(&state) {
             st.logged_states.push(state);
             let mut line = String::new();
@@ -326,6 +338,7 @@ pub unsafe fn install(base: usize) {
         cfg: Config::parse("").0,
         ini_stamp: 0,
         state: "menu",
+        on_map: false,
         keycaps: keycap_codes(),
         map: Vec::new(),
         url: None,
@@ -343,13 +356,13 @@ pub unsafe fn install(base: usize) {
             PAD_PICTURES.store(lib.windows(class.len()).any(|w| w == class.as_bytes()), Ordering::Relaxed);
             let class = alloc::format!("Main_Button_{}", icons::ZQSD_BASE + 12);
             ZQSD_PICTURES.store(lib.windows(class.len()).any(|w| w == class.as_bytes()), Ordering::Relaxed);
+            DVORAK_PICTURES.store(icons::has_dvorak_sticks(lib), Ordering::Relaxed);
             log::line(format_args!("library: {LIBRARY} loaded ({} bytes), {} keycaps", lib.len(), st.keycaps.len()));
         }
         Some(_) => log::line(format_args!("library: {LIBRARY} is not a movie; the game's is used")),
         None => log::line(format_args!("library: no {LIBRARY}; the game's is used")),
     }
     refresh(&mut st);
-    set_walk_stick_icons(&st);
     *STATE.lock() = Some(st);
     let a = hook::redirect(base, UI_FIND_CALL, UI_FIND, ui_find as *const () as usize);
     let b = hook::redirect(base, ICON_LIST_CALL, ICON_LIST, icon_list as *const () as usize);
@@ -534,21 +547,44 @@ static PAD_PICTURES: core::sync::atomic::AtomicBool = core::sync::atomic::Atomic
 
 /// The library loaded has the Z Q S D stick pictures and Z + wheel (icons::ZQSD_BASE, EXTRA 2010).
 static ZQSD_PICTURES: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// The loaded library includes all five Dvorak combinations.
+static DVORAK_PICTURES: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 /// What each left-stick icon with keys on it shows for the player's walk keys (icons::walk_sticks
-/// order; 0: the game's number), worked out when the settings are read.
+/// order; 0: the game's number), refreshed with the button map.
 static WALK_STICK_ICONS: [AtomicU32; 9] = [const { AtomicU32::new(0) }; 9];
 
-fn set_walk_stick_icons(st: &State) {
-    let walk = st.cfg.walk_keys();
+/// Menus have their own native navigation keys. Use the same keys as their
+/// one-way prompts. On the world map the controls pan with the walk keys instead.
+fn stick_keys(st: &mut State) -> [Option<u16>; 4] {
+    if st.state != "menu" {
+        return st.cfg.walk_keys();
+    }
+    let mut keys = if st.on_map { st.cfg.map_pan_keys() } else { st.cfg.walk_keys() };
+    for (button, icon) in &mut st.map {
+        let Some(i) = icons::walk_sticks()[..4].iter().position(|n| n == button) else { continue };
+        if st.on_map {
+            if let Some(index) = keys[i].and_then(|key| st.keycaps.iter().position(|&k| k == key)) {
+                *icon = icons::KEYCAP_BASE + index as u32;
+            }
+        } else if let Some(&key) = icon.checked_sub(icons::KEYCAP_BASE).and_then(|idx| st.keycaps.get(idx as usize)) {
+            keys[i] = Some(key);
+        }
+    }
+    keys
+}
+
+fn set_walk_stick_icons(st: &mut State) {
+    let walk = stick_keys(st);
     let zqsd = ZQSD_PICTURES.load(Ordering::Relaxed);
+    let dvorak = DVORAK_PICTURES.load(Ordering::Relaxed);
     for (slot, n) in WALK_STICK_ICONS.iter().zip(icons::walk_sticks()) {
-        let to = icons::walk_stick_icon(n, walk, &st.keycaps, zqsd);
+        let to = icons::walk_stick_icon(n, walk, &st.keycaps, zqsd, dvorak);
         slot.store(if to == n { 0 } else { to }, Ordering::Relaxed);
     }
 }
 
 /// The picture for a game icon number while the keyboard is in use: a left-stick icon shows the
-/// player's walk keys (W A S D in the library, Z Q S D on AZERTY).
+/// player's walk keys, including the combined AZERTY and Dvorak pictures.
 fn kbm_icon(icon: u32) -> u32 {
     icons::walk_sticks()
         .iter()
@@ -1148,6 +1184,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reloading_bindings_invalidates_cached_keys_and_misses_in_every_state() {
+        let mut st = State {
+            cfg: Config::parse("[foot]\nJ = JUMP\n[car : -]\nG = JUMP\n").0,
+            ini_stamp: 1,
+            state: "foot",
+            on_map: false,
+            keycaps: keycap_codes(),
+            map: Vec::new(),
+            url: None,
+            logged_states: Vec::new(),
+            caps: Default::default(),
+            logged_tokens: Vec::new(),
+        };
+        let shown = |s: &mut State, action: &str| {
+            let id = keycap_for(s, action, &alloc::format!("INPUT_{action}"))?;
+            s.keycaps.get((id - icons::KEYCAP_BASE) as usize).copied()
+        };
+        let key = crate::config::key_code;
+        assert_eq!(shown(&mut st, "JUMP"), key("J"));
+        assert_eq!(shown(&mut st, "COVER"), None);
+        st.state = "car";
+        assert_eq!(shown(&mut st, "JUMP"), key("G"));
+        st.replace_settings(2, Config::parse("[foot]\nK = JUMP\nR = COVER\n[car : -]\nH = JUMP\n").0);
+        assert_eq!(shown(&mut st, "JUMP"), key("H"));
+        st.state = "foot";
+        assert_eq!(shown(&mut st, "JUMP"), key("K"));
+        assert_eq!(shown(&mut st, "COVER"), key("R"));
+        st.replace_settings(3, Config::parse("[foot]\nK =\n").0);
+        assert_eq!(shown(&mut st, "JUMP"), None);
+        assert_eq!(shown(&mut st, "COVER"), None);
+    }
+
+    #[test]
     fn only_a_populated_visible_hint_refreshes_the_click_context() {
         assert!(visible_hint(0, 1, 1));
         assert!(!visible_hint(0x400, 1, 1));
@@ -1173,6 +1242,34 @@ mod tests {
             let h = action_hash(id).unwrap();
             assert_eq!(h, hash(&alloc::format!("INPUT_{name}")));
             assert_eq!(action_by_hash(h).as_deref(), Some(name));
+        }
+    }
+
+    #[test]
+    fn menu_directions_and_map_pan_can_use_different_keys() {
+        let (cfg, notes) = Config::parse(
+            "[native]\nW = FRONTEND_NAV_UP\nS = FRONTEND_NAV_DOWN\nA = FRONTEND_NAV_LEFT\nD = FRONTEND_NAV_RIGHT\n\
+             [foot]\nComma = MOVE_UD*-1\nO = MOVE_UD\nA = MOVE_LR*-1\nE = MOVE_LR\n[menu : -]\n[map]\n",
+        );
+        assert!(notes.is_empty(), "{notes:?}");
+        let mut st = State {
+            cfg, state: "menu", on_map: false, keycaps: keycap_codes(), ini_stamp: 0,
+            url: None, map: Vec::new(), logged_states: Vec::new(), caps: Default::default(), logged_tokens: Vec::new(),
+        };
+        let walk = [0xBC, 0x4F, 0x41, 0x45].map(Some);
+        let menu = [0x57, 0x53, 0x41, 0x44].map(Some);
+        for (state, on_map, expected) in [("foot", false, walk), ("menu", false, menu), ("menu", true, walk), ("menu", false, menu)] {
+            st.state = state;
+            st.on_map = on_map;
+            st.map = icons::icon_map(&st.cfg, state, &st.keycaps);
+            let keys = stick_keys(&mut st);
+            assert_eq!(keys, expected, "{state} map={on_map}");
+            for (i, icon) in [12, 13, 14, 15].into_iter().enumerate() {
+                if let Some(&(_, cap)) = st.map.iter().find(|&&(from, _)| from == icon) {
+                    assert_eq!(Some(st.keycaps[(cap - icons::KEYCAP_BASE) as usize]), keys[i]);
+                }
+            }
+            assert_eq!(icons::walk_stick_icon(17, keys, &st.keycaps, true, true), if keys == walk { 6017 } else { 17 });
         }
     }
 

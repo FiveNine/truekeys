@@ -29,9 +29,19 @@ pub struct Device {
 }
 
 impl Device {
+    /// Ignore stale keyboard and mouse input while unfocused. Movement on opposite sides
+    /// of a focus change never adds up to a wake, even if no input frame ran in between.
+    pub fn sample(&mut self, now: u64, focused: bool, keys: bool, (mouse, interrupted): (u32, bool), pad: bool) -> bool {
+        if interrupted || !focused {
+            self.wake = 0;
+            self.wake_from = now;
+        }
+        focused && self.step(now, keys, mouse, pad)
+    }
+
     /// One step: `keys` a key or mouse button is down (or a wheel notch came), `mouse` the counts
     /// the mouse moved, `pad` the host wrote pad input. Returns whether the device changed.
-    pub fn step(&mut self, now: u64, keys: bool, mouse: u32, pad: bool) -> bool {
+    fn step(&mut self, now: u64, keys: bool, mouse: u32, pad: bool) -> bool {
         let was = self.pad;
         let moved = if !self.pad {
             mouse > 0
@@ -89,6 +99,25 @@ mod tests {
         assert_eq!(told, 5);
         // A routing that is never rebuilt doesn't keep it going for ever.
         assert_eq!((0..100).fold(30, |l, _| relisten_left(l, true)), 0);
+    }
+
+    #[test]
+    fn focus_loss_keeps_the_same_device_and_discards_partial_motion() {
+        let mut d = Device::default();
+        assert!(!d.sample(1000, false, false, (0, true), true));
+        assert!(!d.pad);
+        assert!(d.sample(1010, true, false, (0, false), true));
+        assert!(!d.sample(1020, true, false, (30, false), false));
+        assert!(!d.sample(1030, false, true, (80, true), false));
+        assert!(!d.sample(1040, true, false, (12, false), false));
+        assert!(d.pad);
+        // Focus changed between frames. New motion counts, old motion is gone.
+        assert!(!d.sample(1050, true, false, (30, true), false));
+        assert!(d.sample(1060, true, false, (10, false), false));
+        assert!(!d.pad);
+        assert!(!d.sample(1459, true, false, (0, false), true));
+        assert!(d.sample(1460, true, false, (0, false), true));
+        assert!(d.sample(1470, true, true, (0, true), false));
     }
 
     #[test]
