@@ -152,10 +152,12 @@ impl Shared {
             self.toast(warning.clone(), false);
         }
         if out.error.is_none() && !out.rolled_back && self.settings.game_folder.trim() == folder {
-            if let Some(id) = profile {
+            // A routine save or a deferred native write has no settings to change.
+            // Another editor may have selected a new game while this one was waiting.
+            if let Some(id) = profile.filter(|id| *id != self.settings.active_profile) {
                 self.settings.active_profile = id;
+                self.save_settings();
             }
-            self.save_settings();
         }
         self.ini_generation += 1;
         self.last_outcome = Some(out);
