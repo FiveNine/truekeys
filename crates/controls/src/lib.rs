@@ -102,18 +102,34 @@ fn changing_page_preserves_only_the_new_wheel_sample() {
     }
 }
 
-/// The third field of a key's entry in a native binding, from the entry it replaces
-/// (`source`, `third`). A stick half's entry (sources 0x3010-0x3013) carries its half in the
-/// low byte: 1 = the stick's negative half (GAME_MENU_STICK_LEFT / _UP, SHOP_MENU_STICK_LEFT,
-/// FRONTEND_NAV_LEFT / _UP's stick mapping), 0 = the positive one. A key only reads 0 or +1,
-/// so with the negative half kept it never counts as pressed: A did nothing where only the
-/// stick's left is read (the car shop's wheel kits 1/5, 2/5), W nothing where only its up
-/// is, while D and S (positive halves) worked. A key takes the positive half.
-fn key_entry_flags(source: u32, third: u32) -> u32 {
-    if (0x3010..=0x3013).contains(&source) && third & 0xFF == 1 {
-        third & 0xFFFF_FF00
+/// A key only sends 0 or +1. A menu action that read the negative half of a
+/// stick (up or left) must accept the positive half when rebound to a key.
+/// Keep combinations and full axes intact. Explicit signed bindings use
+/// their own conversion and the real pad keeps the original entry.
+fn key_entry_flags([source, other, flags]: [u32; 3], count: usize) -> u32 {
+    if count == 1 && other == 0xF000 && (0x3010..=0x3013).contains(&source) && flags & 0xFF == 1 {
+        flags & 0xFFFF_FF00
     } else {
-        third
+        flags
+    }
+}
+
+#[test]
+fn native_menu_keys_accept_up_and_left_without_changing_combos_or_full_axes() {
+    // GAME_MENU_STICK_UP, SHOP_MENU_STICK_LEFT, and the stick mapping
+    // of FRONTEND_NAV_UP from a dump of the game's original bindings.
+    for (source, flags) in [(0x3011, 0x9dc01), (0x3010, 0x83601), (0x3011, 0x87201)] {
+        assert_eq!(key_entry_flags([source, 0xF000, flags], 1), flags - 1);
+    }
+    for (entry, count) in [
+        ([0x3010, 0xF000, 1], 2), // GAME_MENU_TAB_LEFT_ALT
+        ([0x3011, 0x3008, 1], 1),
+        ([0x3011, 0xF000, 0xbdc00], 1), // down
+        ([0x3012, 0xF000, 0x88802], 1), // full right-stick axis
+        ([0x3014, 0xF000, 1], 1),
+        ([0x26, 0xF000, 1], 1),
+    ] {
+        assert_eq!(key_entry_flags(entry, count), entry[2]);
     }
 }
 
@@ -1579,7 +1595,7 @@ mod game {
                             for i in 0..count {
                                 let e = ((entries + 12 * i) as *const [u32; 3]).read_unaligned();
                                 let kc = if i > 0 { second.unwrap_or(key) } else { key };
-                                ((list + 0x10 + 12 * i) as *mut [u32; 3]).write_unaligned([u32::from(kc), 0xF000, super::key_entry_flags(e[0], e[2])]);
+                                ((list + 0x10 + 12 * i) as *mut [u32; 3]).write_unaligned([u32::from(kc), 0xF000, super::key_entry_flags(e, count)]);
                             }
                             adopt(&mut k.own_lists, k.lists_pad, list, cur, entries, count);
                             ((m + 0x10) as *mut usize).write_unaligned(list);
