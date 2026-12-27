@@ -28,6 +28,30 @@ fn involved(section: &str, key: &str) -> bool {
     }
 }
 
+// Restoring one key can change every vehicle or expose the shared
+// lean behind a local pitch, arm or motorbike binding. Only check the
+// full layout on a reset, never while drawing the vehicle buttons.
+pub(super) fn check_reset(doc: &Doc, m: &Model, stock: &Model, page: &str, key: &str) -> Result<(), String> {
+    if !matches!(page, "car" | "motorbike" | "bicycle" | "boat" | "passenger" | "plane" | "heli") || !involved(page, key) {
+        return Ok(());
+    }
+    let (Some(now), Some(before)) = (m.section("vehicle"), stock.section("vehicle")) else { return Ok(()) };
+    let lean = |k: &str| matches!(k, "Num8" | "Num5" | "I" | "K");
+    let paired = [("Num8", "I"), ("Num5", "K")].iter().all(|&(num, letter)| {
+        before.binds.iter().any(|d| d.key == num && !d.words.is_empty()
+            && now.binds.iter().any(|b| b.key == letter && b.words == d.words))
+    });
+    if !paired || now.binds.iter().filter(|b| lean(&b.key)).count() != 2 {
+        return Ok(());
+    }
+    if compact(m) && switch(doc).is_ok() {
+        return Err(tr("This key is shared across vehicles. Use Restore vehicle keys to reset the group together.").into());
+    }
+    // A later edit may have hidden the button or made the layout ambiguous.
+    if lean(key) { return Err(conflict("vehicle", key)); }
+    Ok(())
+}
+
 fn rows(m: &Model) -> Vec<(&str, &str, &[String], usize)> {
     let native = m.native.iter().map(|b| ("native", b.key.as_str(), b.words.as_slice(), b.idx));
     let sections = m.sections.iter().flat_map(|s| s.binds.iter().map(|b| (s.name.as_str(), b.key.as_str(), b.words.as_slice(), b.idx)));
@@ -146,6 +170,21 @@ mod tests {
     }
 
     #[test]
+    fn a_repeated_pitch_group_follows_the_first_definition() {
+        let stock = default_ini();
+        for first in [true, false] {
+            let extra = "[groups]\n@pitch_down = VEH_HORN\n";
+            let src = if first { format!("{extra}{stock}") } else { format!("{stock}\n{extra}") };
+            let doc = Doc::parse(&src);
+            let pitch = Model::build(&doc).expand_words(&["@PITCH_DOWN".into()]);
+            assert_eq!(pitch == ["VEH_HORN"], first);
+            assert_eq!(switch_flight_keys(&doc, state("plane").unwrap()).is_err(), first);
+            assert_eq!(switch(&doc).is_err(), first);
+            assert_eq!(doc.text(), src);
+        }
+    }
+
+    #[test]
     fn shared_vehicle_keys_round_trip_on_both_presets() {
         let stock = Doc::parse(default_ini());
         let gta = apply("gta", &stock, &stock).unwrap().doc;
@@ -190,6 +229,52 @@ mod tests {
             let manual = before.text().replace("J = @ROLL_LEFT", "Num4 =\r\nJ = @ROLL_LEFT")
                 .replace("L = @ROLL_RIGHT", "Num6 =\r\nL = @ROLL_RIGHT");
             changed(&Doc::parse(&manual));
+        }
+    }
+
+    #[test]
+    fn compact_vehicle_resets_must_keep_the_shared_keys_together() {
+        use crate::editor::ops::{key_changed, reset_key, swap_keys};
+        let stock = Doc::parse(default_ini());
+        for original in [stock.clone(), apply("gta", &stock, &stock).unwrap().doc] {
+            let compact = switch(&original).unwrap().0.text();
+            let saved = Doc::parse(&compact);
+            for (page, key) in [("bicycle", "Num8"), ("boat", "K"), ("plane", "I"), ("car", "Num5"),
+                ("motorbike", "I"), ("heli", "LBracket")] {
+                assert!(key_changed(&saved, &stock, page, key));
+                assert!(reset_key(&saved, &stock, page, key).is_err(), "{page} {key}");
+            }
+            assert_eq!(saved.text(), compact);
+            let moved = swap_keys(&saved, "car", "A", "F11").unwrap().0;
+            let reset = reset_key(&moved, &stock, "car", "A").unwrap().0;
+            assert_eq!(switch(&reset).unwrap().0.text(), original.text());
+        }
+        let plane = switch_flight_keys(&stock, state("plane").unwrap()).unwrap().0;
+        let reset = reset_key(&plane, &stock, "plane", "Num8").unwrap().0;
+        assert!(!key_changed(&reset, &stock, "plane", "Num8"));
+        assert!(!key_changed(&reset, &stock, "plane", "I"));
+    }
+
+    #[test]
+    fn vehicle_reset_only_recommends_a_working_restore() {
+        use crate::editor::ops::{key_changed, reset_key, set_bind, swap_keys};
+        let stock = Doc::parse(default_ini());
+        let mut manual = stock.clone();
+        let m = Model::build(&stock);
+        let lean = m.section("vehicle").unwrap().binds.iter().find(|b| b.key == "Num8").unwrap();
+        manual.edit_bind(lean.idx, Some("J"), None).unwrap();
+        let custom = set_bind(&manual, "plane", "LBracket", "VEH_FLY_ATTACK_CAMERA").unwrap().0;
+        assert!(key_changed(&custom, &stock, "plane", "LBracket"));
+        assert_eq!(reset_key(&custom, &stock, "plane", "LBracket").unwrap().0.text(), manual.text());
+
+        let saved = switch(&stock).unwrap().0;
+        let reset = |d: &Doc| reset_key(d, &stock, "bicycle", "Num8").unwrap_err();
+        assert!(reset(&saved).contains(tr("Restore vehicle keys")));
+        for key in ["LBracket", "RBracket"] {
+            let edited = swap_keys(&saved, "plane", key, "F11").unwrap().0;
+            assert_eq!(compact(&Model::build(&edited)), key == "RBracket");
+            assert!(switch(&edited).is_err());
+            assert!(!reset(&edited).contains(tr("Restore vehicle keys")));
         }
     }
 

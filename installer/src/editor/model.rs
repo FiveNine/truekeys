@@ -341,7 +341,9 @@ impl Model {
         for s in secs.iter().filter(|s| s.name == "groups") {
             for i in s.start..s.end {
                 if let Info::Bind(b) = &doc.lines[i].info {
-                    m.groups.insert(b.key.trim_start_matches('@').to_ascii_uppercase(), Group { idx: i, words: b.words.clone() });
+                    // Config looks up the first matching definition, including across sections.
+                    m.groups.entry(b.key.trim_start_matches('@').to_ascii_uppercase())
+                        .or_insert_with(|| Group { idx: i, words: b.words.clone() });
                 }
             }
         }

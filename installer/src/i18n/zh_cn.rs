@@ -43,6 +43,7 @@ pub(super) fn text(en: &str) -> &str {
         "Aiming" => "瞄准",
         "Use the numpad" => "使用小键盘",
         "No numpad for vehicles" => "所有载具不用小键盘",
+        "This key is shared across vehicles. Use Restore vehicle keys to reset the group together." => "此按键与其他载具共用。请用“还原载具按键”一起重置整组按键。",
         "Restore vehicle keys" => "还原载具按键",
         "I/K for lean and the arm, IJKL for flight, [ and ] for targets. Keeps GTA flight and motorbike controls." => "I/K 控制倾斜和机械臂，IJKL 控制飞行，[ 和 ] 切换目标。保留 GTA 预设的飞行和摩托车按键。",
         "Restore the numpad for vehicles. Keeps any aircraft already set to IJKL before the change." => "还原所有载具的数字小键盘设置。保留转换前已使用 IJKL 的机型。",

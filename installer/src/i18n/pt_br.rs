@@ -56,6 +56,7 @@ pub(super) fn text(en: &str) -> &str {
         "Aims the weapon (LT)." => "Mira com a arma.",
         "Use the numpad" => "Usar teclado numérico",
         "No numpad for vehicles" => "Veículos sem numérico",
+        "This key is shared across vehicles. Use Restore vehicle keys to reset the group together." => "Esta tecla é compartilhada entre veículos. Use Restaurar teclas de veículos para redefinir o grupo inteiro.",
         "Restore vehicle keys" => "Restaurar teclas de veículos",
         "I/K for lean and the arm, IJKL for flight, [ and ] for targets. Keeps GTA flight and motorbike controls." => "I/K para inclinar e mover o braço, IJKL para voar e [ e ] para os alvos. Mantém o voo e a moto do GTA.",
         "Restore the numpad for vehicles. Keeps any aircraft already set to IJKL before the change." => "Restaura o teclado numérico dos veículos. Mantém as aeronaves que já usavam IJKL antes da mudança.",
