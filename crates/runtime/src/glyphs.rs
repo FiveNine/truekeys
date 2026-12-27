@@ -1216,53 +1216,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn drone_axis_hints_follow_the_active_layout_and_release_on_exit() {
-        let stock = include_str!("../../../config/truekeys.ini");
-        let (cfg, notes) = Config::parse(stock);
-        assert!(notes.is_empty(), "{notes:?}");
-        let mut st = State {
-            cfg, state: "heli", on_map: false, keycaps: keycap_codes(), ini_stamp: 0,
-            url: None, map: Vec::new(), logged_states: Vec::new(), caps: Default::default(), logged_tokens: Vec::new(),
-        };
-        let labels = |st: &State, token: &str, active| {
-            let action = token_action(token)?;
-            let caps = axis_icons(st, &action, token, active)?;
-            Some(caps.map(|id| st.keycaps[(id - icons::KEYCAP_BASE) as usize]))
-        };
-        let keys = |pair: [&str; 2]| Some(pair.map(|name| crate::config::key_code(name).unwrap()));
-        let (pitch, roll) = ("INPUTHC_0xe67e1e57", "INPUTHC_0x3c8ab570");
-        for (token, defaults) in [(pitch, ["Num8", "Num5"]), (roll, ["Num4", "Num6"])] {
-            assert_eq!(token_action(token).as_deref(), drone_axis_token(token));
-            assert_eq!(labels(&st, token, false), None);
-            assert_eq!(labels(&st, token, true), keys(defaults));
-            assert_eq!(labels(&st, token, false), None);
-        }
-        for state in ["foot", "plane", "car", "passenger", "menu"] {
-            st.state = state;
-            assert_eq!(labels(&st, pitch, true), None);
-            assert_eq!(labels(&st, roll, true), None);
-        }
-        st.state = "heli";
-        for token in ["INPUT_LOOK_LR", "INPUT_VEH_FLY_THROTTLE_UP", "INPUT_VEH_FLY_THROTTLE_DOWN",
-                      "INPUT_VEH_FLY_PITCH_UD,INPUT_LOOK_LR", "INPUT_VEH_PLANE_PITCH_UD"] {
-            assert_eq!(labels(&st, token, true), None);
-        }
-        let custom = stock.replacen("Num8 = @PITCH_DOWN", "I = @PITCH_DOWN", 1)
-            .replacen("Num5 = @PITCH_UP", "K = @PITCH_UP", 1)
-            .replacen("Num4 = @ROLL_LEFT", "J = @ROLL_LEFT", 1)
-            .replacen("Num6 = @ROLL_RIGHT", "L = @ROLL_RIGHT", 1);
-        let (cfg, notes) = Config::parse(&custom);
-        assert!(notes.is_empty(), "{notes:?}");
-        st.replace_settings(1, cfg);
-        assert_eq!(labels(&st, "~INPUT_VEH_FLY_PITCH_UD|hint~", true), keys(["I", "K"]));
-        assert_eq!(labels(&st, "INPUT_VEH_FLY_ROLL_LR", true), keys(["J", "L"]));
-        st.replace_settings(2, Config::parse(&custom.replacen("I = @PITCH_DOWN", "I =", 1)).0);
-        assert_eq!(labels(&st, pitch, true), None);
-        st.keycaps.clear();
-        assert_eq!(labels(&st, roll, true), None);
-    }
-
-    #[test]
     fn pengvin_yz_prompts_follow_the_host_and_reload_without_rebinding() {
         let stock = include_str!("../../../config/truekeys.ini");
         let on = alloc::format!("{stock}\n[options]\npengvin_swap_yz_prompts = on\n");
@@ -1380,6 +1333,53 @@ mod tests {
             assert_eq!(h, hash(&alloc::format!("INPUT_{name}")));
             assert_eq!(action_by_hash(h).as_deref(), Some(name));
         }
+    }
+
+    #[test]
+    fn drone_axis_hints_follow_the_active_layout_and_release_on_exit() {
+        let stock = include_str!("../../../config/truekeys.ini");
+        let (cfg, notes) = Config::parse(stock);
+        assert!(notes.is_empty(), "{notes:?}");
+        let mut st = State {
+            cfg, state: "heli", on_map: false, keycaps: keycap_codes(), ini_stamp: 0,
+            url: None, map: Vec::new(), logged_states: Vec::new(), caps: Default::default(), logged_tokens: Vec::new(),
+        };
+        let labels = |st: &State, token: &str, active| {
+            let action = token_action(token)?;
+            let caps = axis_icons(st, &action, token, active)?;
+            Some(caps.map(|id| st.keycaps[(id - icons::KEYCAP_BASE) as usize]))
+        };
+        let keys = |pair: [&str; 2]| Some(pair.map(|name| crate::config::key_code(name).unwrap()));
+        let (pitch, roll) = ("INPUTHC_0xe67e1e57", "INPUTHC_0x3c8ab570");
+        for (token, defaults) in [(pitch, ["Num8", "Num5"]), (roll, ["Num4", "Num6"])] {
+            assert_eq!(token_action(token).as_deref(), drone_axis_token(token));
+            assert_eq!(labels(&st, token, false), None);
+            assert_eq!(labels(&st, token, true), keys(defaults));
+            assert_eq!(labels(&st, token, false), None);
+        }
+        for state in ["foot", "plane", "car", "passenger", "menu"] {
+            st.state = state;
+            assert_eq!(labels(&st, pitch, true), None);
+            assert_eq!(labels(&st, roll, true), None);
+        }
+        st.state = "heli";
+        for token in ["INPUT_LOOK_LR", "INPUT_VEH_FLY_THROTTLE_UP", "INPUT_VEH_FLY_THROTTLE_DOWN",
+                      "INPUT_VEH_FLY_PITCH_UD,INPUT_LOOK_LR", "INPUT_VEH_PLANE_PITCH_UD"] {
+            assert_eq!(labels(&st, token, true), None);
+        }
+        let custom = stock.replacen("Num8 = @PITCH_DOWN", "I = @PITCH_DOWN", 1)
+            .replacen("Num5 = @PITCH_UP", "K = @PITCH_UP", 1)
+            .replacen("Num4 = @ROLL_LEFT", "J = @ROLL_LEFT", 1)
+            .replacen("Num6 = @ROLL_RIGHT", "L = @ROLL_RIGHT", 1);
+        let (cfg, notes) = Config::parse(&custom);
+        assert!(notes.is_empty(), "{notes:?}");
+        st.replace_settings(1, cfg);
+        assert_eq!(labels(&st, "~INPUT_VEH_FLY_PITCH_UD|hint~", true), keys(["I", "K"]));
+        assert_eq!(labels(&st, "INPUT_VEH_FLY_ROLL_LR", true), keys(["J", "L"]));
+        st.replace_settings(2, Config::parse(&custom.replacen("I = @PITCH_DOWN", "I =", 1)).0);
+        assert_eq!(labels(&st, pitch, true), None);
+        st.keycaps.clear();
+        assert_eq!(labels(&st, roll, true), None);
     }
 
     #[test]
