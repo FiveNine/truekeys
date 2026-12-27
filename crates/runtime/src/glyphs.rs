@@ -103,6 +103,9 @@ const SAME_INPUT: &[(&str, &str)] = &[("GAME_MENU_RIGHT_AXIS_Y", "HUD_QUICK_SELE
 fn group_icon(text: &str) -> Option<u32> {
     let name = text.trim_start_matches('~');
     let name = &name[..name.find(['~', '|', ',']).unwrap_or(name.len())];
+    if name.eq_ignore_ascii_case("INPUTHC_0xf5139d55") {
+        truekeys_controls::runtime::note_photo_hint();
+    }
     let icon = GROUP_ICONS.iter().find(|(t, _)| t.eq_ignore_ascii_case(name)).map(|&(_, i)| i)?;
     Some(if icon == ARROWS_UD_ICON { style_switch_icon(truekeys_controls::runtime::wheel_open()) } else { icon })
 }
@@ -580,6 +583,9 @@ fn pad_icon(icon: u32) -> u32 {
 fn keycap_for(st: &mut State, action: &str, token: &str) -> Option<u32> {
     if st.state == "foot" && action == "ATTACK" {
         truekeys_controls::runtime::note_grate_prompt(action);
+    }
+    if st.state == "foot" && !token.contains(',') {
+        truekeys_controls::runtime::note_door_hint(action);
     }
     if icons::fishing_reel_hint(token) {
         log_once("fishing reel hint", format_args!("keycaps: fishing reel {token} -> scroll icon {SCROLL_ICON}"));

@@ -48,14 +48,24 @@ def entry(line):
 
 def parse(text):
     """Sections in file order; lines before the first header go in a section named ''."""
-    sections = [Section('', None)]
+    current = Section('', None)
+    sections = {'': current}
     for line in text.splitlines():
         m = HEADER.match(line)
         if m:
-            sections.append(Section(m.group(1).strip().lower(), line))
+            # The game appends bindings in file order. The last header sets the parent.
+            name = m.group(1).strip().lower()
+            current = sections.setdefault(name, Section(name, line))
+            current.header = line
         else:
-            sections[-1].lines.append(line)
-    return sections
+            current.lines.append(line)
+    return list(sections.values())
+
+
+def parent(section):
+    if section and section.header:
+        return HEADER.match(section.header).group(2)
+    return None
 
 
 def by_name(sections):
@@ -72,16 +82,113 @@ def common(a, b):
     return n
 
 
+def by_key(section):
+    # Repeated options use their last value.
+    result = collections.defaultdict(list)
+    for key, value in section.entries():
+        result[key].append(value)
+    return result
+
+
+# Match native control aliases in data/actions.tsv.
+ACTION_IDS = {'3B': 'SPECIAL_ABILITY', '13D': 'MELEE_GRAPPLE', '13E': 'MELEE_GRAPPLE_RELEASE',
+              '327': 'MINIGAME_ARCADE_SURVIVOR_SPRINT', '329': 'MINIGAME_ARCADE_SURVIVOR_MEDKIT'}
+ORDERED = ('MELEE_GRAPPLE_RELEASE', 'MINIGAME_ARCADE_SURVIVOR_MEDKIT', 'SPECIAL_ABILITY')
+
+
+def matches(word, action):
+    name = re.sub(r'^(?:INPUT_)+', '', word).upper()
+    return name == action or (name.startswith('ID_') and ACTION_IDS.get(name[3:].lstrip('0')) == action)
+
+
+def sources(lines, action):
+    """The first native key drives keycaps and hidden focus mappings."""
+    for i, line in enumerate(lines):
+        e = entry(line)
+        if e and any(matches(w, action) for w in e[1].replace(',', ' ').split()):
+            yield i, e[0]
+
+
+def keep_source_order(user, lines, start, action):
+    before = [key for _, key in sources(user.lines, action)]
+    after = list(sources(lines[start:], action))
+    if len(after) == 2 and before == [after[1][1], after[0][1]] and before[0] != before[1]:
+        # Keep all earlier lines of a remapped key in order.
+        lo, hi = start + after[0][0], start + after[1][0] + 1
+        lines[lo:hi] = sorted(lines[lo:hi], key=lambda line: (entry(line) or (None,))[0] != before[0])
+
+
 def same_bindings(a, b):
+    def source_keys(section, action):
+        return [key for _, key in sources(section.lines, action)]
+
     sa, sb = by_name(a), by_name(b)
-    names = {n for n in sa if sa[n].entries()} | {n for n in sb if sb[n].entries()}
-    return all(n in sa and n in sb and collections.Counter(sa[n].entries()) == collections.Counter(sb[n].entries()) for n in names)
+    names = {s.name for s in a + b if s.entries() or parent(s) is not None}
+    return all(n in sa and n in sb and parent(sa[n]) == parent(sb[n])
+               and by_key(sa[n]) == by_key(sb[n])
+               and (n != 'native' or all(source_keys(sa[n], a) == source_keys(sb[n], a) for a in ORDERED)) for n in names)
 
 
 def changed_keys(user, base):
     """Keys whose lines differ between the user's section and the base's (added, removed, edited)."""
-    u, b = collections.Counter(user.entries()), collections.Counter(base.entries())
-    return {k for k, _ in (u - b) + (b - u)}
+    u, b = by_key(user), by_key(base)
+    return {k for k in u.keys() | b.keys() if u.get(k) != b.get(k)}
+
+
+def separate_native(lines, start, user, base, new, defaults, changed):
+    """Keep a moved action off its former shared key, even when its other words were edited."""
+    def keys(section, action):
+        return {k.upper() for _, k in sources(section.lines, action)}
+
+    u = user['native']
+    for action, other in [('MELEE_GRAPPLE_RELEASE', 'MELEE_GRAPPLE'),
+                          ('MINIGAME_ARCADE_SURVIVOR_MEDKIT', 'MINIGAME_ARCADE_SURVIVOR_SPRINT')]:
+        old, new_keys = keys(base, action), keys(new, action)
+        if len(old) != 1 or len(new_keys) != 1 or old == new_keys or old.isdisjoint(keys(base, other)):
+            continue
+        keep = keys(u, action)
+        shared = not old.isdisjoint(keep) and not old.isdisjoint(keys(u, other))
+        if shared:
+            keep -= old
+        if shared and not keep:
+            keep = new_keys
+            dest, = keep
+
+            busy = any(k.upper() == dest for k in changed) or any(
+                (s.name in ('common', 'foot', 'aim', 'melee') and k.upper() == dest)
+                or (s.name == 'options' and k.endswith('_key') and v.upper() == dest)
+                or (any(w.upper().endswith('KEY:' + dest) for w in v.replace(',', ' ').split())
+                    and not any(d.name == s.name and (k, v) in d.entries() for d in defaults))
+                for s in user.values() for k, v in s.entries()
+            )
+            if busy:
+                # Protect aliases, empty masks, hotkeys and the incoming preset.
+                taken = set()
+                entries = [e for s in list(user.values()) + defaults for e in s.entries()]
+                entries.extend(filter(None, map(entry, lines[start:])))
+                for k, v in entries:
+                    taken.add(k.upper())
+                    taken.update(w.rsplit(':', 1)[-1].upper() for w in v.replace(',', ' ').split())
+                keys_to_try = list('ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789') + [f'Num{n}' for n in range(10)]
+                free = next((k for k in keys_to_try if k.upper() not in taken), None)
+                if free:
+                    lines.append(f'{free} = {action}   # {dest} is in use')
+                else:
+                    lines.append(f'# Assign {action} in the editor. {dest} is in use.')
+                keep = {free.upper()} if free else set()
+        native = lines[start:]
+        del lines[start:]
+        for line in native:
+            e = entry(line)
+            if e and e[0].upper() not in keep:
+                words = e[1].replace(',', ' ').split()
+                rest = [w for w in words if not matches(w, action)]
+                if len(rest) != len(words):
+                    if rest:
+                        comment = '  #' + line.split('#', 1)[1] if '#' in line else ''
+                        lines.append(f"{e[0]} = {' '.join(rest)}{comment}")
+                    continue
+            lines.append(line)
 
 
 def merge(user_text, base_text, new_text):
@@ -91,13 +198,15 @@ def merge(user_text, base_text, new_text):
     kept = []
     out = []
     for sec in new:
-        if sec.header is not None:
-            out.append(sec.header)
         u, b = su.get(sec.name), sb.get(sec.name)
+        source = u if u and parent(u) != parent(b) else sec
+        if source.header is not None:
+            out.append(source.header)
         keys = set()
         if u is not None:
             keys = changed_keys(u, b if b is not None else Section(sec.name, None))
         placed = set()
+        start = len(out)
         lines = list(sec.lines)
         # Trailing blank lines stay at the section's end, after anything appended.
         tail = []
@@ -115,7 +224,12 @@ def merge(user_text, base_text, new_text):
             got = user_lines(u, key)
             out.extend(got)
             placed.add(key)
+        if sec.name == 'native' and u is not None and b is not None:
+            separate_native(out, start, su, b, sec, new, keys)
         out.extend(tail)
+        if sec.name == 'native' and u is not None:
+            for action in ORDERED:
+                keep_source_order(u, out, start, action)
         if keys:
             kept.append((sec.name or '(top)', sorted(keys)))
     # Sections only the user has (or the new default dropped but the user changed).
@@ -124,7 +238,7 @@ def merge(user_text, base_text, new_text):
         if sec.name in new_names or sec.header is None:
             continue
         b = sb.get(sec.name)
-        if b is not None and not changed_keys(sec, b):
+        if b is not None and parent(sec) == parent(b) and not changed_keys(sec, b):
             continue
         out.append('')
         out.append(sec.header)
@@ -174,7 +288,9 @@ def upgrade(ini_path, new_text, previous_dir, dry_run=False, say=print):
     defaults = load_defaults(previous_dir, new_text)
     name, base_text = max(defaults, key=lambda d: common(user, parse(d[1])))
     merged, kept = merge(user_text, base_text, new_text)
-    if same_bindings(parse(merged), user) and name == 'current':
+    # A previous default can differ from the current one only in its comments.
+    current = name == 'current' or same_bindings(parse(base_text), new)
+    if merged == user_text or (current and same_bindings(parse(merged), user)):
         say(f'{ini_path}: your changes are all there is to keep; nothing to add')
         return 'current'
     say(f'{ini_path}: started from default {name}; '

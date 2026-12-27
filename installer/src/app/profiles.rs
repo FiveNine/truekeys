@@ -2,6 +2,7 @@
 //! optional global hotkey. `profiles/index.txt` lists them in order (one per line: id, colour,
 //! hotkey, name, separated by tabs); each one's text is `profiles/<id>.ini`.
 
+use crate::i18n::tr;
 use std::path::{Path, PathBuf};
 
 use super::files::{atomic_write, read_text};
@@ -91,7 +92,7 @@ impl Profiles {
     pub fn create(&mut self, name: &str, text: &str) -> std::io::Result<Profile> {
         let p = Profile {
             id: new_id(&self.list),
-            name: Some(clean(name, 60)).filter(|n| !n.is_empty()).unwrap_or_else(|| "Untitled".into()),
+            name: Some(clean(name, 60)).filter(|n| !n.is_empty()).unwrap_or_else(|| tr("Untitled").into()),
             color: COLORS[self.list.len() % COLORS.len()],
             hotkey: String::new(),
         };
@@ -104,7 +105,7 @@ impl Profiles {
 
     pub fn write_text(&mut self, id: &str, text: &str) -> std::io::Result<()> {
         if self.get(id).is_none() {
-            return Err(std::io::Error::other("no such profile"));
+            return Err(std::io::Error::other(tr("no such profile")));
         }
         atomic_write(&self.file_of(id), text.as_bytes())
     }

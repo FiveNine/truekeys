@@ -15,6 +15,13 @@
 
 Native keyboard & mouse controls for one console build of a game that PC hosts can run.
 
+**Installer language:** The installer and bindings editor default to English. In **Settings →
+Language**, choose **简体中文** or **Português (BR, parcial)**. Brazilian Portuguese covers the main
+controls and a first set of action descriptions. Untranslated text stays in English.
+The language setting leaves action IDs, physical keys, exported presets and host settings unchanged.
+Search for actions by their displayed labels, English or Chinese text, or action IDs.
+Chinese text uses a locally installed CJK font. No fonts are bundled with the Windows app.
+
 ## Install
 
 1. Download from [Releases](https://github.com/FiveNine/truekeys/releases):
@@ -250,6 +257,9 @@ these copies on Uninstall.
   an item), and the wheel moves up and down. On the map, a click sets a waypoint, a drag moves the
   map, the middle button adds a marker and the side buttons switch tabs. The cursor stays in the
   game's window while the game is in front; Alt+Tab lets it go (`confine_cursor`).
+- **Another mod's window over the game** (an editor, a mod menu): set `overlay_key` in `[options]`
+  (no key by default) and press it. The mouse cursor comes out and moves freely, and no key or
+  click reaches the game until you press it again.
 - **Settings with the mouse:** click `<` or `>` on a row to change its value (hold to repeat),
   drag along a 1-10 bar to set it, and drag the scrollbar right of the list to scroll. These send
   the native Left / Right keys, so they work wherever the arrow keys do.
@@ -298,6 +308,11 @@ Every layout is also on the [interactive control map](https://fivenine.github.io
 
 <details>
 <summary><b>Car & motorbike</b></summary>
+
+In a car equipped with nitrous, hold the throttle and press **B**
+(`VEH_CAR_BOOST`) to boost. **G** (`VEH_HORN`) sounds the horn even under
+throttle. Both follow your bindings. If boost is unbound or shares a key with
+the horn in the car controls, the game keeps its shared control.
 <p>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/car-dark.png">

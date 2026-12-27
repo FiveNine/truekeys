@@ -3,6 +3,7 @@
 //! one brings it up to this version's defaults the way an update does (`ini::upgrade`): the
 //! sharer's own changes stay, defaults that changed since their version come in.
 
+use crate::i18n::tr;
 use crate::editor::doc::Doc;
 use crate::editor::model::{self, Model, WarnKind};
 use crate::{ini, payload};
@@ -19,7 +20,7 @@ pub fn export_text(name: &str, text: &str) -> String {
     let name = name.trim();
     format!(
         "{NAME_TAG} {}\n{MADE_TAG}{VERSION}. Import it on the truekeys app's Bindings tab (Preset > Import a preset).\n{}",
-        if name.is_empty() { "Untitled" } else { name },
+        if name.is_empty() { tr("Untitled") } else { name },
         strip_header(text).1
     )
 }
@@ -72,7 +73,7 @@ pub fn read(stem: &str, raw: &str) -> Result<Incoming, String> {
     let doc = Doc::parse(body);
     let m = Model::build(&doc);
     if m.native.is_empty() && m.sections.iter().all(|s| s.binds.is_empty()) {
-        return Err("This isn't a truekeys.ini: it has no key bindings.".into());
+        return Err(tr("This isn't a truekeys.ini: it has no key bindings.").into());
     }
     let (text, from, changes) = match ini::upgrade(body, payload::INI, payload::PREVIOUS_INIS) {
         // An earlier default that binds the same as this one (only its comments differ) counts as
@@ -86,7 +87,7 @@ pub fn read(stem: &str, raw: &str) -> Result<Incoming, String> {
     };
     let problems = model::warnings(&Model::build(&Doc::parse(&text))).into_iter().filter(|w| w.kind == WarnKind::Syntax).map(|w| w.text).collect();
     let stem = stem.trim_end_matches(".truekeys").trim();
-    let name = name.unwrap_or_else(|| if stem.is_empty() || stem.eq_ignore_ascii_case("truekeys") { "Shared preset".into() } else { stem.to_string() });
+    let name = name.unwrap_or_else(|| if stem.is_empty() || stem.eq_ignore_ascii_case("truekeys") { tr("Shared preset").into() } else { stem.to_string() });
     Ok(Incoming { name, made_with, text, from, changes, problems })
 }
 
