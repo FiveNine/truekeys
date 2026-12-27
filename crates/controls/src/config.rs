@@ -557,6 +557,7 @@ impl Config {
     /// The configuration in `text`, and one note per line not understood ("line N: why"). Lines
     /// not understood are left out; everything else still applies.
     pub fn parse(text: &str) -> (Config, Vec<String>) {
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let mut cfg = Config::default();
         let mut notes = Vec::new();
         // Groups first, so a binding can use a group defined further down.
@@ -1863,6 +1864,28 @@ plane_sensitivity = 0
         assert_eq!(a.keybind, [(String::from("VEH_ARTICULATED_ARM_MOVE_UD-"), key_code("Num8").unwrap())]);
         let t = a.lookup(&a.chain("car", false), key_code("Num5").unwrap()).unwrap();
         assert!(matches!(&t[0].what, What::Action(n, _, _) if n == "VEH_ARTICULATED_ARM_MOVE_UD"));
+    }
+
+    #[test]
+    fn a_leading_utf8_bom_keeps_the_first_mouse_section() {
+        for pengvin in [false, true] {
+            for (value, mode) in [("on", 0), ("auto", 2)] {
+                let text = format!("\u{feff}[mouse]\r\nvehicle_auto_center = {value}\r\n");
+                let (cfg, notes) = Config::parse_for_host(&text, pengvin);
+                assert_eq!(cfg.mouse.vehicle_auto_center, mode, "{value}: {notes:?}");
+                assert!(notes.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn a_leading_utf8_bom_is_skipped_before_both_parser_passes() {
+        let text = "\u{feff}[groups]\n@advance = MOVE_UD*-1\n[foot]\nZ = @advance\n";
+        let (cfg, notes) = Config::parse(text);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(cfg.lookup(&cfg.chain("foot", false), key_code("Z").unwrap()).unwrap().len(), 1);
+        let stock = include_str!("../../../config/truekeys.ini");
+        assert!(Config::parse(&format!("\u{feff}{stock}")).1.is_empty());
     }
 
     #[test]

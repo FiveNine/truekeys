@@ -6,23 +6,37 @@
 //!
 //! Ported from ClearW0lf's truekeys editor (GPL-3.0-or-later, used here under GPL-3.0).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::doc::{Doc, Info};
 use super::keys::canon_key;
 use super::model::Model;
 
-/// The [native] section as "KEY|ACTION" pairs: order, comments and spacing don't matter.
-pub fn native_pairs(text: &str) -> BTreeSet<String> {
+/// Keep the order *within* an action. The first source wins, a later spare key
+/// can complete a combo, and the game tracks the ordered list of axis halves.
+/// Moving an unrelated action or repeating the same source has no effect.
+fn native_pairs(text: &str) -> BTreeSet<(String, usize)> {
     let doc = Doc::parse(text);
     let mut pairs = BTreeSet::new();
+    let mut seen = BTreeMap::<_, BTreeSet<_>>::new();
     for s in doc.sections().iter().filter(|s| s.name == "native") {
-        for l in &doc.lines[s.start..s.end] {
-            if let Info::Bind(b) = &l.info {
-                let key = canon_key(&b.key).unwrap_or_else(|| b.key.clone());
-                for w in &b.words {
-                    let a = if w.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("INPUT_")) { &w[6..] } else { w.as_str() };
-                    pairs.insert(format!("{key}|{}", a.to_ascii_uppercase()));
+        for line in &doc.lines[s.start..s.end] {
+            let Info::Bind(b) = &line.info else { continue };
+            let key = canon_key(&b.key).unwrap_or_else(|| b.key.clone());
+            for word in &b.words {
+                let upper = word.to_ascii_uppercase();
+                let a = upper.strip_prefix("INPUT_").unwrap_or(&upper);
+                let bare = a.strip_suffix(['-', '+']).unwrap_or(a);
+                let half = &a[bare.len()..];
+                // Older files can mix a name and ID_<hex> for the same action.
+                let name = if let Some(id) = bare.strip_prefix("ID_").and_then(|h| u16::from_str_radix(h, 16).ok()) {
+                    super::actions::find(bare).map_or_else(|| format!("ID_{id:X}"), |a| a.name.clone())
+                } else {
+                    bare.to_owned()
+                };
+                let sources = seen.entry((name, !half.is_empty())).or_default();
+                if sources.insert((key.clone(), half.to_owned())) {
+                    pairs.insert((format!("{key}|{a}"), sources.len()));
                 }
             }
         }
@@ -34,10 +48,12 @@ pub fn same_native(a: &str, b: &str) -> bool {
     native_pairs(a) == native_pairs(b)
 }
 
-/// What differs in [native]: (pairs only in `to`: added, pairs only in `from`: removed), sorted.
+/// Pairs added and removed, including pairs whose position changed.
 pub fn native_diff(from: &str, to: &str) -> (Vec<String>, Vec<String>) {
     let (a, b) = (native_pairs(from), native_pairs(to));
-    (b.difference(&a).cloned().collect(), a.difference(&b).cloned().collect())
+    let added = b.difference(&a).map(|(pair, _)| pair.clone()).collect();
+    let removed = a.difference(&b).map(|(pair, _)| pair.clone()).collect();
+    (added, removed)
 }
 
 /// Copy the current native bindings into the proposed live document. Imported
@@ -139,6 +155,31 @@ mod tests {
     use super::*;
 
     const CUR: &str = "[options]\nx = 1\n[native]\nSpace = JUMP\nF = ENTER\n[foot]\nW = @LS_UP\n";
+
+    #[test]
+    fn native_source_order_waits_but_unrelated_reordering_does_not() {
+        for (one, two) in [
+            ("CapsLock = SPECIAL_ABILITY", "F14 = SPECIAL_ABILITY"),
+            ("J = INPUT_ID_003B", "F20 = SPECIAL_ABILITY"),
+            ("H = MOVE_LR-", "U = MOVE_LR+"),
+            ("Q = ID_02A6", "R = ID_2A6"),
+        ] {
+            let a = format!("[native]\n{one}\nZ = JUMP\n[native]\n{two}\n[foot]\nP = COVER\n");
+            let b = format!("[native]\n{two}\n{one}\nZ = JUMP\n[foot]\nV = COVER\n");
+            for (now, next) in [(&a, &b), (&b, &a)] {
+                let plan = plan_swap(Some(now), next, true);
+                assert!(!plan.native_same && !plan.diff.0.is_empty() && !plan.diff.1.is_empty());
+                assert!(same_native(&plan.write, now));
+                assert_eq!(plan.write.split("[foot]").last(), next.split("[foot]").last());
+                assert_eq!(plan.staged.as_ref(), Some(next));
+                let done = plan_swap(Some(&plan.write), next, false);
+                assert_eq!(done.write, *next);
+                assert!(done.staged.is_none());
+            }
+            let same = format!("[native]\nZ = JUMP\n{one}\n{one} # repeated\n{two}\n");
+            assert!(plan_swap(Some(&a), &same, true).staged.is_none());
+        }
+    }
 
     #[test]
     fn native_changes_wait_while_the_game_runs() {

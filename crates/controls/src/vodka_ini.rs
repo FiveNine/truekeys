@@ -18,8 +18,9 @@ pub fn flat_profile(text: &str) -> bool {
     })
 }
 
-const MARKER: &str = "Enabled = 0  # truekeys; before: ";
-const UNSET: &str = "not set";
+pub(super) const MARKER: &str = "Enabled = 0  # truekeys; before: ";
+pub(super) const UNSET: &str = "not set";
+const EMPTY: &str = "empty file";
 
 /// VODKA's on / off words (its parse_flag).
 pub fn flag(value: &str) -> Option<bool> {
@@ -51,6 +52,15 @@ pub fn mode_on(text: &str) -> bool {
     last_enabled(text).is_none_or(|(_, value)| flag(value) != Some(false))
 }
 
+/// An empty file can take priority over a launcher fallback. Mark it so restoring
+/// the only line leaves an empty file instead of removing it.
+pub fn switch_off_file(text: Option<&str>) -> Option<String> {
+    match text {
+        Some("") => Some(alloc::format!("{MARKER}{EMPTY}\n")),
+        other => switch_off(other.unwrap_or("")),
+    }
+}
+
 pub fn switch_off(text: &str) -> Option<String> {
     if !mode_on(text) {
         return None;
@@ -75,8 +85,8 @@ pub fn switch_back(text: &str) -> Option<String> {
     let mut changed = false;
     for line in body.split_inclusive('\n') {
         match line.strip_prefix(MARKER) {
-            Some(s) if s.trim() == UNSET => {}
-            Some(s) if enabled(s).is_some() => out.push_str(s),
+            Some(s) if matches!(s.trim(), UNSET | EMPTY) => {}
+            Some(s) if enabled(s).and_then(flag).is_some() => out.push_str(s),
             // Americas Launcher saves just the prior flag, not the assignment.
             Some(s) if flag(s).is_some() => {
                 out.push_str("Enabled = ");
@@ -107,6 +117,8 @@ mod tests {
             let marked = format!("\u{FEFF}Enabled = 0  # truekeys; before: {v}\r\nMoveUp = W\r\n");
             assert_eq!(switch_back(&marked), Some(format!("\u{FEFF}Enabled = {v}\r\nMoveUp = W\r\n")));
         }
+        let empty = "Enabled = 0  # truekeys; before: empty file\r\n";
+        assert_eq!(switch_back(empty).as_deref(), Some(""));
         let marked = "Enabled = 0  # truekeys; before: not set\r\nMoveUp = Z";
         assert_eq!(switch_back(marked).as_deref(), Some("MoveUp = Z"));
         for untouched in [
@@ -114,8 +126,22 @@ mod tests {
             "# formerly Enabled = 0  # truekeys; before: 1\n",
             "Enabled = 1  # truekeys; before: 0\n",
             "Enabled = 0  # truekeys; before: Broken = note\n",
+            "Enabled = 0  # truekeys; before: Enabled = bad\n",
+            "Enabled = 0  # truekeys; before: Enabled =   # no value\n",
         ] {
             assert_eq!(switch_back(untouched), None, "{untouched:?}");
+        }
+    }
+
+    #[test]
+    fn empty_and_missing_profiles_have_distinct_restore_markers() {
+        let empty = switch_off_file(Some("")).unwrap();
+        let created = switch_off_file(None).unwrap();
+        assert_eq!(empty, "Enabled = 0  # truekeys; before: empty file\n");
+        assert_eq!(created, "Enabled = 0  # truekeys; before: not set\n");
+        for changed in [empty, created] {
+            assert_eq!(switch_off_file(Some(&changed)), None);
+            assert_eq!(switch_back(&changed).as_deref(), Some(""));
         }
     }
 

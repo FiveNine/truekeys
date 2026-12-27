@@ -813,6 +813,24 @@ fn note_of(word: &str) -> Option<String> {
     None
 }
 
+/// F15 opens the game's radio menu and the matching layer supplies its mouse controls.
+/// Keep the two words on one editable row. Station taps and custom F15 actions stay separate.
+pub(super) fn radio_menu_pair(model: &Model, words: &[String]) -> Option<(usize, usize)> {
+    let mut layers = words.iter().enumerate().filter(|(_, w)| {
+        matches!(w.split_once("layer:"), Some(("" | "toggle:", name)) if name.eq_ignore_ascii_case("radio"))
+    });
+    let (layer, word) = layers.next()?;
+    let mut keys = words.iter().enumerate().filter(|(_, w)| {
+        matches!(w.split_once("key:"), Some(("" | "hold:" | "toggle:", key)) if key.eq_ignore_ascii_case("F15"))
+    });
+    let (key, alias) = keys.next()?;
+    if layers.next().is_some() || keys.next().is_some() || word.starts_with("toggle:") != alias.starts_with("toggle:")
+        || model.native.iter().any(|n| n.key == "F15" && !n.words.is_empty()) {
+        return None;
+    }
+    Some((layer, key))
+}
+
 /// Everything a key does in a state, one row per game action (a @group and the controller button's
 /// other actions as one row each), in file order, the state's own lines first.
 pub fn key_rows(model: &Model, slot: &Slot) -> Vec<Row> {
@@ -868,7 +886,13 @@ pub fn key_rows(model: &Model, slot: &Slot) -> Vec<Row> {
         }
         let section = c.section.clone().unwrap_or_default();
         let line = |w: &String| RowSrc::Line { section: section.clone(), inherited: c.inherited, words: vec![w.clone()] };
-        for w in &c.words {
+        let radio = radio_menu_pair(model, &c.words);
+        for (i, w) in c.words.iter().enumerate() {
+            if radio.is_some_and(|(layer, key)| i == layer || i == key) {
+                let when = tr(if w.starts_with("toggle:") { "toggle" } else { "hold" }).into();
+                push(&mut out, Row { kind: RowKind::Note(tr("Radio menu").into()), src: line(w), when, cat: Category::Vehicle });
+                continue;
+            }
             let when = timing_of(w);
             let bare = strip_timing(w);
             if let Some(k) = alias_target(w) {

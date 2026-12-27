@@ -64,6 +64,8 @@ def words(rest):
 
 
 def mech(name):
+    if name == "WEAPON_SUB_ACTION":
+        return "Weapon secondary action", "any"
     for p, ctx, keep in PREFIXES:
         if name.startswith(p):
             return words(keep.replace(" ", "_").upper() + name[len(p):]), ctx

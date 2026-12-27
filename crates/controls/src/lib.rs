@@ -1569,14 +1569,24 @@ mod game {
                     );
                     k.log.line(&l);
                 }
-                if !want.is_empty() {
+                if !want.is_empty() || !want_axis.is_empty() {
                     let get_id: unsafe extern "system" fn(usize) -> u8 = core::mem::transmute(base_now + GET_DEVICE_ID);
                     let dev = get_id(base_now + KEYBOARD_DEVICE);
-                    if dev < 32 && !mapper_has_device(base_now + MAPPER, dev) {
-                        let attach: unsafe extern "system" fn(u8) = core::mem::transmute(base_now + ATTACH_DEVICE);
-                        attach(dev);
-                        let again = k.kb_dev < 32;
-                        k.kb_dev = dev;
+                    let again = k.kb_dev < 32;
+                    if crate::device::attach_keyboard(
+                        &mut k.kb_dev,
+                        dev,
+                        || mapper_has_device(base_now + MAPPER, dev),
+                        || {
+                            let attach: unsafe extern "system" fn(u8) = core::mem::transmute(base_now + ATTACH_DEVICE);
+                            attach(dev);
+                        },
+                        || {
+                            // No matching key-up belongs to a different device.
+                            k.virt_down.clear();
+                            k.grate.transition(false);
+                        },
+                    ) {
                         if !k.kb_filtered && host::native::on() {
                             let l = match crate::native_host::filter_keys(base_now + KEYBOARD_DEVICE, base_now + MAPPER, base_now + 0x041C_94D0) {
                                 Ok(()) => String::from("KEYBIND the host's mouse keys (F13-F19) are kept from the game"),
@@ -1592,9 +1602,10 @@ mod game {
                             alloc::format!("KEYBIND keyboard device id {dev} attached to the player's mapper")
                         };
                         k.log.line(&l);
-                    } else if dev >= 32 && !k.kb_unregistered_logged {
+                    } else if k.kb_dev >= 32 && !k.kb_unregistered_logged {
                         k.kb_unregistered_logged = true;
-                        let l = alloc::format!("KEYBIND keyboard device id {dev}: not registered yet, not attached (tried again each frame)");
+                        let why = if dev >= 32 { "not registered yet" } else { "not in the mapper after attach" };
+                        let l = alloc::format!("KEYBIND keyboard device id {dev}: {why}, not attached (will retry)");
                         k.log.line(&l);
                     }
                 }
@@ -2384,9 +2395,12 @@ mod game {
             k.pool_watch_ms = now;
         }
         let pool_told = pool_watch && now.saturating_sub(k.pool_watch_ms) >= POOL_WATCH_MS;
-        let pool_ball = pool_told && k.cfg.has_section("pool_ball") && crate::pool::placing(hooks::learn::read_within);
-        let pool_shot = pool_told && crate::pool::shot(hooks::learn::read_within);
-        let pool_cue = pool_told && crate::pool::adjusting(hooks::learn::read_within);
+        let (placing, pool_shot, pool_cue) = if pool_told {
+            crate::pool::modes(k.pool_ball, k.pool_shot, hooks::learn::read_within)
+        } else {
+            (false, false, false)
+        };
+        let pool_ball = placing && k.cfg.has_section("pool_ball");
         let pool_dt = now.saturating_sub(core::mem::replace(&mut k.pool_ms, now));
         if pool_ball != k.pool_ball {
             k.pool_ball = pool_ball;

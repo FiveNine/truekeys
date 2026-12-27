@@ -14,9 +14,9 @@ use std::path::Path;
 pub const FILE: &str = "bindings.ini";
 #[path = "../../crates/controls/src/vodka_ini.rs"]
 mod bindings;
-use bindings::{switch_back, switch_off};
+use bindings::{switch_back, switch_off_file, MARKER, UNSET};
 #[cfg(test)]
-use bindings::mode_on;
+use bindings::{mode_on, switch_off};
 
 fn split(text: &str) -> (&str, &str, &str) {
     let bom = if text.starts_with('\u{FEFF}') { "\u{FEFF}" } else { "" };
@@ -89,8 +89,13 @@ fn write(path: &Path, text: &str) -> std::io::Result<()> {
     crate::core::write_staged(path, &tmp, text.as_bytes())
 }
 
+struct Change {
+    text: String,
+    remove: bool,
+}
+
 /// Check the same file format and size as the runtime, including our new marker.
-fn change(path: &Path, on: bool) -> Result<Option<String>, String> {
+fn change(path: &Path, on: bool) -> Result<Option<Change>, String> {
     let invalid = || tr_format!("VODKA: check {} (expected a regular bindings file up to 1 MiB including the restore comment)", path.display());
     let old = match std::fs::symlink_metadata(path) {
         Ok(info) => {
@@ -104,18 +109,22 @@ fn change(path: &Path, on: bool) -> Result<Option<String>, String> {
             if !info.is_file() || info.len() > bindings::MAX_BINDINGS as u64 {
                 return Err(invalid());
             }
-            crate::app::files::read_checked(path).map_err(|e| tr_format!("reading {}: {e}", path.display(), e = e))?
+            Some(crate::app::files::read_checked(path).map_err(|e| tr_format!("reading {}: {e}", path.display(), e = e))?)
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(tr_format!("reading {}: {e}", path.display(), e = e)),
     };
-    let next = if on { switch_off(&old) } else { switch_back(&old) };
+    let next = if on { switch_off_file(old.as_deref()) } else { old.as_deref().and_then(switch_back) };
+    let old = old.as_deref().unwrap_or("");
     // Uninstall also runs for other hosts. Ignore unrelated files with no marker.
-    if (on || next.is_some()) && (old.len() > bindings::MAX_BINDINGS || !bindings::flat_profile(&old)
+    if (on || next.is_some()) && (old.len() > bindings::MAX_BINDINGS || !bindings::flat_profile(old)
         || next.as_ref().is_some_and(|s| s.len() > bindings::MAX_BINDINGS)) {
         return Err(invalid());
     }
-    Ok(next)
+    Ok(next.map(|text| {
+        let remove = text.is_empty() && old.strip_prefix(MARKER).is_some_and(|s| s.trim() == UNSET);
+        Change { text, remove }
+    }))
 }
 
 pub fn check_in(dir: &Path, on: bool) -> Result<(), String> {
@@ -129,7 +138,7 @@ pub fn switch_off_in(dir: &Path, log: &mut Vec<String>) -> Result<(), String> {
         log.push(tr_format!("VODKA: its own keyboard mode is off already ({FILE})", FILE = FILE));
         return Ok(());
     };
-    write(&path, &new).map_err(|e| tr_format!("writing {}: {e}; put Enabled = 0 in it by hand", path.display(), e = e))?;
+    write(&path, &new.text).map_err(|e| tr_format!("writing {}: {e}; put Enabled = 0 in it by hand", path.display(), e = e))?;
     log.push(tr_format!("VODKA: switched its own keyboard mode off ({FILE}: Enabled = 0)", FILE = FILE));
     log.push(tr("VODKA: if its launcher uses another bindings file, truekeys switches the mode off there at the first start and asks for one restart").into());
     Ok(())
@@ -139,10 +148,25 @@ pub fn switch_off_in(dir: &Path, log: &mut Vec<String>) -> Result<(), String> {
 pub fn switch_back_in(dir: &Path, log: &mut Vec<String>) -> Result<(), String> {
     let path = dir.join(FILE);
     let Some(new) = change(&path, false)? else { return Ok(()) };
-    if new.is_empty() {
-        std::fs::remove_file(&path).map_err(|e| tr_format!("removing {}: {e}", path.display(), e = e))?;
+    restore(&path, new, log)
+}
+
+/// An explicit --no-vodka can retry an older failed restore even when the
+/// option is already off. Without evidence of our edit, leave the file alone.
+pub fn retry_restore_in(dir: &Path, log: &mut Vec<String>) -> Result<(), String> {
+    let path = dir.join(FILE);
+    let Ok(Some(new)) = change(&path, false) else { return Ok(()) };
+    if !bindings::flat_profile(&new.text) {
+        return Ok(());
+    }
+    restore(&path, new, log)
+}
+
+fn restore(path: &Path, new: Change, log: &mut Vec<String>) -> Result<(), String> {
+    if new.remove {
+        std::fs::remove_file(path).map_err(|e| tr_format!("removing {}: {e}", path.display(), e = e))?;
     } else {
-        write(&path, &new).map_err(|e| tr_format!("writing {}: {e}", path.display(), e = e))?;
+        write(path, &new.text).map_err(|e| tr_format!("writing {}: {e}", path.display(), e = e))?;
     }
     log.push(tr_format!("VODKA: its keyboard mode setting is back as it was ({FILE})", FILE = FILE));
     Ok(())
@@ -237,6 +261,35 @@ mod tests {
     }
 
     #[test]
+    fn retry_only_writes_a_confirmed_restore() {
+        let d = std::env::temp_dir().join(format!("truekeys-vodka-retry-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join(FILE);
+        let mut log = vec![];
+        retry_restore_in(&d, &mut log).unwrap();
+        assert!(!p.exists());
+        for text in [b"Enabled = 0 # my setting\n".as_slice(), b"Enabled = 1\n", b"\xff",
+            b"[renderer]\nEnabled = 0  # truekeys; before: 1\n",
+            b"Enabled = 0  # truekeys; before: Enabled = bad\n",
+        ] {
+            std::fs::write(&p, text).unwrap();
+            retry_restore_in(&d, &mut log).unwrap();
+            assert_eq!(std::fs::read(&p).unwrap(), text);
+        }
+        assert!(log.is_empty());
+        let off = "Enabled = 0  # truekeys; before: Enabled = 1 # mine\r\nMoveUp = Z";
+        std::fs::write(&p, off).unwrap();
+        let stage = p.with_extension("ini.truekeys-tmp");
+        std::fs::write(&stage, b"busy").unwrap();
+        assert!(retry_restore_in(&d, &mut log).is_err());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), off);
+        std::fs::remove_file(stage).unwrap();
+        retry_restore_in(&d, &mut log).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "Enabled = 1 # mine\r\nMoveUp = Z");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
     fn files() {
         let d = std::env::temp_dir().join(format!("truekeys-installer-test-vodka-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
@@ -247,6 +300,18 @@ mod tests {
         assert!(std::fs::read_to_string(&p).unwrap().starts_with("Enabled = 0"));
         switch_back_in(&d, &mut log).unwrap();
         assert!(!p.exists());
+        // An existing empty file takes precedence over a launcher fallback.
+        std::fs::write(&p, b"").unwrap();
+        switch_off_in(&d, &mut log).unwrap();
+        switch_off_in(&d, &mut log).unwrap();
+        assert!(!mode_on(&std::fs::read_to_string(&p).unwrap()));
+        switch_back_in(&d, &mut log).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"");
+        switch_off_in(&d, &mut log).unwrap();
+        let muted = std::fs::read_to_string(&p).unwrap();
+        std::fs::write(&p, format!("{muted}MoveUp = Z")).unwrap();
+        switch_back_in(&d, &mut log).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "MoveUp = Z");
         // VODKA's own file: back exactly.
         std::fs::write(&p, "Enabled = 1\r\nMoveUp = W\r\n").unwrap();
         switch_off_in(&d, &mut log).unwrap();
