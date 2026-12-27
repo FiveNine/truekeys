@@ -86,23 +86,46 @@ pub fn set_ini(ini: &str, on: bool) -> String {
 
 fn write(path: &Path, text: &str) -> std::io::Result<()> {
     let tmp = path.with_extension("ini.truekeys-tmp");
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, path)
+    crate::core::write_staged(path, &tmp, text.as_bytes())
 }
 
-fn read(path: &Path) -> Result<String, String> {
-    match crate::app::files::read_checked(path) {
-        Ok(t) => Ok(t),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Err(e) => Err(tr_format!("reading {}: {e}", path.display(), e = e)),
+/// Check the same file format and size as the runtime, including our new marker.
+fn change(path: &Path, on: bool) -> Result<Option<String>, String> {
+    let invalid = || tr_format!("VODKA: check {} (expected a regular bindings file up to 1 MiB including the restore comment)", path.display());
+    let old = match std::fs::symlink_metadata(path) {
+        Ok(info) => {
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if info.file_attributes() & 0x400 != 0 {
+                    return Err(invalid()); // FILE_ATTRIBUTE_REPARSE_POINT
+                }
+            }
+            if !info.is_file() || info.len() > bindings::MAX_BINDINGS as u64 {
+                return Err(invalid());
+            }
+            crate::app::files::read_checked(path).map_err(|e| tr_format!("reading {}: {e}", path.display(), e = e))?
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(tr_format!("reading {}: {e}", path.display(), e = e)),
+    };
+    let next = if on { switch_off(&old) } else { switch_back(&old) };
+    // Uninstall also runs for other hosts. Ignore unrelated files with no marker.
+    if (on || next.is_some()) && (old.len() > bindings::MAX_BINDINGS || !bindings::flat_profile(&old)
+        || next.as_ref().is_some_and(|s| s.len() > bindings::MAX_BINDINGS)) {
+        return Err(invalid());
     }
+    Ok(next)
+}
+
+pub fn check_in(dir: &Path, on: bool) -> Result<(), String> {
+    change(&dir.join(FILE), on).map(drop)
 }
 
 /// Switches VODKA's own keyboard mode off in the game folder's bindings file.
 pub fn switch_off_in(dir: &Path, log: &mut Vec<String>) -> Result<(), String> {
     let path = dir.join(FILE);
-    let old = read(&path)?;
-    let Some(new) = switch_off(&old) else {
+    let Some(new) = change(&path, true)? else {
         log.push(tr_format!("VODKA: its own keyboard mode is off already ({FILE})", FILE = FILE));
         return Ok(());
     };
@@ -115,8 +138,7 @@ pub fn switch_off_in(dir: &Path, log: &mut Vec<String>) -> Result<(), String> {
 /// Puts the game folder's bindings file back (a file truekeys made goes, when nothing else is in it).
 pub fn switch_back_in(dir: &Path, log: &mut Vec<String>) -> Result<(), String> {
     let path = dir.join(FILE);
-    let old = read(&path)?;
-    let Some(new) = switch_back(&old) else { return Ok(()) };
+    let Some(new) = change(&path, false)? else { return Ok(()) };
     if new.is_empty() {
         std::fs::remove_file(&path).map_err(|e| tr_format!("removing {}: {e}", path.display(), e = e))?;
     } else {
@@ -175,6 +197,43 @@ mod tests {
         assert_eq!(set_ini(ini, false), "[options]\nvodka = off\n[Options]\nvodka = off\n");
         assert!(!ini_on("[foot]\n[options\nvodka = on\n"));
         assert!(ini_on("[options]\n[foot\nvodka = on\nvodka = invalid\n"));
+    }
+
+    #[test]
+    fn reject_foreign_or_oversized_bindings_before_the_install() {
+        let d = std::env::temp_dir().join(format!("truekeys-installer-test-vodka-check-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join(FILE);
+        for text in ["[renderer]\nEnabled = 1".to_string(), "Enabled = ?".to_string(),
+            "#".repeat(bindings::MAX_BINDINGS + 1), "#".repeat(bindings::MAX_BINDINGS - 1)] {
+            std::fs::write(&p, &text).unwrap();
+            assert!(check_in(&d, true).is_err());
+            assert!(switch_off_in(&d, &mut vec![]).is_err());
+            assert_eq!(std::fs::read_to_string(&p).unwrap(), text);
+        }
+        std::fs::write(&p, "[renderer]\nEnabled = 1").unwrap();
+        switch_back_in(&d, &mut vec![]).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "[renderer]\nEnabled = 1");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_busy_profile_keeps_its_temporary_file_and_original_settings() {
+        let d = std::env::temp_dir().join(format!("truekeys-installer-test-vodka-busy-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join(FILE);
+        let tmp = p.with_extension("ini.truekeys-tmp");
+        let original = "Enabled = 1\nMoveUp = Z\n";
+        std::fs::write(&p, original).unwrap();
+        std::fs::write(&tmp, b"another writer").unwrap();
+        assert!(switch_off_in(&d, &mut vec![]).is_err());
+        assert_eq!(std::fs::read(&tmp).unwrap(), b"another writer");
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), original);
+        std::fs::remove_file(&tmp).unwrap();
+        switch_off_in(&d, &mut vec![]).unwrap();
+        switch_back_in(&d, &mut vec![]).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), original);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

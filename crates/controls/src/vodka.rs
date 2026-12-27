@@ -23,8 +23,7 @@ use alloc::vec::Vec;
 
 #[path = "vodka_ini.rs"]
 mod bindings;
-use bindings::{flag, mode_on, switch_back, switch_off};
-const MAX_BINDINGS: usize = 1 << 20;
+use bindings::{flag, flat_profile, mode_on, switch_back, switch_off, MAX_BINDINGS};
 
 // read_file can return None on error or a short buffer after a partial read.
 // Never round-trip a lossy decoding through a player's settings file.
@@ -93,18 +92,6 @@ fn stock_bindings(text: &str) -> bool {
             .iter().any(|k| key.eq_ignore_ascii_case(k));
     }
     aim && controls
-}
-
-/// A launcher may create an empty custom profile or use keys from another VODKA
-/// version. Reject obvious mismatches without keeping a second list of supported keys.
-fn flat_profile(text: &str) -> bool {
-    text.trim_start_matches('\u{feff}').lines().all(|line| {
-        let code = line.split('#').next().unwrap_or("").trim();
-        code.is_empty() || code.split_once('=').is_some_and(|(name, value)| {
-            let key = name.trim();
-            !key.is_empty() && !key.starts_with('[') && (!key.eq_ignore_ascii_case("Enabled") || flag(value).is_some())
-        })
-    })
 }
 
 fn disabled(mnk: Option<&str>, mousse: Option<&str>) -> bool {

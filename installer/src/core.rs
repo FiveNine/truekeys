@@ -177,14 +177,17 @@ pub fn inspect(dir: &Path) -> std::io::Result<Status> {
 
 /// Writes `bytes` to `path` through a temporary file in the same folder.
 fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_staged(path, &path.with_extension("truekeys-tmp"), bytes)
+}
+
+pub(crate) fn write_staged(path: &Path, tmp: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    let tmp = path.with_extension("truekeys-tmp");
     // Do not truncate another writer's staging file or remove it on failure.
-    let mut file = fs::File::create_new(&tmp)?;
+    let mut file = fs::File::create_new(tmp)?;
     let result = file.write_all(bytes);
     drop(file);
-    result.and_then(|()| fs::rename(&tmp, path)).inspect_err(|_| {
-        let _ = fs::remove_file(&tmp);
+    result.and_then(|()| fs::rename(tmp, path)).inspect_err(|_| {
+        let _ = fs::remove_file(tmp);
     })
 }
 
@@ -296,18 +299,15 @@ fn install_loader(dir: &Path, st: &Status, standin: &[u8], log: &mut Vec<String>
 
 /// The installer may replace both settings files. Check them before changing any DLLs,
 /// then read again at the point of use to pick up subsequent edits.
-fn check_settings(dir: &Path, with_vodka: bool) -> Result<(), String> {
-    let check = |name: &str| {
-        let path = dir.join(name);
-        match read_checked(&path) {
-            Ok(_) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(tr_format!("reading {}: {e}", path.display(), e = e)),
-        }
-    };
-    check(INI)?;
-    if with_vodka {
-        check(vodka::FILE)?;
+fn check_settings(dir: &Path, vodka_on: Option<bool>) -> Result<(), String> {
+    let path = dir.join(INI);
+    match read_checked(&path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(tr_format!("reading {}: {e}", path.display(), e = e)),
+    }
+    if let Some(on) = vodka_on {
+        vodka::check_in(dir, on)?;
     }
     Ok(())
 }
@@ -323,7 +323,8 @@ pub fn install(dir: &Path, on_pengvin: Option<bool>, on_vodka: Option<bool>, con
     };
     // Before anything in the folder changes: the DLL to put in (on Windows, the file beside the installer).
     let standin = payload::standin()?;
-    check_settings(dir, on_vodka == Some(true) || st.vodka)?;
+    let vodka_on = on_vodka.unwrap_or(st.vodka);
+    check_settings(dir, (vodka_on || st.vodka).then_some(vodka_on))?;
     log.push(tr_format!("game: {} (supported build)", file_name(game)));
     install_loader(dir, &st, standin, log)?;
     log.push(format!(
@@ -368,7 +369,6 @@ pub fn install(dir: &Path, on_pengvin: Option<bool>, on_vodka: Option<bool>, con
         ));
     }
     // VODKA: after the bindings file is there and upgraded (the option is one of its lines).
-    let vodka_on = on_vodka.unwrap_or(st.vodka);
     if vodka_on || st.vodka {
         let user = read_checked(&ini_path).map_err(|e| err(tr("reading truekeys.ini"), e))?;
         let set = vodka::set_ini(&user, vodka_on);
@@ -471,19 +471,19 @@ mod tests {
     #[test]
     fn preflight_only_checks_profiles_the_install_will_touch() {
         let d = folder("preflight");
-        assert!(check_settings(&d, true).is_ok());
+        assert!(check_settings(&d, Some(true)).is_ok());
         let ini = d.join(INI);
         for bytes in [b"[foot]\nQ = \xff".to_vec(), b"[\0f\0o\0o\0t\0]\0".to_vec(), vec![b'#'; (4 << 20) + 1]] {
             fs::write(&ini, &bytes).unwrap();
-            assert!(check_settings(&d, false).is_err());
+            assert!(check_settings(&d, None).is_err());
             assert_eq!(fs::read(&ini).unwrap(), bytes);
         }
         fs::write(&ini, "[foot]\nQ = JUMP\n").unwrap();
         let profile = d.join(vodka::FILE);
         let wide: Vec<u8> = "Enabled = 1".encode_utf16().flat_map(u16::to_le_bytes).collect();
         fs::write(&profile, &wide).unwrap();
-        assert!(check_settings(&d, false).is_ok());
-        assert!(check_settings(&d, true).is_err());
+        assert!(check_settings(&d, None).is_ok());
+        assert!(check_settings(&d, Some(true)).is_err());
         assert!(vodka::switch_off_in(&d, &mut vec![]).is_err());
         assert!(vodka::switch_back_in(&d, &mut vec![]).is_err());
         assert_eq!(fs::read(profile).unwrap(), wide);

@@ -731,6 +731,7 @@ macro_rules! pt_format {
     ("Turns the {} off: it has no key until you give it one (Add action on any key)") => { "Desativa {} até você atribuir outra tecla pela opção Adicionar ação" };
     ("Unnamed action {}") => { "Ação sem nome {}" };
     ("VODKA: its keyboard mode setting is back as it was ({FILE})") => { "Configuração anterior do teclado do VODKA restaurada ({FILE})" };
+    ("VODKA: check {} (expected a regular bindings file up to 1 MiB including the restore comment)") => { "VODKA: verifique {}. Use um arquivo normal de teclas de até 1 MiB, incluindo o comentário de restauração" };
     ("VODKA: its own keyboard mode is off already ({FILE})") => { "O modo de teclado do VODKA já está desativado ({FILE})" };
     ("VODKA: no longer set up ({INI}: vodka = off)") => { "Compatibilidade com VODKA desativada ({INI}, vodka = off)" };
     ("VODKA: set up ({INI}: vodka = on)") => { "Compatibilidade com VODKA ativada ({INI}, vodka = on)" };

@@ -451,6 +451,7 @@ macro_rules! zh_format {
     ("Turns the {} off: it has no key until you give it one (Add action on any key)") => { "关闭“{}”，直到重新分配按键（可在任意键上添加动作）" };
     ("Unnamed action {}") => { "未命名动作 {}" };
     ("VODKA: its keyboard mode setting is back as it was ({FILE})") => { "VODKA：已还原原来的键鼠模式设置（{FILE}）" };
+    ("VODKA: check {} (expected a regular bindings file up to 1 MiB including the restore comment)") => { "VODKA：请检查 {}，应为普通键位配置文件，含还原注释在内不能超过 1 MiB" };
     ("VODKA: its own keyboard mode is off already ({FILE})") => { "VODKA：自带键鼠模式已关闭（{FILE}）" };
     ("VODKA: no longer set up ({INI}: vodka = off)") => { "VODKA：兼容模式已关闭（{INI}：vodka = off）" };
     ("VODKA: set up ({INI}: vodka = on)") => { "VODKA：兼容模式已开启（{INI}：vodka = on）" };
