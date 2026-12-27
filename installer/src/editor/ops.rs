@@ -147,6 +147,7 @@ pub fn add_action(doc: &Doc, state_id: &str, key: &str, action: &str, to: AddTo)
             }
             words.push(word);
             let (nd, n) = set_bind(&d, own, &k, &words.join(" "))?;
+            check_reply_keys(doc, &nd, st)?;
             d = nd;
             notes.extend(n);
         }
@@ -492,9 +493,60 @@ fn current(doc: &Doc, state: &'static State, control: &Control, key: &str) -> Co
     })).cloned().unwrap_or_else(|| control.clone())
 }
 
+/// Once [talk] opens, it replaces the opener's whole route. A plain
+/// pass-through can keep the native key, but lose an interaction alias.
+/// Check the completed edit, never an intermediate swap on a parking key.
+fn check_reply_keys(before: &Doc, after: &Doc, page: &State) -> Result<(), String> {
+    use crate::config::{is_mouse_button, Config, Target, What};
+    if !page.classes.contains(&"vehicle") { return Ok(()); }
+    let cfg = Config::parse(&after.text()).0;
+    let talk = cfg.with_layer(Vec::new(), "talk");
+    let Some(&layer) = talk.first() else { return Ok(()) };
+    let original = std::cell::OnceCell::new();
+    // A reset may also restore the other end of a swap.
+    for &(key, _) in &cfg.sections[layer].binds {
+        let Some(reply) = cfg.lookup(&talk, key) else { continue };
+        for base in super::model::STATES.iter().filter(|s| {
+            s.classes.contains(&"vehicle") && s.sections.len() == 1 && (page.id == "talk" || page.id == s.id)
+        }) {
+            let Some(route) = cfg.lookup(&cfg.chain(base.id, false), key) else { continue };
+            let opens = |t: &Target| matches!(&t.what, What::Layer(n) if n == "talk");
+            if !route.iter().any(opens) { continue; }
+            let same_key = |t: &Target| matches!(t.what, What::Key(k) if k == key)
+                && !t.toggle && !t.tap && !t.hold && !t.short;
+            if (!is_mouse_button(key) || reply.iter().any(same_key))
+                && route.iter().all(|t| opens(t) || same_key(t) || reply.contains(t))
+                && reply.iter().all(|t| same_key(t) || matches!(t.what, What::Key(_)) && route.contains(t))
+            {
+                continue;
+            }
+            // Don't block unrelated edits to a profile with a pre-existing overlap.
+            let old = original.get_or_init(|| Config::parse(&before.text()).0);
+            if old.lookup(&old.chain(base.id, false), key) == Some(route)
+                && old.lookup(&old.with_layer(Vec::new(), "talk"), key) == Some(reply)
+            {
+                continue;
+            }
+            let answers = reply.iter().any(|t| matches!(&t.what, What::Action(n, _, _)
+                if matches!(n.as_str(), "INTERACT_LOCKON_POS" | "INTERACT_LOCKON_NEG" | "INTERACT_POS" | "INTERACT_NEG")));
+            return Err(tr(if answers { "Use different keys to open a conversation and reply." }
+                else { "The Talking layer would override this binding. Choose another key." }).into());
+        }
+    }
+    Ok(())
+}
+
 /// Swaps what two keys do in a state (everything visible there moves across); onto a free key it
 /// is a move.
 pub fn swap_keys(doc: &Doc, state_id: &str, a: &str, b: &str) -> OpResult {
+    let (d, notes) = swap_bindings(doc, state_id, a, b)?;
+    check_reply_keys(doc, &d, st(state_id)?)?;
+    Ok((d, notes))
+}
+
+// Reset also reconstructs swaps made by older editors, including ones
+// we would no longer let a player create.
+fn swap_bindings(doc: &Doc, state_id: &str, a: &str, b: &str) -> OpResult {
     let state = st(state_id)?;
     let (Some(a), Some(b)) = (canon_key(a), canon_key(b)) else { return Ok((doc.clone(), Vec::new())) };
     if a == b {
@@ -713,6 +765,7 @@ fn append_words(doc: &Doc, st: &'static State, key: &str, add: &[String]) -> OpR
         words.push(w.clone());
     }
     let (d, n) = set_bind(doc, own, key, &words.join(" "))?;
+    check_reply_keys(doc, &d, st)?;
     notes.extend(n);
     Ok((d, notes))
 }
@@ -914,7 +967,7 @@ fn reset_reply_copy(d: &mut Doc, default: &Doc, m: &Model, dm: &Model, state: &S
     {
         return Err(conflict());
     }
-    let example = swap_keys(default, state.id, &from.key, &to.key)?.0;
+    let example = swap_bindings(default, state.id, &from.key, &to.key)?.0;
     let shown = Model::build(&example);
     let order = state.section_order(m);
     for b in [from, to] {
@@ -1237,6 +1290,7 @@ pub fn reset_key(doc: &Doc, default: &Doc, state_id: &str, key: &str) -> OpResul
             d = set_option(&d, "options", name, dm.option(name).unwrap_or(""))?.0;
         }
     }
+    check_reply_keys(doc, &d, state)?;
     super::swap::check_legacy(doc, &d, Some((&k, &want)))?;
     Ok((d, Vec::new()))
 }
@@ -2140,6 +2194,77 @@ mod tests {
             let free = remove_bind(&doc, "radio", "R").unwrap().0;
             assert!(move_row(&free, page, from, &row, "R").is_ok());
         }
+    }
+
+    #[test]
+    fn a_vehicle_conversation_cannot_open_on_its_own_reply() {
+        let stock = def();
+        let opener = rows_of(&stock, "car", "E").into_iter().find(|r| {
+            matches!(&r.src, RowSrc::Line { words, .. } if words.iter().any(|w| w == "layer:talk"))
+        }).unwrap();
+        for key in ["Mouse1", "Mouse2"] {
+            assert!(move_row(&stock, "car", "E", &opener, key).is_err());
+            assert!(swap_keys(&stock, "car", "E", key).is_err());
+            assert!(swap_keys(&stock, "car", key, "E").is_err());
+        }
+        for (key, value) in [("O", "tap:INTERACT_POS"), ("Mouse4", "")] {
+            let custom = set_bind(&stock, "talk", key, value).unwrap().0;
+            assert!(swap_keys(&custom, "passenger", "E", key).is_err());
+            assert!(move_row(&custom, "car", "E", &opener, key).is_err());
+            assert!(move_word(&custom, "E", key, "INTERACT_LOCKON_VEH").is_ok());
+            assert!(swap_keys(&stock, "car", "E", key).is_ok());
+        }
+    }
+
+    #[test]
+    fn a_reply_cannot_move_onto_the_key_that_opens_the_conversation() {
+        let stock = def();
+        let reply = rows_of(&stock, "talk", "Mouse1").into_iter()
+            .find(|r| r.kind == RowKind::Action("INTERACT_LOCKON_POS".into())).unwrap();
+        assert!(move_row(&stock, "talk", "Mouse1", &reply, "E").is_err());
+        assert!(swap_keys(&stock, "talk", "Mouse1", "E").is_err());
+        assert!(swap_keys(&stock, "talk", "E", "Mouse1").is_err());
+        assert!(add_action(&stock, "talk", "E", "INTERACT_POS", AddTo::Section).is_err());
+        assert!(move_row(&stock, "talk", "Mouse1", &reply, "O").is_ok());
+        assert!(swap_keys(&stock, "talk", "Mouse1", "Mouse2").is_ok());
+        assert_eq!(stock.text(), crate::editor::default_ini());
+    }
+
+    #[test]
+    fn restore_the_opener_before_reintroducing_a_conflicting_reply() {
+        let stock = def();
+        let free = swap_keys(&stock, "talk", "Mouse1", "O").unwrap().0;
+        let moved = swap_keys(&free, "car", "E", "Mouse1").unwrap().0;
+        assert!(reset_key(&moved, &stock, "talk", "Mouse1").is_err());
+        let restored = reset_key(&moved, &stock, "car", "Mouse1").unwrap().0;
+        let end = reset_key(&restored, &stock, "talk", "Mouse1").unwrap().0;
+        assert_eq!(route(&end, "talk", "Mouse1"), route(&stock, "talk", "Mouse1"));
+        assert_eq!(route(&end, "car", "E"), route(&stock, "car", "E"));
+    }
+
+    #[test]
+    fn a_pass_through_must_keep_the_interaction_alias() {
+        let stock = def();
+        let moved = swap_bindings(&stock, "car", "E", "G").unwrap().0;
+        let cfg = crate::config::Config::parse(&moved.text()).0;
+        let key = crate::config::key_code("G").unwrap();
+        let (active, layers) = cfg.with_held_layers(cfg.chain("car", false), &[], &[key]);
+        assert_eq!(layers, ["talk"]);
+        assert_eq!(cfg.lookup_with_source(&active, key).unwrap().0, "talk");
+        for (a, b) in [("E", "G"), ("G", "E")] {
+            assert!(swap_keys(&stock, "car", a, b).is_err());
+            let reset = reset_key(&moved, &stock, "car", a).unwrap().0;
+            assert_eq!(route(&reset, "car", a), route(&stock, "car", a));
+            assert_eq!(route(&reset, "car", b), route(&stock, "car", b));
+            assert!(crate::editor::swap::same_native(&reset.text(), &stock.text()));
+        }
+        let safe = set_bind(&stock, "talk", "O", "key:F22").unwrap().0;
+        assert!(swap_keys(&safe, "car", "E", "O").is_ok());
+        let pass = set_bind(&stock, "talk", "O", "key:O").unwrap().0;
+        let layer = rows_of(&pass, "car", "E").into_iter().find(|r| {
+            matches!(&r.src, RowSrc::Line { words, .. } if words.iter().any(|w| w == "layer:talk"))
+        }).unwrap();
+        assert!(move_row(&pass, "car", "E", &layer, "O").is_ok());
     }
 
     #[test]

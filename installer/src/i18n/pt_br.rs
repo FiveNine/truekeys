@@ -498,6 +498,8 @@ pub(super) fn text(en: &str) -> &str {
         "Takes or leaves cover (RB)." => "Entra ou sai da cobertura.",
         "Takes out the phone (D-pad up)." => "Pega o celular (direcional para cima).",
         "Talk to the person (hold)" => "Falar com a pessoa (segurar)",
+        "Use different keys to open a conversation and reply." => "Use teclas diferentes para iniciar uma conversa e responder.",
+        "The Talking layer would override this binding. Choose another key." => "A camada Conversa substituiria esse atalho. Escolha outra tecla.",
         "Talking" => "Conversa",
         "Tap it to open the trigger pressure meter, then move the mouse up / down (the throttle in vehicles, how hard minigame triggers press); tap again to close. Or hold it to adjust only while held." => "Toque para abrir o medidor de pressão e mova o mouse para cima ou para baixo. Ajuste a aceleração dos veículos ou a pressão dos gatilhos nos minijogos. Toque de novo para fechar ou segure a tecla para ajustar só enquanto ela estiver pressionada.",
         "Tap time (ms)" => "Duração do toque (ms)",
