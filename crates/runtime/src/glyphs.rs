@@ -343,6 +343,7 @@ pub unsafe fn install(base: usize) {
             PAD_PICTURES.store(lib.windows(class.len()).any(|w| w == class.as_bytes()), Ordering::Relaxed);
             let class = alloc::format!("Main_Button_{}", icons::ZQSD_BASE + 12);
             ZQSD_PICTURES.store(lib.windows(class.len()).any(|w| w == class.as_bytes()), Ordering::Relaxed);
+            DVORAK_PICTURES.store(icons::has_dvorak_sticks(lib), Ordering::Relaxed);
             log::line(format_args!("library: {LIBRARY} loaded ({} bytes), {} keycaps", lib.len(), st.keycaps.len()));
         }
         Some(_) => log::line(format_args!("library: {LIBRARY} is not a movie; the game's is used")),
@@ -534,6 +535,8 @@ static PAD_PICTURES: core::sync::atomic::AtomicBool = core::sync::atomic::Atomic
 
 /// The library loaded has the Z Q S D stick pictures and Z + wheel (icons::ZQSD_BASE, EXTRA 2010).
 static ZQSD_PICTURES: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// The loaded library includes all five Dvorak combinations.
+static DVORAK_PICTURES: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 /// What each left-stick icon with keys on it shows for the player's walk keys (icons::walk_sticks
 /// order; 0: the game's number), worked out when the settings are read.
 static WALK_STICK_ICONS: [AtomicU32; 9] = [const { AtomicU32::new(0) }; 9];
@@ -541,14 +544,15 @@ static WALK_STICK_ICONS: [AtomicU32; 9] = [const { AtomicU32::new(0) }; 9];
 fn set_walk_stick_icons(st: &State) {
     let walk = st.cfg.walk_keys();
     let zqsd = ZQSD_PICTURES.load(Ordering::Relaxed);
+    let dvorak = DVORAK_PICTURES.load(Ordering::Relaxed);
     for (slot, n) in WALK_STICK_ICONS.iter().zip(icons::walk_sticks()) {
-        let to = icons::walk_stick_icon(n, walk, &st.keycaps, zqsd);
+        let to = icons::walk_stick_icon(n, walk, &st.keycaps, zqsd, dvorak);
         slot.store(if to == n { 0 } else { to }, Ordering::Relaxed);
     }
 }
 
 /// The picture for a game icon number while the keyboard is in use: a left-stick icon shows the
-/// player's walk keys (W A S D in the library, Z Q S D on AZERTY).
+/// player's walk keys, including the combined AZERTY and Dvorak pictures.
 fn kbm_icon(icon: u32) -> u32 {
     icons::walk_sticks()
         .iter()
