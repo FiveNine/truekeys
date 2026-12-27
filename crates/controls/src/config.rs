@@ -190,8 +190,8 @@ pub struct Mouse {
     pub arcade_fire_key: Option<u16>,
     /// Log the arcade aim's values (twice a second) and what the game reads.
     pub arcade_aim_log: bool,
-    /// Vehicles: the follow camera's auto-center (camera.rs): 0 on (the game's), 1 off, 2 auto
-    /// (held for a moment after the mouse moves).
+    /// Vehicles: the follow camera's auto-center (camera.rs): 0 on (the game's, paused while
+    /// aiming/shooting), 1 off, 2 auto (held while aiming/shooting or for 1.5 s after the mouse moves).
     pub vehicle_auto_center: u8,
     /// Planes: the mouse is the stick, pitch and rudder (plane.rs).
     pub plane_steer: bool,
@@ -225,7 +225,7 @@ impl Default for Mouse {
             arcade_twinshooter_crosshair: false,
             arcade_fire_key: Some(0x01),
             arcade_aim_log: false,
-            vehicle_auto_center: 1,
+            vehicle_auto_center: 2,
             plane_steer: false,
             plane_sensitivity: 1.0,
         }
@@ -1151,6 +1151,41 @@ impl Config {
             .unwrap_or(0x51)
     }
 
+    /// Whether any held key is aiming or firing from a vehicle, resolved from the loaded bindings
+    /// (respecting remapped layouts and layers like `[radio]` / `[talk]` that override a button).
+    pub fn vehicle_aim_active(&self, chain: &[usize], held: &[u16]) -> bool {
+        const VEHICLE_AIM_ACTIONS: &[&str] = &[
+            "VEH_AIM",
+            "VEH_CAR_AIM",
+            "VEH_PASSENGER_AIM",
+            "VEH_BOAT_AIM",
+            "VEH_PLANE_AIM",
+            "VEH_ATTACK",
+            "VEH_CAR_ATTACK",
+            "VEH_PASSENGER_ATTACK",
+            "VEH_BOAT_ATTACK",
+            "VEH_PLANE_ATTACK",
+            "VEH_FLY_ATTACK",
+        ];
+        let is_aim = |name: &str| VEHICLE_AIM_ACTIONS.contains(&name);
+        for &code in held {
+            if let Some(targets) = self.lookup(chain, code) {
+                if targets.iter().any(|t| match &t.what {
+                    What::Action(a, _, _) => is_aim(a),
+                    What::Key(k) => self.keybind.iter().any(|(a, kc)| kc == k && is_aim(a)),
+                    _ => false,
+                }) {
+                    return true;
+                }
+                continue;
+            }
+            if self.keybind.iter().any(|(a, kc)| *kc == code && is_aim(a)) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Every key named anywhere (the keys worth polling).
     pub fn keys(&self) -> Vec<u16> {
         let mut v: Vec<u16> = self.sections.iter().flat_map(|s| s.binds.iter().map(|(c, _)| *c)).collect();
@@ -1753,13 +1788,44 @@ plane_sensitivity = 0
     #[test]
     fn a_leading_utf8_bom_keeps_the_first_mouse_section() {
         for pengvin in [false, true] {
-            for (value, mode) in [("on", 0), ("auto", 2)] {
+            for (value, mode) in [("on", 0), ("off", 1), ("auto", 2)] {
                 let text = format!("\u{feff}[mouse]\r\nvehicle_auto_center = {value}\r\n");
                 let (cfg, notes) = Config::parse_for_host(&text, pengvin);
                 assert_eq!(cfg.mouse.vehicle_auto_center, mode, "{value}: {notes:?}");
                 assert!(notes.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn vehicle_aim_active_follows_the_layout_and_active_layers() {
+        let (def, notes) = Config::parse(include_str!("../../../config/truekeys.ini"));
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(def.mouse.vehicle_auto_center, 2);
+        let car = def.chain("car", false);
+        let m1 = key_code("Mouse1").unwrap();
+        let m2 = key_code("Mouse2").unwrap();
+        assert!(def.vehicle_aim_active(&car, &[m2]));
+        assert!(def.vehicle_aim_active(&car, &[m1]));
+        assert!(!def.vehicle_aim_active(&car, &[key_code("W").unwrap()]));
+        // Layers that override Mouse1 / Mouse2 (radio, talk) don't count as vehicle aiming.
+        let talk = def.with_layer(car.clone(), "talk");
+        assert!(!def.vehicle_aim_active(&talk, &[m1]));
+        assert!(!def.vehicle_aim_active(&talk, &[m2]));
+        let radio = def.with_layer(car, "radio");
+        assert!(!def.vehicle_aim_active(&radio, &[m1]));
+        assert!(!def.vehicle_aim_active(&radio, &[m2]));
+
+        // Remapped layout: vehicle aim / attack moved off mouse buttons onto keyboard keys;
+        // on-foot aim_key alone does not count as vehicle aiming.
+        let (custom, notes) = Config::parse(
+            "[options]\naim_key = K\n[native]\nJ = VEH_CAR_ATTACK\n[car]\nL = VEH_CAR_AIM\n",
+        );
+        assert!(notes.is_empty(), "{notes:?}");
+        let car = custom.chain("car", false);
+        assert!(!custom.vehicle_aim_active(&car, &[m1, m2, key_code("K").unwrap()]));
+        assert!(custom.vehicle_aim_active(&car, &[key_code("J").unwrap()]));
+        assert!(custom.vehicle_aim_active(&car, &[key_code("L").unwrap()]));
     }
 
     #[test]

@@ -281,8 +281,9 @@ both programs are from this build. Normal manual editing still works with older 
   own look input, 1:1 with no stick and no lag; `direct`, `look` and `off` are the other ways.
   `sensitivity`, with `aim_sensitivity` (right mouse held) and `vehicle_sensitivity` on top,
   `vertical_sensitivity` and `invert_y`; scopes turn slower by their field of view (`zoom_scale`).
-  In vehicles the camera stays where the mouse leaves it (`vehicle_auto_center = off`); `on` is the
-  game's own swing back behind the vehicle, `auto` swings back 1.5 s after the mouse last moved.
+  In vehicles the camera stays while aiming/shooting or for 1.5 s after the mouse last moved, then
+  swings back behind the vehicle (`vehicle_auto_center = auto`, the default); `off` keeps it where
+  the mouse leaves it, `on` is the game's own swing back (still paused while aiming/shooting).
   While the weapon wheel is held (Tab) the mouse points at a slot (`wheel_sensitivity`).
 - **Weapon slots:** 1-6 pick a weapon class (1 unarmed, 2 melee, 3 sidearms, 4 binoculars /
   flashlight / fishing rod, 5 long guns, 6 other firearms / throwables); pressing it again goes to
@@ -607,12 +608,13 @@ why it doesn't.
 
 &nbsp;
 
-**Cause.** `[mouse]` in `truekeys.ini`: `vehicle_auto_center = on` (the game's own swing back), or
-the sensitivities.
+**Cause.** `[mouse]` in `truekeys.ini`: `vehicle_auto_center = auto` (the default, swings back 1.5 s
+after the mouse stops and aiming ends) or `on` (the game's own swing back), or the sensitivities.
 
-**Fix.** `vehicle_auto_center = off` keeps the camera where the mouse leaves it (`auto`: until the
-mouse has been still for 1.5 s). `sensitivity` sets the overall speed; `aim_sensitivity`,
-`vehicle_sensitivity` and `vertical_sensitivity` multiply it. Saved changes apply at once.
+**Fix.** `vehicle_auto_center = off` keeps the camera where the mouse leaves it (`auto` holds while
+aiming/shooting and for 1.5 s after the mouse stops). `sensitivity` sets the overall speed;
+`aim_sensitivity`, `vehicle_sensitivity` and `vertical_sensitivity` multiply it. Saved changes apply
+at once.
 
 </details>
 

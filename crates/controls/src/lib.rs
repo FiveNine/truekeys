@@ -3393,7 +3393,6 @@ mod game {
         // camera swinging back.
         camera::NO_COAST.store(k.cfg.mouse.no_coast && !pad_mode, Ordering::Relaxed);
         camera::BYPASS_ON.store(native, Ordering::Relaxed);
-        camera::IN_VEHICLE.store(in_vehicle && !pad_mode, Ordering::Relaxed);
         crate::worldmap::DRAG_INVERT.store(k.cfg.map_drag_invert, Ordering::Relaxed);
         let mut rec_mouse = (0, 0);
         let mut want_out = false;
@@ -3447,6 +3446,11 @@ mod game {
             k.log.line(if plane { "PLANE the mouse is the stick: up / down pitch, sideways the rudder" } else { "PLANE mouse steering suspended" });
         }
         // Steering a plane, the camera swings back behind it (the game's): the mouse doesn't move it.
+        let in_veh_kbm = in_vehicle && !pad_mode;
+        let veh_aim = in_veh_kbm && live && !plane && !photo && !arcade && !phone_here
+            && !wheel_now && !menu_blocks_look && k.cfg.vehicle_aim_active(&chain, &held);
+        camera::IN_VEHICLE.store(in_veh_kbm, Ordering::Relaxed);
+        camera::set_vehicle_aiming(veh_aim);
         camera::AUTO_CENTER_MODE.store(if plane { 0 } else { k.cfg.mouse.vehicle_auto_center }, Ordering::Relaxed);
         if pressure_down != k.pressure_held {
             k.pressure_held = pressure_down;

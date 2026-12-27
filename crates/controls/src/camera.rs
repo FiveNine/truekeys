@@ -90,12 +90,39 @@ fn native_zoom(enabled: bool, factor: f32) -> f32 {
     if enabled && factor.is_finite() && (0.02..=2.0).contains(&factor) { factor } else { 1.0 }
 }
 
+/// How long `vehicle_auto_center = auto` holds the camera after the mouse last moved (or after
+/// vehicle aiming/shooting ended) before letting the game swing it back behind the vehicle.
+pub(crate) const AUTO_CENTER_IDLE_US: u64 = 1_500_000;
+
+/// Whether the vehicle follow camera's auto-center update should be held on this frame.
+/// - `mode == 1` (`off`): always held while in a vehicle;
+/// - `mode == 2` (`auto`): held while aiming/shooting or within [`AUTO_CENTER_IDLE_US`] of the
+///   last mouse movement (or aim/shoot release);
+/// - `mode == 0` (`on`): the game's own swing-back, still held while actively aiming/shooting.
+#[inline]
+pub(crate) fn should_hold_auto_center(
+    in_vehicle: bool,
+    mode: u8,
+    aiming: bool,
+    now_us: u64,
+    last_move_us: u64,
+) -> bool {
+    if !in_vehicle {
+        return false;
+    }
+    match mode {
+        1 => true,
+        2 => aiming || (last_move_us != 0 && now_us.saturating_sub(last_move_us) < AUTO_CENTER_IDLE_US),
+        _ => aiming,
+    }
+}
+
 #[cfg(not(test))]
 pub use imp::*;
 
 #[cfg(not(test))]
 mod imp {
-use super::{AtomicPair, native_zoom, share_latched};
+use super::{AtomicPair, native_zoom, share_latched, should_hold_auto_center};
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
@@ -654,34 +681,40 @@ const AUTO_CENTER_CALL: u32 = 0x007C_5EE1;
 const AUTO_CENTER: u32 = 0x00B6_9900;
 /// The auto-center update's first bytes (push rsi/rdi/rbx; sub rsp,0x20; mov rax,[rcx+0xD8]).
 const AUTO_CENTER_HEAD: [u8; 14] = [0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x81, 0xD8, 0x00, 0x00, 0x00];
-const AUTO_CENTER_IDLE_US: u64 = 1_500_000;
 
 /// `[mouse] vehicle_auto_center` as the step sets it: 0 on (the game's), 1 off, 2 auto.
-pub static AUTO_CENTER_MODE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+pub static AUTO_CENTER_MODE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(2);
 /// Set by the step: the keyboard and mouse are in use and the player sits in a vehicle.
 pub static IN_VEHICLE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-/// When the mouse last moved (us; set in [`on_raw_input`]).
+/// Set by the step: the player is aiming or shooting from a vehicle.
+static VEHICLE_AIMING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// When the mouse last moved or vehicle aiming/shooting was last active (us).
 static LAST_MOVE_US: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 /// Report: auto-center updates held.
 pub static AUTO_CENTER_HELD: AtomicI32 = AtomicI32::new(0);
 static AC_BASE: AtomicUsize = AtomicUsize::new(0);
 
 fn note_mouse_move() {
-    LAST_MOVE_US.store(host::sys::now_us(), Ordering::Relaxed);
+    LAST_MOVE_US.store(host::sys::now_us(), Ordering::Release);
+}
+
+/// Updates whether the player is actively aiming or shooting in a vehicle. While active, the
+/// auto-center idle clock is kept fresh so releasing aim/fire waits the full 1.5 s before
+/// swinging back.
+pub fn set_vehicle_aiming(aiming: bool) {
+    VEHICLE_AIMING.store(aiming, Ordering::Relaxed);
+    if aiming {
+        note_mouse_move();
+    }
 }
 
 fn hold_auto_center() -> bool {
-    if !IN_VEHICLE.load(Ordering::Relaxed) {
-        return false;
-    }
-    match AUTO_CENTER_MODE.load(Ordering::Relaxed) {
-        1 => true,
-        2 => {
-            let last = LAST_MOVE_US.load(Ordering::Relaxed);
-            last != 0 && host::sys::now_us().saturating_sub(last) < AUTO_CENTER_IDLE_US
-        }
-        _ => false,
-    }
+    let in_vehicle = IN_VEHICLE.load(Ordering::Relaxed);
+    let mode = AUTO_CENTER_MODE.load(Ordering::Relaxed);
+    let aiming = VEHICLE_AIMING.load(Ordering::Relaxed);
+    let last = LAST_MOVE_US.load(Ordering::Acquire);
+    let now = if mode == 2 && in_vehicle && !aiming && last != 0 { host::sys::now_us() } else { 0 };
+    should_hold_auto_center(in_vehicle, mode, aiming, now, last)
 }
 
 fn plain_ptr(p: usize) -> bool {
@@ -790,5 +823,25 @@ mod tests {
         assert!(share_latched(0x1000, 0x2000, 12_000, 1000, 1000));
         assert!(!share_latched(0x1000, 0x2000, 50_000, 1000, 1000));
         assert!(!share_latched(0x1000, 0x2000, 12_000, 1000, 1016));
+    }
+
+    #[test]
+    fn auto_center_holds_on_mouse_move_and_vehicle_aiming_then_releases_after_idle() {
+        let t0 = 10_000_000u64;
+        // Not in a vehicle: never holds.
+        assert!(!should_hold_auto_center(false, 1, true, t0, t0));
+        assert!(!should_hold_auto_center(false, 2, true, t0, t0));
+        // off (1): always holds in a vehicle.
+        assert!(should_hold_auto_center(true, 1, false, t0 + 5_000_000, t0));
+        // auto (2): holds for 1.5 s after any mouse movement, then lets the game center.
+        assert!(!should_hold_auto_center(true, 2, false, t0, 0));
+        assert!(should_hold_auto_center(true, 2, false, t0 + AUTO_CENTER_IDLE_US - 1, t0));
+        assert!(!should_hold_auto_center(true, 2, false, t0 + AUTO_CENTER_IDLE_US, t0));
+        // auto (2): aiming/shooting holds even if the mouse has been still past 1.5 s.
+        assert!(should_hold_auto_center(true, 2, true, t0 + 10_000_000, t0));
+        assert!(should_hold_auto_center(true, 2, true, t0, 0));
+        // on (0): game's own when idle, still paused while actively aiming/shooting.
+        assert!(!should_hold_auto_center(true, 0, false, t0, t0));
+        assert!(should_hold_auto_center(true, 0, true, t0 + 10_000_000, t0));
     }
 }
