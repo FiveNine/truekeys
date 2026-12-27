@@ -174,6 +174,7 @@ Requirements: [rustup](https://rustup.rs) (the toolchain and Windows target in
 from Linux [cargo-xwin](https://github.com/rust-cross/cargo-xwin).
 
 ```sh
+cargo build --release -p truekeys-runtime --features asi --target-dir target/asi           # optional ASI, rename truekeys_runtime.dll to truekeys.asi
 cargo build --release -p truekeys-runtime --features standin --target-dir target/standin   # the DLL the installer puts in
 cargo build --release -p truekeys-runtime --features pengvin --target-dir target/pengvin   # the one for PengVIn (Linux installer)
 python3 tools/build_icon_library.py                                                        # out/input_icons_truekeys.gfx
@@ -205,6 +206,47 @@ these copies on Uninstall.
 </details>
 
 ## Using it
+
+### Live bindings
+
+Run the editor and runtime from the same build. Open **Bindings** for the game folder containing
+`truekeys.ini`. **Follow game** selects the active layout, including vehicle types, aiming and the
+map. Lockpicking follows the game even without a custom `[minigame]` section. Radio and
+conversation controls appear over the current on-foot or vehicle bindings. Selecting a layout
+or editing a key turns following off. Check **Follow game** to resume.
+**Follow game** starts on. **Highlight keys** starts off. Enable it separately to show keyboard,
+mouse and wheel input in teal. This includes unbound keys while the game has focus. **Live** indicates a recent update from the focused game.
+
+During a long load, the game can stop sending input updates. After the first status report,
+the Windows editor checks a separate session marker held by the runtime. The native Linux
+editor checks the PengVIn process ID and start time through /proc. While that session
+is still present, the editor shows **Game running** and **Waiting for game**, clears stale
+highlights and keeps native key changes queued. Live updates resume automatically.
+Older plugins and the Linux editor paired with a Windows runtime under Wine use the
+15-second status timeout. For the loading check under Wine, use the Windows editor in
+the same prefix.
+
+| Host | Which build to use |
+| --- | --- |
+| LMB with a native ASI loader | Windows editor and matching `mods/truekeys.asi` |
+| VODKA and other Windows DLL hosts | Windows editor and its matching `truekeys.dll`. Follow the VODKA setup above where applicable. |
+| PengVIn | Linux editor with **I use PengVIn** selected when installing or updating |
+| Wine or Proton | Linux editor with access to the same game folder and shared memory, or Windows editor in the same Wine prefix |
+| Older patched copies | Rebuild the patched copy with this runtime and use the matching editor |
+
+The plugin advertises a session identifier in `truekeys-status.txt`. No key data is added to
+that file. Windows uses a named mapping. Linux uses a private temporary page in `/dev/shm` for
+the same user. Wine needs its usual Z: mapping to access that directory from the Linux editor.
+Containers or sandboxes with separate shared memory namespaces cannot use this connection.
+Highlights clear when the game loses focus. The runtime clears each reader’s page when its request
+expires, even if another reader is still active. On Linux, reopening the editor after
+a crash reconnects to the running game automatically.
+Other processes running as the same user are not isolated from this data.
+
+If the controls are absent, check that the game is running, the selected folder is correct and
+both programs are from this build. Normal manual editing still works with older runtimes.
+
+### Controls and settings
 
 - **Bindings:** `truekeys.ini` next to the game. Saved changes apply within a second while the
   game runs, except `[native]` lines: change those with the game closed. The file documents its own

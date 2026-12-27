@@ -3,6 +3,7 @@
 
 use crate::i18n::tr;
 pub mod bindings;
+mod live;
 pub mod install;
 pub mod logo;
 pub mod settings;
