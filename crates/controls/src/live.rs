@@ -166,6 +166,10 @@ impl Publisher {
         Interest::Idle
     }
 
+    pub fn discard_taps(&mut self) {
+        self.until.fill(0);
+    }
+
     pub fn capture(
         &mut self,
         now: u64,
@@ -186,7 +190,7 @@ impl Publisher {
         };
         let previous = core::mem::replace(&mut self.previous, interest);
         if previous == Interest::Highlights && interest != previous {
-            self.until.fill(0);
+            self.discard_taps();
         }
         match interest {
             Interest::Idle => {
@@ -305,6 +309,21 @@ fn ticks() -> u64 {
     {
         super::platform::now()
     }
+}
+
+#[test]
+fn an_interruption_between_samples_ends_only_the_previous_taps() {
+    let mut publisher = Publisher::new(&[]);
+    let table = [0; 256];
+    let old = publisher.highlights(100, &table, &[32, codes::WHEEL_UP], core::iter::empty());
+    assert_ne!(old, Keys::default());
+    assert_eq!(
+        publisher.highlights(110, &table, &[], core::iter::empty()),
+        old
+    );
+    publisher.discard_taps();
+    let next = publisher.highlights(120, &table, &[1], core::iter::empty());
+    assert_eq!(next, [2, 0, 0, 0, 0]);
 }
 
 #[test]

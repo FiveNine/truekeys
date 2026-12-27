@@ -2067,13 +2067,6 @@ mod game {
             }
         }
 
-        // Capture before menu handling consumes clicks and movement keys.
-        #[cfg(all(feature = "live", windows))]
-        let live_input = {
-            let extra = crate::live::unbound_mouse(&k.keys, presses, wheel, host::os::async_key_down);
-            k.live.capture(now, focus.is_some(), &table.0, &held, extra)
-        };
-
         // The device in use (`host_pad = auto`, device.rs): the keyboard and mouse, until the host
         // writes pad input while they are quiet (a controller); then the controller, until a key,
         // a mouse button, a wheel notch or the mouse moving. The spare keys (F13-F24) are the
@@ -2087,6 +2080,18 @@ mod game {
         if wheel_pending && interrupted {
             crate::discard_old_wheel(wheel, &mut held, &mut k.wheel_queue, &mut k.wheel_until, &mut k.wheel_next);
         }
+
+        // Capture after focus cleanup, before menu handling consumes clicks and movement keys.
+        #[cfg(all(feature = "live", windows))]
+        let live_input = {
+            if interrupted && focus.is_some() {
+                // We missed the unfocused frame. Do not extend taps across it.
+                k.live.discard_taps();
+            }
+            let extra = crate::live::unbound_mouse(&k.keys, presses, wheel, host::os::async_key_down);
+            k.live.capture(now, focus.is_some(), &table.0, &held, extra)
+        };
+
         let spare = |c: usize| (0x7C..=0x87).contains(&c);
         let keys_down = wheel != 0
             || held.iter().any(|&c| !spare(usize::from(c)))
