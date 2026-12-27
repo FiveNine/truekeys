@@ -63,6 +63,8 @@ mod radiomenu;
 mod cable;
 #[cfg_attr(test, allow(dead_code))]
 mod arcade;
+#[cfg_attr(test, allow(dead_code))]
+mod plane;
 mod confine;
 mod device;
 mod interaction;
@@ -662,6 +664,11 @@ mod game {
         pool_stick: crate::pool::Cue,
         pool_ms: u64,
         pool_watch_ms: u64,
+        /// plane.rs: the mouse is the plane's stick (`[mouse] plane_steer`, the look key not held);
+        /// the last tick.
+        plane: bool,
+        plane_stick: crate::plane::Steer,
+        plane_ms: u64,
         /// arcade.rs: which arcade shooting game is open, the mouse as its aim, the last
         /// tick, and until when a sighting of its actions keeps it open (the grace).
         arcade: bool,
@@ -3373,7 +3380,6 @@ mod game {
         camera::NO_COAST.store(k.cfg.mouse.no_coast && !pad_mode, Ordering::Relaxed);
         camera::BYPASS_ON.store(native, Ordering::Relaxed);
         camera::IN_VEHICLE.store(in_vehicle && !pad_mode, Ordering::Relaxed);
-        camera::AUTO_CENTER_MODE.store(k.cfg.mouse.vehicle_auto_center, Ordering::Relaxed);
         crate::worldmap::DRAG_INVERT.store(k.cfg.map_drag_invert, Ordering::Relaxed);
         let mut rec_mouse = (0, 0);
         let mut want_out = false;
@@ -3415,6 +3421,18 @@ mod game {
             (0, 0)
         };
         let pressure_down = k.pressure_toggle.step(pressure_key, pressure_live, now, pressure_dy);
+        // A plane with the mouse as its stick (plane.rs), unless the look key is held.
+        let plane = live && world && !photo && state == "plane" && !phone_here && !wheel_now && !radio
+            && !menu_blocks_look && !pressure_down && !minigame && !arcade && !cable
+            && k.cfg.mouse.plane_steer && !k.cfg.plane_look_key.is_some_and(|l| held.contains(&l));
+        let plane_dt = now.saturating_sub(core::mem::replace(&mut k.plane_ms, now));
+        if plane != k.plane {
+            k.plane = plane;
+            k.plane_stick = Default::default();
+            k.log.line(if plane { "PLANE the mouse is the stick: up / down pitch, sideways the rudder" } else { "PLANE mouse steering suspended" });
+        }
+        // Steering a plane, the camera swings back behind it (the game's): the mouse doesn't move it.
+        camera::AUTO_CENTER_MODE.store(if plane { 0 } else { k.cfg.mouse.vehicle_auto_center }, Ordering::Relaxed);
         if pressure_down != k.pressure_held {
             k.pressure_held = pressure_down;
             let pct = crate::meter::reported_percent(k.throttle);
@@ -3560,6 +3578,19 @@ mod game {
                         *values.entry(id).or_insert(0.0) += v;
                     }
                 }
+            }
+            k.cam_pending = None;
+        } else if plane {
+            // Steering bypasses the camera paths that normally release the wheel.
+            if k.wheel_was_open {
+                hooks::set_right_stick(None);
+                k.wheel_was_open = false;
+            }
+            // A plane steered by the mouse (plane.rs): the camera stays behind it.
+            camera::NATIVE_ON.store(false, Ordering::Release);
+            let m = k.cfg.mouse;
+            for (id, v) in k.plane_stick.step(camera::take(), m.plane_sensitivity, m.vertical_sensitivity, plane_dt, m.invert_y) {
+                *values.entry(id).or_insert(0.0) += v;
             }
             k.cam_pending = None;
         } else if native && live && !wheel_now && !menu_blocks_look {
@@ -4585,6 +4616,9 @@ mod game {
                 pool_stick: Default::default(),
                 pool_ms: 0,
                 pool_watch_ms: 0,
+                plane: false,
+                plane_stick: Default::default(),
+                plane_ms: 0,
                 arcade: false,
                 arcade_game: None,
                 arcade_buttons: Default::default(),
