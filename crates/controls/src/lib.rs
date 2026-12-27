@@ -533,6 +533,7 @@ mod game {
         cable_watch_ms: u64,
         /// FPV drone movement (drone.rs) and the last step's time.
         drone: bool,
+        drone_since: Option<u32>,
         drone_stick: crate::cable::Stick,
         drone_stick_y: crate::cable::Stick,
         drone_ms: u64,
@@ -3194,10 +3195,11 @@ mod game {
         }
         // Only look for a drone while flying. Reset queued movement whenever
         // another control takes the mouse, even for a single frame.
-        let drone_watch = world && own_pad && live && state == "heli" && k.cfg.mouse.camera != CameraMode::Off;
+        let drone_watch = world && own_pad && live && state == "heli" && k.cfg.mouse.camera != CameraMode::Off
+            && !wheel_now && !radio && !photo && !phone_here && !menu_blocks_look && !pressure_down
+            && !minigame && !cable && !pool_shot;
         hooks::learn::set_tracking(hooks::learn::DRONE_READS, drone_watch);
-        let drone = drone_watch && !wheel_now && !phone_here && !menu_blocks_look && !pressure_down
-            && !minigame && !cable && !pool_shot && crate::drone::yawing(hooks::learn::read_within);
+        let drone = crate::drone::yawing(&mut k.drone_since, drone_watch, hooks::learn::frame(), hooks::learn::read_within);
         if drone != k.drone {
             k.drone = drone;
             k.drone_stick = Default::default();
@@ -4255,6 +4257,7 @@ mod game {
                 cable_ms: 0,
                 cable_watch_ms: 0,
                 drone: false,
+                drone_since: None,
                 drone_stick: Default::default(),
                 drone_stick_y: Default::default(),
                 drone_ms: 0,

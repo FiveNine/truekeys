@@ -11,26 +11,48 @@ pub fn watches_action(id: usize) -> bool {
     FLIGHT.contains(&id) || OTHER.contains(&id)
 }
 
-pub fn yawing(read: impl Fn(usize, u32) -> bool) -> bool {
-    FLIGHT.iter().all(|&id| read(id, 2)) && !OTHER.iter().any(|&id| read(id, 3))
+/// With read logging on, a car can leave all six flight reads in the shared
+/// history. Only count flight samples from this turn at the controls. Keep
+/// the longer veto for helicopter yaw and broad polls across transitions.
+pub fn yawing(since: &mut Option<u32>, watch: bool, frame: u32, read: impl Fn(usize, u32) -> bool) -> bool {
+    if !watch {
+        *since = None;
+        return false;
+    }
+    let age = frame.wrapping_sub(*since.get_or_insert(frame)).min(2);
+    FLIGHT.iter().all(|&id| read(id, age)) && !OTHER.iter().any(|&id| read(id, 3))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn flying(read: impl Fn(usize, u32) -> bool) -> bool {
+        yawing(&mut Some(96), true, 100, read)
+    }
+
+    #[test]
+    fn returning_to_flight_forgets_old_axes_but_not_a_helicopter_veto() {
+        let mut since = Some(20);
+        assert!(!yawing(&mut since, false, 100, |_, _| true));
+        assert!(!yawing(&mut since, true, 101, |id, age| FLIGHT.contains(&id) && age >= 1));
+        assert!(!yawing(&mut since, true, 102, |id, age| FLIGHT.contains(&id) && age >= 2));
+        assert!(yawing(&mut since, true, 102, |id, age| FLIGHT.contains(&id) && age >= 1));
+        assert!(!yawing(&mut since, true, 102, |id, age| FLIGHT.contains(&id) || (id == 0xb6 && age >= 3)));
+    }
+
     #[test]
     fn the_flight_axes_alone_do_not_identify_a_drone() {
-        assert!(yawing(|id, frames| frames == 2 && FLIGHT.contains(&id)));
-        assert!(!yawing(|_, _| true));
-        assert!(!yawing(|_, _| false));
+        assert!(flying(|id, frames| frames == 2 && FLIGHT.contains(&id)));
+        assert!(!flying(|_, _| true));
+        assert!(!flying(|_, _| false));
         for missing in FLIGHT {
-            assert!(!yawing(|id, _| id != missing && FLIGHT.contains(&id)));
+            assert!(!flying(|id, _| id != missing && FLIGHT.contains(&id)));
         }
         // The helicopter cutscene still polls LOOK and all flight axes
         // after the initial bulk poll, but it also reads both yaw keys.
         for other in OTHER {
-            assert!(!yawing(|id, frames| FLIGHT.contains(&id) || (id == other && frames == 3)));
+            assert!(!flying(|id, frames| FLIGHT.contains(&id) || (id == other && frames == 3)));
         }
     }
 
