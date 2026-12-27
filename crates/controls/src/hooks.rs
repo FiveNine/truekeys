@@ -456,6 +456,7 @@ pub mod learn {
     pub static READ_TRACKING: AtomicU32 = AtomicU32::new(0);
     pub const DOOR_READS: u32 = 8192;
     pub const VIEWFINDER_READS: u32 = 16384;
+    pub const NAV_READS: u32 = 32768;
     pub const LOG_READS: u32 = 1;
     pub const FISHING_READS: u32 = 2;
     pub const PRESSURE_READS: u32 = 4;
@@ -496,6 +497,7 @@ pub mod learn {
         if let Some(id) = id_of(state) {
             if (tracking & DOOR_READS != 0 && crate::door::watches(id))
                 || (tracking & VIEWFINDER_READS != 0 && crate::viewfinder::watches(id))
+                || (tracking & NAV_READS != 0 && crate::quick_nav::watches(id))
             {
                 READ[id].store(frame(), Ordering::Relaxed);
                 return;
