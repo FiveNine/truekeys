@@ -95,6 +95,18 @@ fn stock_bindings(text: &str) -> bool {
     aim && controls
 }
 
+/// A launcher may create an empty custom profile or use keys from another VODKA
+/// version. Reject obvious mismatches without keeping a second list of supported keys.
+fn flat_profile(text: &str) -> bool {
+    text.trim_start_matches('\u{feff}').lines().all(|line| {
+        let code = line.split('#').next().unwrap_or("").trim();
+        code.is_empty() || code.split_once('=').is_some_and(|(name, value)| {
+            let key = name.trim();
+            !key.is_empty() && !key.starts_with('[') && (!key.eq_ignore_ascii_case("Enabled") || flag(value).is_some())
+        })
+    })
+}
+
 fn disabled(mnk: Option<&str>, mousse: Option<&str>) -> bool {
     mnk.and_then(flag) == Some(false) || matches!(mousse, Some("keys" | "pad"))
 }
@@ -153,18 +165,21 @@ pub fn check(vodka: bool) -> (Found, String) {
         return (Found::Unchecked, String::from("VODKA WARNING: LARP_MNK_BINDINGS points at truekeys.ini. Choose VODKA's bindings file."));
     }
     let path = host::sys::WidePath::from_units(&units);
+    let skipped = || (Found::Unchecked, alloc::format!("VODKA WARNING: couldn't safely update {shown}; check file access, UTF-8 encoding and the 1 MiB limit. No settings were replaced."));
+    if !direct && host::sys::regular_file(&path).is_none() {
+        return skipped();
+    }
     // VODKA's launcher writes the file before the start; a missing file is VODKA's default (on).
     let size = host::sys::file_stamp(&path).map(|(_, n)| n);
     let bytes = host::sys::read_file(&path, MAX_BINDINGS);
-    let skipped = || (Found::Unchecked, alloc::format!("VODKA WARNING: couldn't safely update {shown}; check file access, UTF-8 encoding and the 1 MiB limit. No settings were replaced."));
     let Some(text) = bindings_text(bytes.as_deref(), size) else {
         return skipped();
     };
-    if direct && !stock_bindings(text) {
+    if !flat_profile(text) || (direct && !stock_bindings(text)) {
         return (Found::Unchecked, alloc::format!("VODKA: unrecognized bindings in {shown}. Check Enabled manually. No settings were replaced."));
     }
     let save = |new: &str| {
-        (!direct || host::sys::regular_file(&path) == Some(true))
+        host::sys::regular_file(&path) == Some(bytes.is_some())
             && host::sys::write_file_checked(&path, bytes.as_deref(), new.as_bytes())
     };
     if !vodka {
@@ -254,6 +269,17 @@ mod tests {
         // Other hosts and unknown paths: nothing of theirs is touched.
         for exe in [r"D:\lmb\larp.exe", r"D:\vodka\game.exe", r"D:\V\vodka-launcher.exe", r"D:\V\vodka-other.exe", "vodka.exe", ""] {
             assert!(files(exe, Some(r"C:\Local")).is_empty(), "{exe}");
+        }
+    }
+
+    #[test]
+    fn explicit_paths_keep_empty_or_custom_layouts_but_skip_other_file_formats() {
+        for profile in ["", "# new", "\u{feff}Enabled = 1", "Sprint = Shift\nA = ", "NewAction = Q\n"] {
+            assert!(flat_profile(profile));
+        }
+        for bad in ["[options]\nEnabled = 1", "[render]\nNativeAim=1\nKeyboardDriving=1",
+            "Enabled = ?", "not a setting", "= missing name"] {
+            assert!(!flat_profile(bad));
         }
     }
 
