@@ -82,7 +82,7 @@ impl Pc {
             let accept = self.accept && !self.d.capturing(self.now);
             if let Some(c) = self.d.step(&mut self.ui, self.now, accept, &is, self.wheel, &|| letters, &name) {
                 self.writes += usize::from(self.writable);
-                self.d.written(&mut self.ui, self.writable);
+                self.d.written(&mut self.ui, &c, self.writable);
                 if self.writable {
                     self.file = c.text;
                     self.load();
@@ -635,4 +635,52 @@ fn restoring_the_mouse_also_requires_a_backup() {
     p.ui.answers.push((About::AllMouse, true));
     let change = p.d.step(&mut p.ui, p.now, false, &|_| None, 0, &|| US, &name).unwrap();
     assert!(change.keep_old);
+}
+
+#[test]
+fn a_mouse_slider_waiting_to_settle_cannot_replace_a_reloaded_file() {
+    let mut p = Pc::stock();
+    p.ui.want(Do::Set(set("sensitivity"), 170));
+    p.run(1);
+    assert_eq!(p.writes, 0);
+    p.file = rebind::with_mouse(&p.file, "sensitivity", "2.5");
+    let fresh = p.file.clone();
+    p.load();
+    p.settle();
+    assert_eq!(p.writes, 0);
+    assert_eq!(p.file, fresh);
+    assert_eq!(p.alert.as_ref().unwrap().title, "Bindings changed");
+    p.answer(true);
+    p.ui.want(Do::Set(set("sensitivity"), 180));
+    p.settle();
+    assert_eq!(p.writes, 1);
+    assert_eq!(Config::parse(&p.file).0.mouse.sensitivity, 1.8);
+}
+
+#[test]
+fn a_restore_question_is_not_consent_to_reset_a_newly_loaded_profile() {
+    let mut p = Pc::stock();
+    p.ui.restore_all(false);
+    p.run(3);
+    p.file = p.file.replacen("Space = JUMP", "F9 = JUMP", 1);
+    assert_ne!(p.file, STOCK);
+    let fresh = p.file.clone();
+    p.load();
+    p.answer(true);
+    p.settle();
+    assert_eq!(p.writes, 0);
+    assert_eq!(p.file, fresh);
+}
+
+#[test]
+fn a_binding_written_here_keeps_a_pending_slider() {
+    let mut p = Pc::stock();
+    p.ui.want(Do::Set(set("sensitivity"), 170));
+    p.run(1);
+    p.accept(row(0, "Jump / Climb"));
+    p.press(code("F8"));
+    p.settle();
+    assert_eq!(p.writes, 2);
+    assert_eq!(p.key(row(0, "Jump / Climb")), "F8");
+    assert_eq!(Config::parse(&p.file).0.mouse.sensitivity, 1.7);
 }

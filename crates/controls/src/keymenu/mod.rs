@@ -574,6 +574,8 @@ pub struct Driver {
     /// Settings on their way into the file, and since when nothing more came.
     pending: Vec<(Item, i32)>,
     pending_at: u64,
+    /// Pending clicks, answers and slider values belonged to the previous document.
+    reloaded: bool,
     accept_was: bool,
     /// [`Driver::labels`] may be other ones now.
     new: bool,
@@ -589,6 +591,7 @@ impl Driver {
     /// The file as it was just read. `letters`: the letters of the player's keyboard
     /// ([`rebind::letters`]).
     pub fn loaded(&mut self, text: &str, mouse: &Mouse, letters: [u8; 26]) {
+        self.reloaded |= !self.stock.is_empty() && self.text != text;
         self.text = text.to_string();
         self.mouse = mouse.clone();
         self.keys = rebind::keys(text);
@@ -693,6 +696,25 @@ impl Driver {
     /// One frame, as [`Driver::frame`], noting whether the page has to show something else.
     #[allow(clippy::too_many_arguments)]
     pub fn step(&mut self, ui: &mut Ui, now: u64, accept: bool, down: &dyn Fn(Option<u16>) -> Option<u16>, wheel: i32, letters: &dyn Fn() -> [u8; 26], name: &dyn Fn(u16) -> String) -> Option<Change> {
+        if core::mem::take(&mut self.reloaded)
+            && (ui.busy() || !ui.answers.is_empty() || ui.todo.iter().any(|d| !matches!(d, Do::Opened))
+                || !self.pending.is_empty() || self.wait.row.is_some())
+        {
+            self.wait.stop(now);
+            self.pending.clear();
+            self.new = true;
+            ui.todo.clear();
+            ui.answers.clear();
+            ui.accept = false;
+            ui.ask(Ask {
+                about: About::Told,
+                title: "Bindings changed",
+                body: "Another program changed truekeys.ini. Review the new bindings and try your change again.".to_string(),
+                yes: "OK",
+                no: "",
+            });
+            return None;
+        }
         let was = (self.wait.row, self.pending.len(), self.letters);
         let change = self.frame(ui, now, accept, down, wheel, letters, name);
         self.new |= was != (self.wait.row, self.pending.len(), self.letters);
@@ -799,8 +821,11 @@ impl Driver {
     }
 
     /// Whether a change could be written.
-    pub fn written(&mut self, ui: &mut Ui, ok: bool) {
-        if !ok {
+    pub fn written(&mut self, ui: &mut Ui, change: &Change, ok: bool) {
+        if ok {
+            // Loading our own change must keep a pending edit to another row.
+            self.text.clone_from(&change.text);
+        } else {
             ui.ask(Ask {
                 about: About::Told,
                 title: "Nothing was changed",

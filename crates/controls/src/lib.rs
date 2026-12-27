@@ -1121,7 +1121,7 @@ mod game {
             if let Some(change) = change {
                 let ok = self.write_ini(&change);
                 self.log.line(&alloc::format!("KEYMENU {}: {}", change.what, if ok { "written" } else { "the file could not be written" }));
-                self.key_page.written(&mut crate::keymenu::UI.lock(), ok);
+                self.key_page.written(&mut crate::keymenu::UI.lock(), &change, ok);
                 if ok {
                     self.load_config(true);
                 }
