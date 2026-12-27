@@ -243,6 +243,25 @@ pub fn key_for_action(cfg: &Config, state: &str, action: &str) -> Option<u16> {
         }
     }
     let native = cfg.keybind.iter().find(|(n, _)| n == action).map(|&(_, k)| k)?;
+    // The tractor tutorial labels the action COVER, but the car reads
+    // VEH_CAR_ATTACK. Never advertise the radio key as the attack key.
+    // Leave explicit COVER bindings and other states alone.
+    if state == "car" && action == "COVER" {
+        let chain = cfg.chain(state, false);
+        let radio = cfg.lookup(&chain, native).is_some_and(|targets| {
+            targets.iter().any(|t| matches!(&t.what, What::Layer(layer) if layer == "radio"))
+        });
+        if radio {
+            if let Some(key) = key_for_action(cfg, state, "VEH_CAR_ATTACK") {
+                // A custom layer may have replaced the native attack key too.
+                if key != native && cfg.lookup(&chain, key).is_none_or(|targets| {
+                    targets.iter().any(|t| matches!(&t.what, What::Action(n, _, v) if n == "VEH_CAR_ATTACK" && *v > 0.0))
+                }) {
+                    return Some(key);
+                }
+            }
+        }
+    }
     // The observation sequence keeps the passenger state. Mirror the
     // conditional wheel route for its zoom prompts, without relabelling
     // regular passenger controls or the player's custom wheel bindings.
@@ -444,6 +463,31 @@ mod tests {
         for icon in [26, 30, 1004, 2000] {
             assert_eq!(walk_stick_icon(icon, zqsd, &keycaps, true), icon);
         }
+    }
+
+    #[test]
+    fn car_cover_hint_follows_the_attack_key_when_radio_owns_the_foot_key() {
+        let ini = include_str!("../../../config/truekeys.ini");
+        let (cfg, notes) = Config::parse(ini);
+        assert!(notes.is_empty());
+        let hint = |c: &Config, state: &str| key_for_action(c, state, "COVER");
+        assert_eq!(hint(&cfg, "car"), key_code("Mouse1"));
+        for other in ["foot", "passenger", "heli", "plane", "motorbike", "menu"] {
+            assert_eq!(hint(&cfg, other), key_code("Q"), "{other}");
+        }
+        let alternate = ini.replacen("Mouse1 = VEH_ATTACK VEH_CAR_ATTACK", "Mouse4 = VEH_ATTACK VEH_CAR_ATTACK", 1);
+        assert_eq!(hint(&Config::parse(&alternate).0, "car"), key_code("Mouse4"));
+        let car = |action: &str| {
+            let ini = ini.replacen("[car : vehicle]", &alloc::format!("[car : vehicle]\n{action}"), 1);
+            let (cfg, notes) = Config::parse(&ini);
+            assert!(notes.is_empty(), "{notes:?}");
+            hint(&cfg, "car")
+        };
+        assert_eq!(car("P = VEH_CAR_ATTACK"), key_code("P"));
+        assert_eq!(car("T = COVER"), key_code("T"));
+        assert_eq!(car("Q ="), key_code("Q"));
+        assert_eq!(car("Q = VEH_HORN"), key_code("Q"));
+        assert_eq!(car("Mouse1 = VEH_HORN"), key_code("Q"));
     }
 
     #[test]
