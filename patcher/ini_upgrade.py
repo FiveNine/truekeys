@@ -220,12 +220,76 @@ def separate_native(lines, start, user, base, new, defaults, changed):
             lines.append(line)
 
 
+# Holdable keys from crates/controls/src/key_codes.rs. Wheel notches are transient
+# and F13-F24 are internal slots.
+HOLD_KEYS = set('''mouse1 mouse2 mouse3 mouse4 mouse5 backspace tab enter pause capslock esc space
+pageup pagedown end home left up right down insert delete num0 num1 num2 num3 num4 num5 num6 num7
+num8 num9 nummul numadd numsub numdecimal numdiv lshift rshift lctrl rctrl lalt ralt semicolon
+equals comma minus period slash grave lbracket backslash rbracket quote'''.split())
+
+
+def hold_key(name):
+    if not name.isascii():
+        return None
+    key = name.lower()
+    if key == 'escape':
+        return 'esc'
+    if key in HOLD_KEYS or (len(key) == 1 and key.isalnum()):
+        return key
+    m = re.fullmatch(r'f\+?0*([1-9]|1[0-2])', key)
+    return 'f' + m[1] if m else None
+
+
+def foot_radio_hold(value):
+    """A direct hold, without another layer or group that could mask it."""
+    def layer(w):
+        return w.startswith('layer:') and w[6:].lower() == 'radio'
+
+    words = value.replace(',', ' ').split()
+    return (any(map(layer, words))
+            and not any('@' in w or ('layer:' in w and not layer(w)) for w in words)
+            and any(re.fullmatch(r'(?:hold:)?key:[fF]\+?0*15', w) for w in words))
+
+
+def keep_foot_radio(out, foot, radio, user, changed):
+    def personal(key, value):
+        return key in changed and foot_radio_hold(value)
+
+    def physical(line):
+        e = entry(line)
+        return hold_key(e[0]) if e else None
+
+    keys = {hold_key(k) for k, v in user.entries() if personal(k, v)}
+    moved = False
+    for code in keys - {None}:
+        before = [line for line in user.lines if physical(line) == code]
+        slots = [i for i in foot if physical(out[i]) == code]
+        if not slots:
+            continue
+        # Grouping by spelling can change the last line for a physical key.
+        # Restore the user's order only if all the same lines survived.
+        if len(before) > 1 and sorted(before) == sorted(out[i] for i in slots):
+            for i, line in zip(slots, before):
+                out[i] = line
+        if before[-1] == out[slots[-1]] and personal(*entry(before[-1])):
+            if not any(physical(out[i]) == code for i in radio):
+                moved = True
+    # Skip only a newly added default, never a user's own row.
+    if moved:
+        for i in foot:
+            e = entry(out[i])
+            if e and e[1] == 'key:F15 layer:radio' and not user_lines(user, e[0]):
+                del out[i]
+                break
+
+
 def merge(user_text, base_text, new_text):
     """The new default with the user's changes (relative to `base`) put back; and a list of them."""
     user, base, new = parse(user_text), parse(base_text), parse(new_text)
     su, sb = by_name(user), by_name(base)
     kept = []
     out = []
+    foot = radio = None
     for sec in new:
         u, b = su.get(sec.name), sb.get(sec.name)
         source = u if u and parent(u) != parent(b) else sec
@@ -253,6 +317,10 @@ def merge(user_text, base_text, new_text):
             got = user_lines(u, key)
             out.extend(got)
             placed.add(key)
+        if sec.name == 'foot' and keys:
+            foot = range(start, len(out)), u, keys
+        if sec.name == 'radio':
+            radio = range(start, len(out))
         if sec.name == 'groups' and keys:
             keep_group_order(u, out, start)
         if sec.name == 'native' and u is not None and b is not None:
@@ -263,6 +331,9 @@ def merge(user_text, base_text, new_text):
                 keep_source_order(u, out, start, action)
         if keys:
             kept.append((sec.name or '(top)', sorted(keys)))
+    if foot and radio is not None:
+        rows, u, keys = foot
+        keep_foot_radio(out, rows, radio, u, keys)
     # Sections only the user has (or the new default dropped but the user changed).
     new_names = {s.name for s in new}
     for sec in user:

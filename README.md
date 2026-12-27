@@ -281,9 +281,10 @@ both programs are from this build. Normal manual editing still works with older 
   own look input, 1:1 with no stick and no lag; `direct`, `look` and `off` are the other ways.
   `sensitivity`, with `aim_sensitivity` (right mouse held) and `vehicle_sensitivity` on top,
   `vertical_sensitivity` and `invert_y`; scopes turn slower by their field of view (`zoom_scale`).
-  In vehicles the camera stays while aiming/shooting or for 1.5 s after the mouse last moved, then
-  swings back behind the vehicle (`vehicle_auto_center = auto`, the default); `off` keeps it where
-  the mouse leaves it, `on` is the game's own swing back (still paused while aiming/shooting).
+  In vehicles the camera stays where the mouse leaves it by default (`vehicle_auto_center = off`).
+  Use `on` for the game's own swing back behind the vehicle. With `auto` the camera stays put while
+  aiming or firing. The game can center it again once the mouse has been still and both aim and
+  fire have been released for 1.5 s.
   While the weapon wheel is held (Tab) the mouse points at a slot (`wheel_sensitivity`).
 - **Weapon slots:** 1-6 pick a weapon class (1 unarmed, 2 melee, 3 sidearms, 4 binoculars /
   flashlight / fishing rod, 5 long guns, 6 other firearms / throwables); pressing it again goes to
@@ -608,13 +609,14 @@ why it doesn't.
 
 &nbsp;
 
-**Cause.** `[mouse]` in `truekeys.ini`: `vehicle_auto_center = auto` (the default, swings back 1.5 s
-after the mouse stops and aiming ends) or `on` (the game's own swing back), or the sensitivities.
+**Cause.** The game can turn the camera back behind a vehicle when `vehicle_auto_center` is set
+to `on` or `auto`. Mouse speed depends on the sensitivity settings.
 
-**Fix.** `vehicle_auto_center = off` keeps the camera where the mouse leaves it (`auto` holds while
-aiming/shooting and for 1.5 s after the mouse stops). `sensitivity` sets the overall speed;
-`aim_sensitivity`, `vehicle_sensitivity` and `vertical_sensitivity` multiply it. Saved changes apply
-at once.
+**Fix.** In `[mouse]` in `truekeys.ini`, use `vehicle_auto_center = off` to keep the camera where
+you leave it. Use `auto` to pause centering while aiming or firing and for 1.5 s after the last
+mouse movement or release, whichever comes last. `sensitivity` sets the overall speed.
+`aim_sensitivity`, `vehicle_sensitivity` and `vertical_sensitivity` multiply it. Saved changes
+apply at once.
 
 </details>
 

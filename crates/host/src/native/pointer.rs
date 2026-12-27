@@ -16,7 +16,7 @@
 
 use alloc::boxed::Box;
 use core::ffi::{c_void, CStr};
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicUsize, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicPtr, AtomicU32, Ordering::{Acquire, Relaxed, Release}};
 
 use super::os::{self, Library, WRITE};
 
@@ -390,11 +390,14 @@ impl Wayland {
             relative: null,
             mouse: Mouse::default(),
         });
-        LISTENER.store(&mut *w as *mut Wayland as usize, Relaxed);
-        w.queue = (w.api.create_queue)(display);
         // Requests through a wrapper on our queue, so that nothing made here starts on the host's.
         let wrapper = (w.api.create_wrapper)(display);
-        if w.queue.is_null() || wrapper.is_null() {
+        if wrapper.is_null() {
+            return Err("no wrapper on the host's Wayland connection");
+        }
+        w.queue = (w.api.create_queue)(display);
+        if w.queue.is_null() {
+            (w.api.destroy_wrapper)(wrapper);
             return Err("no event queue on the host's Wayland connection");
         }
         (w.api.set_queue)(wrapper, w.queue);
@@ -412,7 +415,7 @@ impl Wayland {
     /// By pointer: the dispatcher works on the same listener while this runs.
     unsafe fn poll(me: *mut Self) -> bool {
         let (dispatch_pending, flush, display, queue) = ((*me).api.dispatch_pending, (*me).api.flush, (*me).display, (*me).queue);
-        let n = dispatch_pending(display, queue);
+        let n = while_dispatching(me, || dispatch_pending(display, queue));
         if n > 0 {
             // Events may have made new objects.
             flush(display);
@@ -420,8 +423,8 @@ impl Wayland {
         n >= 0
     }
 
-    unsafe fn listen(&self, proxy: Proxy, what: usize) {
-        (self.api.add_dispatcher)(proxy, dispatch, what as *const c_void, core::ptr::null_mut());
+    unsafe fn listen(&self, proxy: Proxy, what: usize) -> bool {
+        (self.api.add_dispatcher)(proxy, dispatch, what as *const c_void, core::ptr::null_mut()) == 0
     }
 
     unsafe fn on_registry(&mut self, proxy: Proxy, event: u32, args: &[Arg]) {
@@ -497,8 +500,11 @@ impl Wayland {
         } else if self.keyboard.is_null() {
             self.keyboard = (self.api.marshal)(self.seat, GET_KEYBOARD, self.api.keyboard, version, 0, [0].as_mut_ptr());
             if !self.keyboard.is_null() {
-                self.mouse.keyboard = true;
-                self.listen(self.keyboard, KEYBOARD);
+                // Keep pointer focus if this keyboard cannot deliver enter/leave.
+                self.mouse.keyboard = self.listen(self.keyboard, KEYBOARD);
+                if !self.mouse.keyboard {
+                    set_focus(self.mouse.over);
+                }
             }
         }
     }
@@ -506,6 +512,17 @@ impl Wayland {
 }
 
 impl Mouse {
+    fn keyboard_focus(&self, current: Proxy, sender: Proxy, event: u32) {
+        if !self.keyboard || sender.is_null() || sender != current {
+            return;
+        }
+        match event {
+            1 => set_focus(true),
+            2 => set_focus(false),
+            _ => {}
+        }
+    }
+
     fn on_pointer(&mut self, event: u32, args: &[Arg]) {
         const ENTER: u32 = 0;
         const LEAVE: u32 = 1;
@@ -570,23 +587,28 @@ impl Mouse {
 
 /// Every event of our objects.
 unsafe extern "sysv64" fn dispatch(what: *const c_void, proxy: Proxy, event: u32, _message: *const c_void, args: *const Arg) -> i32 {
-    let me = LISTENER.load(Relaxed) as *mut Wayland;
+    if what as usize == KEYBOARD && event == 0 {
+        // The keymap fd belongs to the receiver, including for a retired keyboard.
+        if !args.is_null() {
+            os::close(args.add(1).cast::<i32>().read());
+        }
+        return 0;
+    }
+    let me = LISTENER.load(Acquire);
     if me.is_null() {
         return 0;
     }
     let w = &mut *me;
+    if what as usize == KEYBOARD {
+        w.mouse.keyboard_focus(w.keyboard, proxy, event);
+        return 0;
+    }
     // The longest event read here has 6 arguments; libwayland's array has room for 20.
     let args = core::slice::from_raw_parts(args, 6);
     match what as usize {
         REGISTRY => w.on_registry(proxy, event, args),
         SEAT => w.on_seat(event, args),
         POINTER => w.mouse.on_pointer(event, args),
-        KEYBOARD => match event {
-            0 => os::close(args[1] as u32 as i32), // The keymap: not needed.
-            1 => set_focus(true),
-            2 => set_focus(false),
-            _ => {}
-        },
         // dx, dy as the mouse sent them (unaccelerated), in 1/256: what Windows calls raw input.
         RELATIVE if event == 0 => moved(fixed(args[4]), fixed(args[5])),
         _ => {}
@@ -594,8 +616,16 @@ unsafe extern "sysv64" fn dispatch(what: *const c_void, proxy: Proxy, event: u32
     0
 }
 
-/// The one Wayland listener (boxed, so it stays where it is).
-static LISTENER: AtomicUsize = AtomicUsize::new(0);
+/// SOURCE serializes dispatch of our private queue. Only lend its listener
+/// to the callbacks for that call, including when dispatch reports an error.
+static LISTENER: AtomicPtr<Wayland> = AtomicPtr::new(core::ptr::null_mut());
+
+fn while_dispatching(me: *mut Wayland, dispatch: impl FnOnce() -> i32) -> i32 {
+    LISTENER.store(me, Release);
+    let result = dispatch();
+    LISTENER.store(core::ptr::null_mut(), Release);
+    result
+}
 
 // --- X11 -------------------------------------------------------------------------------------
 
@@ -771,6 +801,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_wayland_listener_is_only_published_during_dispatch() {
+        assert!(LISTENER.load(Acquire).is_null());
+        for result in [0, 1, -1] {
+            let marker = core::ptr::dangling_mut();
+            let n = while_dispatching(marker, || {
+                assert_eq!(LISTENER.load(Acquire), marker);
+                result
+            });
+            assert_eq!(n, result);
+            assert!(LISTENER.load(Acquire).is_null());
+        }
+    }
+
+    #[test]
     fn xi_raw_event_layout() {
         assert_eq!(core::mem::offset_of!(XiRaw, detail), 56);
         assert_eq!(core::mem::offset_of!(XiRaw, mask_len), 64);
@@ -788,7 +832,18 @@ mod tests {
         m.on_pointer(3, &[0, 0, 0x110, 1]);
         moved(512, 0);
         assert_eq!((button_down(1), take_motion()), (Some(false), (0, 0)));
-        set_focus(true);
+        // Old or unregistered keyboards must not give or take focus.
+        let key = core::ptr::without_provenance_mut(1);
+        let old = core::ptr::without_provenance_mut(2);
+        m.keyboard_focus(key, old, 1);
+        m.keyboard_focus(core::ptr::null_mut(), core::ptr::null_mut(), 1);
+        assert!(!focused());
+        m.keyboard_focus(key, key, 1);
+        m.keyboard_focus(key, old, 2);
+        m.keyboard = false;
+        m.keyboard_focus(key, key, 2);
+        m.keyboard = true;
+        assert!(focused());
         assert_eq!((button_down(1), button_down(2), button_down(0x41)), (Some(true), Some(false), None));
         m.on_pointer(3, &[0, 0, 0x110, 0]);
         m.on_pointer(3, &[0, 0, 0x114, 1]);
@@ -819,8 +874,8 @@ mod tests {
         moved(41 * 256 + 128, -32 * 256 - 128);
         m.on_pointer(9, &[0, 120]);
         m.on_pointer(5, &[]);
-        set_focus(false);
-        set_focus(true);
+        m.keyboard_focus(key, key, 2);
+        m.keyboard_focus(key, key, 1);
         assert_eq!(button_down(6), Some(false));
         assert!(take_focus_loss());
         assert!(!take_focus_loss());
