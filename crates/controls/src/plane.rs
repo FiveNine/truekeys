@@ -20,6 +20,12 @@ const YAW_RIGHT: [usize; 2] = [0x0B9, 0x0B7];
 const DEADZONE: f32 = 0.12;
 const SMOOTHING_MS: u64 = 35;
 
+/// A section can be shared via `kind.N`. Only take the mouse in a fixed-wing
+/// pilot's seat. A focus loss between updates must also drop the old turn.
+pub fn pilot(kind: u8, state: &str, interrupted: bool) -> bool {
+    kind == 1 && state == "plane" && !interrupted
+}
+
 /// The mouse as the plane's stick.
 #[derive(Clone, Copy, Default)]
 pub struct Steer(Aim);
@@ -40,6 +46,18 @@ impl Steer {
 mod tests {
     use super::*;
     use alloc::vec::Vec;
+
+    #[test]
+    fn steering_requires_an_uninterrupted_turn_in_a_plane() {
+        assert!(pilot(1, "plane", false));
+        assert!(!pilot(1, "plane", true));
+        for kind in [0, 5, 7, 8, 9, 255] {
+            assert!(!pilot(kind, "plane", false));
+        }
+        for state in ["passenger", "menu", "foot", "heli", "vehicle"] {
+            assert!(!pilot(1, state, false));
+        }
+    }
 
     #[test]
     fn the_ids_are_the_flight_actions() {

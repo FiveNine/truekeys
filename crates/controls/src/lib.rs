@@ -3422,7 +3422,8 @@ mod game {
         };
         let pressure_down = k.pressure_toggle.step(pressure_key, pressure_live, now, pressure_dy);
         // A plane with the mouse as its stick (plane.rs), unless the look key is held.
-        let plane = live && world && !photo && state == "plane" && !phone_here && !wheel_now && !radio
+        let plane = live && world && !photo && crate::plane::pilot(kind, state, interrupted)
+            && !phone_here && !wheel_now && !radio
             && !menu_blocks_look && !pressure_down && !minigame && !arcade && !cable
             && k.cfg.mouse.plane_steer && !k.cfg.plane_look_key.is_some_and(|l| held.contains(&l));
         let plane_dt = now.saturating_sub(core::mem::replace(&mut k.plane_ms, now));
