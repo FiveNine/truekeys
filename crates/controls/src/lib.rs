@@ -2855,8 +2855,6 @@ mod game {
         };
         // `*level` values: the throttle level (config::LEVEL).
         let throttle = k.throttle;
-        let driving = binding_state == "car" && kind == 0 && keyboard_live && !overlay && !minigame && throttle > 0.0;
-        let ramp = k.car_throttle.step(now, driving, &k.cfg, &chain, &held);
         let level = |v: f32| if v == config::LEVEL { throttle } else { v };
         let mut level_step = 0.0f32;
         let mut new_presses: Vec<(u16, Vec<Target>)> = Vec::new();
@@ -2952,6 +2950,11 @@ mod game {
             && !k.picker_open && !shop_tabs && !shop_accept && !pool_shot && !pool_ball && !pool_cue
             && !k.pressure_held && !k.fishing_active && door_hint != Some(true) && !k.door.ready();
         k.interaction_presses.update_reloads(reload_ready, &runtime::INTERACTIONS, now);
+        // A click owned by the phone or arcade must not wind up a remapped pedal.
+        let routed_held: Vec<u16> = held.iter().copied()
+            .filter(|&c| !k.arcade_buttons.owns(c) && !(phone_here && phone_mouse(c))).collect();
+        let driving = binding_state == "car" && kind == 0 && keyboard_live && !overlay && !minigame && throttle > 0.0;
+        let ramp = k.car_throttle.step(now, driving, &k.cfg, &chain, &routed_held);
         for &code in &held {
             if photo && !k.cfg.binds_in("photo", code) {
                 if let Some(id) = crate::photo::zoom(&k.cfg, code) {
@@ -3048,14 +3051,12 @@ mod game {
             k.key_taps.push((alias, now, now + k.cfg.tap_ms));
             host::log::line(format_args!("truekeys: hold prompt, short release, sending melee tap"));
         }
-        let tap_hold_held: Vec<u16> = held.iter().copied()
-            .filter(|&c| !k.arcade_buttons.owns(c) && !(phone_here && phone_mouse(c))).collect();
         let tap_hold_step = k.tap_hold.step(
             now,
             k.cfg.hold_ms,
             k.cfg.tap_ms,
             focus.is_some(),
-            &tap_hold_held,
+            &routed_held,
             |c| k.down.get(&c).copied().unwrap_or(false),
             |c| crate::picker::route(&k.cfg, c, list_open,
                 k.interaction_presses.lookup(&k.cfg, &chain, c)),
