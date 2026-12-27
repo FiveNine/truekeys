@@ -696,9 +696,11 @@ pub fn reset_key(doc: &Doc, default: &Doc, state_id: &str, key: &str) -> OpResul
     let mut m = Model::build(&d);
     let default_pairs = paired_helpers(&dm, state, &k);
     let current_pairs = paired_helpers(&m, state, &k);
-    // Reset the active overlay without undoing the user's independent base-state edits.
+    // A local binding or mask belongs to this page. Resetting it must not
+    // also reset the same key in [vehicle] or [common] for every other page.
     let own = state.edit_section(&m);
-    let order = if own != *state.sections.last().unwrap() {
+    let local = |model: &Model| model.section(own).is_some_and(|s| s.binds.iter().any(|b| b.key == k));
+    let order = if own != *state.sections.last().unwrap() || local(&m) || local(&dm) {
         vec![own.to_owned()]
     } else {
         state.section_order(&m)
@@ -1041,6 +1043,30 @@ mod tests {
             assert!(route(&cleared, "foot", "G").is_empty());
             assert!(cleared.text().contains("G = key:F13 # dormant line"));
         }
+    }
+
+    #[test]
+    fn resetting_aircraft_pitch_keeps_custom_lean_in_shared_vehicles() {
+        let default = def();
+        for (state, source, destination, axis) in [("plane", "Num8", "I", "UP"), ("heli", "Num5", "K", "DOWN")] {
+            let shared = format!("{source} = VEH_HORN   # custom vehicle");
+            let custom = Doc::parse(&default.text().replacen(&format!("{source} = pad:LS_{axis}"), &shared, 1));
+            let moved = swap_keys(&custom, state, source, destination).unwrap().0;
+            let reset = reset_key(&Doc::parse(&moved.text()), &default, state, source).unwrap().0;
+            assert_eq!(route(&reset, state, source), route(&default, state, source));
+            assert_eq!(route(&reset, state, destination), route(&default, state, destination));
+            assert!(reset.text().contains(&shared), "{state} reset changed [vehicle]");
+            assert_eq!(route(&reset, "motorbike", source), ["VEH_HORN"]);
+        }
+    }
+
+    #[test]
+    fn resetting_a_local_override_never_edits_an_inherited_binding() {
+        let default = Doc::parse("[common]\nQ = JUMP\n[foot]\n");
+        let inherited = "[common]\nQ = COVER  # shared\n[foot]\n";
+        let custom = Doc::parse(&format!("{inherited}Q =\n"));
+        let reset = reset_key(&custom, &default, "foot", "Q").unwrap().0;
+        assert_eq!(reset.text(), inherited);
     }
 
     #[test]
