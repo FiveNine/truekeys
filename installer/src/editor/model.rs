@@ -570,6 +570,7 @@ pub struct Override {
 pub struct Slot {
     pub controls: Vec<Control>,
     pub overrides: Vec<Override>,
+    hidden_interactions: BTreeSet<u16>,
 }
 
 /// What every key does in a state.
@@ -1101,6 +1102,11 @@ pub fn live_view(model: &Model, state: &'static State, base_id: Option<&str>) ->
             .flat_map(|c| c.words.iter().filter_map(|w| alias_target(w))).filter(|k| is_internal_key(k))
             .flat_map(|k| model.native.iter().filter(move |n| !n.generated && n.key == k).flat_map(|n| n.words.iter().filter_map(|w| action_of(w))))
             .collect();
+        // Moving one action leaves the physical key's short/hold words unchanged.
+        if state.id == "foot" && slot.controls.iter().any(|c| c.src == Src::Section && !c.inherited && c.internal_alias) {
+            slot.hidden_interactions.extend(paired.iter().filter_map(|name| super::actions::find(name))
+                .filter(|a| control_of_word(&a.name).is_some_and(|c| c.id == "interact")).map(|a| a.index));
+        }
         if paired.is_empty() { continue; }
         for n in model.native.iter().filter(|n| !n.generated && &n.key == physical) {
             for w in &n.words {
@@ -1138,7 +1144,7 @@ pub fn slot_sig(slot: Option<&Slot>) -> String {
         // comments above that row should not mark it as a new binding.
         let id = if c.id.starts_with("n:line:") { "n:line" } else { &c.id };
         format!("{}|{}|{}", c.section.as_deref().unwrap_or("native"), id, c.words.join(" "))
-    }).collect::<Vec<_>>().join("\n")
+    }).chain(s.hidden_interactions.iter().map(|i| format!("interact|{i}"))).collect::<Vec<_>>().join("\n")
 }
 
 // ---------- warnings ----------
