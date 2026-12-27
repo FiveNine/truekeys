@@ -911,7 +911,12 @@ impl BindingsTab {
                 let (added, removed) = crate::editor::swap::native_diff(&ed.base, &p.text);
                 let n = added.len() + removed.len();
                 ui.add_space(8.0);
-                banner(ui, theme::ACCENT, &tr_format!("{n} native key change{} from \"{}\" will be written when the game closes (changing them mid-game can crash it).", if n == 1 { "" } else { "s" }, p.label, n = n), None);
+                let message = if crate::editor::swap::movement_conflict(&ed.base, &p.text, &removed) {
+                    crate::app::engine::movement_wait(&p.label)
+                } else {
+                    tr_format!("{n} native key change{} from \"{}\" will be written when the game closes (changing them mid-game can crash it).", if n == 1 { "" } else { "s" }, p.label, n = n)
+                };
+                banner(ui, theme::ACCENT, &message, None);
             } else {
                 recover(ui, tr("The waiting bindings were not applied. Review them before saving to this file."), &p.text);
             }
