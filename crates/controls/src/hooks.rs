@@ -67,7 +67,7 @@ const LEFT_STICK_CALL: u32 = 0x007A_4671;
 const RIGHT_STICK_CALL: u32 = 0x007A_4689;
 
 /// Actions in the game's table (ids index the counters).
-pub const ACTIONS: usize = 0x35a;
+pub const ACTIONS: usize = crate::config::ACTION_COUNT;
 pub const SLOTS: usize = 64;
 
 static BASE: AtomicUsize = AtomicUsize::new(0);

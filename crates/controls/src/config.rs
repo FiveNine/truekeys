@@ -483,19 +483,39 @@ fn parse_target(word: &str, groups: &[(String, Vec<Target>)], out: &mut Vec<Targ
 /// The game's action table (index, name hash, INPUT_ name where known).
 const ACTION_TABLE: &str = include_str!("../../../data/actions.tsv");
 
+/// Action IDs in the supported build, in the order of data/actions.tsv.
+pub const ACTION_COUNT: usize = 0x35a;
+
+/// Start of each row. Looking up an unnamed ID used to parse the entire table
+/// every time, including on every reload of an unchanged binding.
+static ACTION_ROWS: [u16; ACTION_COUNT] = {
+    let bytes = ACTION_TABLE.as_bytes();
+    assert!(bytes.len() <= u16::MAX as usize);
+    let mut rows = [0; ACTION_COUNT];
+    let (mut row, mut i) = (0, 0);
+    while i < bytes.len() {
+        if i == 0 || bytes[i - 1] == b'\n' {
+            rows[row] = i as u16;
+            row += 1;
+        }
+        i += 1;
+    }
+    assert!(row == ACTION_COUNT);
+    rows
+};
+
 /// An action name as the code compares it, upper case: `ID_<hex>` (an action by its index) becomes
 /// the action's name when data/actions.tsv has one, so `ID_132` and `VEH_ARTICULATED_ARM_MOVE_UD`
 /// are the same action everywhere (files written before the name was known keep working).
 pub fn canonical_action(name: &str) -> String {
     let up = name.trim_start_matches("INPUT_").to_ascii_uppercase();
     let Some(index) = up.strip_prefix("ID_").and_then(|h| usize::from_str_radix(h, 16).ok()) else { return up };
-    ACTION_TABLE
-        .lines()
-        .find_map(|line| {
-            let mut f = line.split('\t');
-            let i = usize::from_str_radix(f.next()?.trim_start_matches("0x"), 16).ok()?;
-            (i == index).then(|| f.nth(1).map(str::trim).and_then(|n| n.strip_prefix("INPUT_")).filter(|n| !n.is_empty()).map(String::from))?
-        })
+    let Some(&start) = ACTION_ROWS.get(index) else { return up };
+    ACTION_TABLE[usize::from(start)..].lines().next()
+        .and_then(|line| line.split('\t').nth(2))
+        .and_then(|name| name.trim().strip_prefix("INPUT_"))
+        .filter(|name| !name.is_empty())
+        .map(String::from)
         .unwrap_or(up)
 }
 
@@ -1699,6 +1719,22 @@ plane_sensitivity = 0
                 }
             }
         }
+    }
+
+    #[test]
+    fn every_numeric_alias_matches_the_shipped_action_table() {
+        for (i, line) in ACTION_TABLE.lines().enumerate() {
+            let mut fields = line.split('\t');
+            let number = fields.next().unwrap().trim_start_matches("0x");
+            assert_eq!(usize::from_str_radix(number, 16), Ok(i));
+            let name = fields.nth(1).and_then(|n| n.trim().strip_prefix("INPUT_")).filter(|n| !n.is_empty());
+            let id = format!("ID_{i:03X}");
+            assert_eq!(canonical_action(&id), name.unwrap_or(&id), "{id}");
+        }
+        assert_eq!(canonical_action("INPUT_ID_00132"), "VEH_ARTICULATED_ARM_MOVE_UD");
+        assert_eq!(canonical_action("id_0034b"), "ID_0034B");
+        assert_eq!(canonical_action("id_35a"), "ID_35A");
+        assert_eq!(canonical_action("id_ffff"), "ID_FFFF");
     }
 
     #[test]
