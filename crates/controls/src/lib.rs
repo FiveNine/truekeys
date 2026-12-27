@@ -3110,7 +3110,7 @@ mod game {
         let play_cursor = focus.is_some() && (state != "menu" || photo);
         let live = play_cursor && !phone_nav && !pad_mode;
         let menu_blocks_look = k.picker_open || shop_accept;
-        let tool_aim = live && aim && !wheel_now && !menu_blocks_look && !minigame && !cable
+        let tool_aim = live && aim && !viewfinder && !wheel_now && !menu_blocks_look && !minigame && !cable
             && !pool_ball && !pool_shot && !pool_cue && !k.fishing_active && !shop_tabs;
         let camera_mode = k.cfg.aim_camera(state, tool_aim, &held);
         let tool_look = camera_mode != k.cfg.mouse.camera;

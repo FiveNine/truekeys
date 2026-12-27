@@ -669,7 +669,7 @@ impl Config {
                             .any(|t| matches!(&t.what, What::Layer(n) if n == &s.name))
                     })
             });
-            let used = reserved.contains(&key)
+            let used = cfg.overlay_key == Some(key) || reserved.contains(&key)
                 || cfg.sections.iter().flat_map(|s| &s.binds)
                     .flat_map(|(_, targets)| targets).any(|t| matches!(t.what, What::Key(k) if k == key));
             if !used {
@@ -1216,7 +1216,7 @@ mod tests {
 
     #[test]
     fn tool_aim_cannot_claim_a_bound_key_or_wheel() {
-        for other in ["pressure_key = O", "aim_key = O", "[foot]\nO = JUMP",
+        for other in ["overlay_key = O", "pressure_key = O", "aim_key = O", "[foot]\nO = JUMP",
                       "[native]\nO = AIM", "[menu]\nK = key:O"] {
             let (cfg, _) = Config::parse(&alloc::format!("[options]\naim_look_key = O\n{other}"));
             assert_eq!(cfg.aim_look_key, None);
