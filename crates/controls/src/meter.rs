@@ -132,12 +132,18 @@ pub fn spec_at(level: f32, key: &str, both: bool, w: f32, h: f32) -> String {
     text(&mut s, TEXT, 1.0, "TRIGGER PRESSURE", X + PAD, Y + 46.0, 26.0, Align::Left);
     percent(&mut s, level, X + W - PAD, Y + 48.0, 34.0);
     bar(&mut s, level, X + PAD, X + W - PAD, Y + 64.0, Y + 88.0);
+    let size = 17.0;
     let mut hint = String::from(if both { SPLIT_HINT } else { "MOUSE UP / DOWN - TAP " });
     if !both {
-        hint.push_str(&key_label(key));
+        let label = key_label(key);
+        hint.push_str(&label);
         hint.push_str(" TO OPEN / CLOSE");
+        if width(&hint, size) > W - 2.0 * PAD {
+            hint.clear();
+            let _ = write!(hint, "MOUSE UP/DOWN - TAP {label} TO TOGGLE");
+        }
     }
-    text(&mut s, DIM, 1.0, &hint, X + PAD, Y + 116.0, 17.0, Align::Left);
+    text(&mut s, DIM, 1.0, &hint, X + PAD, Y + 116.0, size, Align::Left);
     s.data
 }
 
@@ -273,6 +279,14 @@ pub struct Toggle {
 }
 
 impl Toggle {
+    /// A new key must not inherit the old key's tap or an unfinished press.
+    /// The safe drill opens the meter independently of the key.
+    pub fn rebind(&mut self, old: Option<u16>, new: Option<u16>, drill: bool) {
+        if old != new && !drill {
+            self.set(false);
+        }
+    }
+
     /// Opens the meter as a tap would, or closes it.
     #[cfg_attr(test, allow(dead_code))]
     pub fn set(&mut self, open: bool) {
@@ -755,6 +769,29 @@ mod tests {
     }
 
     #[test]
+    fn changing_the_pressure_key_releases_only_the_manual_meter() {
+        let mouse = crate::config::key_code("Mouse3");
+        let alt = crate::config::key_code("LAlt");
+        for new in [alt, None] {
+            let mut t = Toggle::default();
+            t.step(true, true, 0, 0);
+            assert!(t.step(false, true, 36, 0));
+            t.rebind(mouse, mouse, false);
+            assert!(t.step(false, true, 100, 0));
+            t.rebind(mouse, new, false);
+            assert!(!t.step(false, true, 120, 0));
+            // Changing the binding mid-press is not a tap of the new key.
+            t.step(true, true, 200, 0);
+            t.rebind(mouse, new, false);
+            assert!(!t.step(false, true, 230, 0));
+
+            t.set(true);
+            t.rebind(mouse, new, true);
+            assert!(t.step(false, true, 300, 0));
+        }
+    }
+
+    #[test]
     fn a_rep_turn_lets_go_briefly() {
         let mut r = Repress::default();
         let mut t = 0;
@@ -790,6 +827,24 @@ mod tests {
         assert_eq!(key_label("LAlt"), "ALT");
         assert_eq!(key_label("Mouse4"), "MOUSE4");
         assert_eq!(key_label(""), "ALT");
+    }
+
+    #[test]
+    fn pressure_key_hints_fit_their_rows() {
+        let room = W - 2.0 * PAD;
+        for code in 0..=crate::config::WHEEL_DOWN {
+            let key = crate::config::key_name(code);
+            if crate::config::key_code(&key) != Some(code) {
+                continue;
+            }
+            let picture = spec(1.0, &key, false);
+            let hint = picture.lines().last().unwrap();
+            let right = hint.split(',').skip(2).filter(|&v| v != "M").step_by(2)
+                .map(|v| v.parse::<f32>().unwrap()).fold(0.0, f32::max);
+            assert!(right <= X + W - PAD, "{key} hint ends at {right}");
+            let close = alloc::format!("TAP {} TO CLOSE", key_label(&key));
+            assert!(width("TRIGGER PRESSURE", 17.0) + 20.0 + width(&close, 17.0) <= room, "{key}");
+        }
     }
 
     #[test]

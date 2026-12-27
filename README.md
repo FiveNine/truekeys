@@ -92,6 +92,12 @@ X11). PengVIn keeps the pointer hidden and locked to the window, so menus and th
 arrow: the item under truekeys' own pointer lights up as you move. PengVIn's keys for letting go of
 the mouse, F2 and the key left of 1, still work.
 
+On a German QWERTZ keyboard, if pressing Y triggers the binding for Z and vice versa, turn on
+**Swap Y and Z in PengVIn prompts** in **Settings** and click **Save** on **Bindings**
+(`pengvin_swap_yz_prompts = on` under `[options]` in `truekeys.ini`). Keep binding actions to the
+letters PengVIn reports. This changes only the in-game key labels for this preset on PengVIn.
+For example, a radar bound to Z will show Y. The option is off by default.
+
 ### VODKA
 
 [VODKA](https://github.com/skuza-oss/vodka) has a keyboard and mouse mode of its own (a pretend
@@ -171,6 +177,7 @@ Requirements: [rustup](https://rustup.rs) (the toolchain and Windows target in
 from Linux [cargo-xwin](https://github.com/rust-cross/cargo-xwin).
 
 ```sh
+cargo build --release -p truekeys-runtime --features asi --target-dir target/asi           # optional ASI, rename truekeys_runtime.dll to truekeys.asi
 cargo build --release -p truekeys-runtime --features standin --target-dir target/standin   # the DLL the installer puts in
 cargo build --release -p truekeys-runtime --features pengvin --target-dir target/pengvin   # the one for PengVIn (Linux installer)
 python3 tools/build_icon_library.py                                                        # out/input_icons_truekeys.gfx
@@ -202,6 +209,50 @@ these copies on Uninstall.
 </details>
 
 ## Using it
+
+### Live bindings
+
+Run the editor and runtime from the same build. Open **Bindings** for the game folder containing
+`truekeys.ini`. **Follow game** selects the active layout, including vehicle types, aiming and the
+map. Lockpicking follows the game even without a custom `[minigame]` section. Radio and
+conversation controls appear over the current on-foot or vehicle bindings. Selecting a layout
+or editing a key turns following off. Check **Follow game** to resume.
+**Follow game** starts on. **Highlight keys** starts off. Enable it separately to show keyboard,
+mouse and wheel input in teal. This includes unbound keys while the game has focus. **Live** indicates a recent update from the focused game.
+
+During a long load, the game can stop sending input updates. After the first status report,
+the Windows editor checks a separate session marker held by the runtime. The native Linux
+editor checks the PengVIn process ID and start time through /proc. While that session
+is still present, the editor shows **Game running** and **Waiting for game**, clears stale
+highlights and keeps native key changes queued. Live updates resume automatically.
+Older plugins and the Linux editor paired with a Windows runtime under Wine use the
+15-second status timeout. For the loading check under Wine, use the Windows editor in
+the same prefix.
+
+| Host | Which build to use |
+| --- | --- |
+| LMB with a native ASI loader | Windows editor and matching `mods/truekeys.asi` |
+| VODKA and other Windows DLL hosts | Windows editor and its matching `truekeys.dll`. Follow the VODKA setup above where applicable. |
+| PengVIn | Linux editor with **I use PengVIn** selected when installing or updating |
+| Wine or Proton | Linux editor with access to the same game folder and shared memory, or Windows editor in the same Wine prefix |
+| Older patched copies | Rebuild the patched copy with this runtime and use the matching editor |
+
+The plugin advertises a session identifier in `truekeys-status.txt`. No key data is added to
+that file. Windows uses a named mapping. Linux uses a private temporary page in `/dev/shm` for
+the same user. Wine needs its usual Z: mapping to access that directory from the Linux editor.
+Containers or sandboxes with separate shared memory namespaces cannot use this connection.
+Highlights clear when the game loses focus. Windows editors viewing the same game can choose
+**Highlight keys** independently. A layout-only window gets no key highlights and cannot keep
+another window’s request alive. The game tracks up to eight simultaneous highlight requests.
+Closing a window releases its request. If it stops responding, the request expires after 750 ms.
+The Windows and Linux pages also expire independently. On Linux, reopening the editor after
+a crash reconnects to the running game automatically.
+Other processes running as the same user are not isolated from this data.
+
+If the controls are absent, check that the game is running, the selected folder is correct and
+both programs are from this build. Normal manual editing still works with older runtimes.
+
+### Controls and settings
 
 - **Bindings:** `truekeys.ini` next to the game. Saved changes apply within a second while the
   game runs, except `[native]` lines: change those with the game closed. The file documents its own
@@ -252,6 +303,14 @@ these copies on Uninstall.
   won't move, raise the meter. For a rev prompt, set the level the engine should hold, then hold W. Q
   opens and closes the vehicle / radio menu, which the mouse works. Motorbike and bicycle lean still
   use the pad's left stick (`Num8` / `Num5`): the game leans only from the stick, a known gap.
+- **Optional car acceleration:** set `car_throttle_enabled = on` in `[options]` for a
+  gradual start. Hold the accelerator to go from 20% to 100% of the current pressure over
+  four seconds. At 50% pressure that gives 10% to 50% throttle. Release for zero throttle.
+  A quick second press can start partway up the ramp. The ramp settles back to its
+  starting level while coasting or toward zero while braking.
+  Set `car_throttle_start` and `car_throttle_end` in percent, and `car_throttle_time` and
+  `car_throttle_decay` in seconds. An empty decay uses the ramp time. This applies to
+  held `*level` car accelerator actions with `host_pad = auto` or `ignore`.
 - With a firearm in hand, tap the reload key (R by default) to reload. Hold it
   past the configured `hold_ms` threshold for a melee strike. A visible action
   prompt keeps its own timing. This only affects a shared reload and melee key.
@@ -259,7 +318,32 @@ these copies on Uninstall.
   stick and W A S D the left one; a `[minigame]` section goes in front for other keys. The snap gun
   has one stick, on the mouse: move it to find the direction the lock wants, left click pulls the
   trigger. Guiding the camera cable at the safe: W / S push and pull, the mouse sideways bends it
-  (`wheel_sensitivity`).
+  (`wheel_sensitivity`). In the JoySystem arcade games: Bang for Buck (hunter), the mouse moves
+  the crosshair (left click shoots, right click reloads, Q / Tab change weapon); with
+  `arcade_aim_mode = position` (the default) the crosshair goes as far as the mouse went, catching
+  up in about `arcade_aim_smoothing` ms. Street Trash 3 (survivor), Time Jackers (twinshooter) and
+  Tenebrae Lux are twin-stick shooters: the mouse points the right stick, which stays where it was
+  left, and holding `arcade_fire_key` (left click) shoots (Street Trash 3: Shift sprints, C uses
+  the medkit, Space picks up). `arcade_aim_sensitivity` tunes the aim if it doesn't feel right
+  (`vertical_sensitivity` scales its vertical axis).
+- **The phone:** browsed, the clicks and the wheel are the phone's (`[menu]`), whatever
+  `phone_navigation_sensitivity` is; on a page that scrolls the wheel scrolls it
+  (`phone_scroll_strength`), elsewhere it steps up and down.
+- **Nearby locations:** on foot, hold the radar key (Z by default) and use Q and Tab to
+  cycle through locations. Scrolling over a selected card won't switch weapons with the
+  default bindings.
+  To use the wheel instead, close the game and edit `truekeys.ini`. In `[native]`, remove
+  just `POI_CYCLE_NEXT` from Q and `POI_CYCLE_PREV` from Tab. Keep the other actions on
+  both lines. Leave the on-foot weapon wheel bindings in place and add this section at
+  the end of the file. The wheel selects the first location and cycles through the cards
+  until you release the radar key.
+
+  ```ini
+  [quick_nav : -]
+  WheelUp = POI_CYCLE_PREV
+  WheelDown = POI_CYCLE_NEXT
+  ```
+
 - **Menus with the mouse:** the item under the mouse gets the focus, a click picks it (only over
   an item), and the wheel moves up and down. On the map, a click sets a waypoint, a drag moves the
   map, the middle button adds a marker and the side buttons switch tabs. The cursor stays in the

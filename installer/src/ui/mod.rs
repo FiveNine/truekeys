@@ -3,19 +3,22 @@
 
 use crate::i18n::tr;
 pub mod bindings;
+mod live;
 pub mod install;
 pub mod logo;
 pub mod settings;
 pub mod theme;
+#[cfg(test)]
+mod pending_tests;
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText};
 
-use crate::app::engine::{self, Outcome, Request};
+use crate::app::engine::{Outcome, Request};
 use crate::app::hotkeys::Action;
-use crate::app::{backups, data, files, game, hotkeys, profiles::Profiles};
+use crate::app::{backups, data, files, game, hotkeys, pending, profiles::Profiles};
 
 /// What every tab shares: settings, profiles, the game's state, notes for the user.
 pub struct Shared {
@@ -24,11 +27,11 @@ pub struct Shared {
     pub profiles: Profiles,
     /// The game is running (truekeys reported in the last few seconds).
     pub running: bool,
-    last_poll: Option<Instant>,
+    last_poll: Option<Poll>,
     toasts: Vec<Toast>,
     pub hotkeys: Option<hotkeys::Hotkeys>,
     /// A save in progress (it may wait a few seconds for truekeys' answer), and the profile it applies.
-    job: Option<(std::sync::mpsc::Receiver<Outcome>, Option<String>)>,
+    job: Option<SaveJob>,
     /// The last save's outcome (the Bindings tab shows it).
     pub last_outcome: Option<Outcome>,
     /// Bumped after every save, so views reading truekeys.ini know to read it again.
@@ -37,6 +40,20 @@ pub struct Shared {
     ctx: egui::Context,
     /// A tab asked to show the Install tab.
     pub show_install: bool,
+}
+
+// Cache only the display. Saving, flushing and closing always verify the files again.
+struct Poll {
+    at: Instant,
+    folder: String,
+    waiting: Option<pending::Pending>,
+    legacy: Option<String>,
+}
+
+struct SaveJob {
+    rx: std::sync::mpsc::Receiver<Outcome>,
+    profile: Option<String>,
+    folder: String,
 }
 
 struct Toast {
@@ -72,6 +89,14 @@ impl Shared {
         s
     }
 
+    fn presence(&self) -> game::Presence {
+        if self.running {
+            game::last_presence(std::path::Path::new(self.settings.game_folder.trim()))
+        } else {
+            game::Presence::Closed
+        }
+    }
+
     pub fn busy(&self) -> bool {
         self.job.is_some()
     }
@@ -79,6 +104,13 @@ impl Shared {
     /// Saves `text` as the game's truekeys.ini, safely (app::engine), in the background.
     /// `profile`: the profile this applies, which becomes the active one.
     pub fn apply(&mut self, text: String, label: &str, profile: Option<String>) {
+        self.start_save(text, label, profile, None, self.pending(), None);
+    }
+
+    fn start_save(
+        &mut self, text: String, label: &str, profile: Option<String>,
+        expected: Option<String>, previous: Option<String>, update: Option<crate::app::profiles::Update>,
+    ) {
         if self.job.is_some() {
             self.toast(tr("Wait a moment: the last save isn't finished."), false);
             return;
@@ -94,6 +126,7 @@ impl Shared {
             preset: profile.is_some(),
             label: label.to_string(),
             running: self.running,
+            expected,
             rollback: self.settings.auto_rollback,
             backups_dir: self.backups_dir(),
             backups_keep: self.settings.backups_keep,
@@ -101,60 +134,64 @@ impl Shared {
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = self.ctx.clone();
         let language = self.settings.language;
+        let data_dir = self.data_dir.clone();
         std::thread::spawn(move || {
             crate::i18n::set(language);
-            let _ = tx.send(engine::apply(&req));
+            let mut out = pending::apply(&data_dir, &req, previous.as_deref());
+            // A rejected live file, failed backup or queued write must not replace
+            // the player's working preset. A later preset conflict is separate.
+            out.preset_warning = update.filter(|_| out.describe().1).and_then(|edit| {
+                edit.write(&req.text).err().map(|e| tr_format!(
+                    "Couldn't update the preset {name}: {e}", name = req.label, e = e
+                ))
+            });
+            let _ = tx.send(out);
             ctx.request_repaint();
         });
-        self.job = Some((rx, profile));
+        self.job = Some(SaveJob { rx, profile, folder: folder.to_string() });
     }
 
     fn finish_job(&mut self) {
-        let Some((rx, _)) = &self.job else { return };
-        let Ok(out) = rx.try_recv() else { return };
-        let profile = self.job.take().and_then(|j| j.1);
+        let Some(job) = &self.job else { return };
+        let Ok(out) = job.rx.try_recv() else { return };
+        let SaveJob { profile, folder, .. } = self.job.take().unwrap();
         let (text, ok) = out.describe();
         self.toast(text, ok);
-        if out.error.is_none() && !out.rolled_back {
-            if let Some(id) = profile {
-                self.settings.active_profile = id;
+        if let Some(warning) = &out.preset_warning {
+            self.toast(warning.clone(), false);
+        }
+        if out.error.is_none() && !out.rolled_back && self.settings.game_folder.trim() == folder {
+            // A routine save or a deferred native write has no settings to change.
+            // Another editor may have selected a new game while this one was waiting.
+            if let Some(id) = profile.filter(|id| *id != self.settings.active_profile) {
+                self.set_selection(folder, id);
             }
-            // What waits for the game to close replaces anything that waited before.
-            let pending = engine::pending_path(&self.data_dir);
-            match &out.staged {
-                Some(text) => {
-                    let _ = files::atomic_write(&pending, text.as_bytes());
-                    self.settings.pending_label = out.label.clone();
-                    self.settings.pending_since = data::unix_now();
-                }
-                None => {
-                    let _ = std::fs::remove_file(&pending);
-                    self.settings.pending_label.clear();
-                    self.settings.pending_since = 0;
-                }
-            }
-            self.save_settings();
         }
         self.ini_generation += 1;
         self.last_outcome = Some(out);
     }
 
-    /// The [native] changes waiting for the game to close, if any.
-    pub fn pending(&self) -> Option<String> {
-        if self.settings.pending_label.is_empty() {
-            return None;
+    fn waiting(&self) -> std::io::Result<Option<pending::Pending>> {
+        let folder = self.settings.game_folder.trim();
+        if folder.is_empty() {
+            return Ok(None);
         }
-        files::read_checked(&engine::pending_path(&self.data_dir)).ok()
+        pending::current(&self.data_dir, std::path::Path::new(folder))
     }
 
-    /// When the game has closed (or at start-up with it closed), writes what was waiting.
+    /// The [native] changes waiting for this game to close, if any.
+    pub fn pending(&self) -> Option<String> {
+        self.waiting().ok().flatten().map(|p| p.text)
+    }
+
     fn flush_pending(&mut self) {
         if self.running || self.job.is_some() {
             return;
         }
-        if let Some(text) = self.pending() {
-            let label = tr_format!("{} (native keys)", self.settings.pending_label);
-            self.apply(text, &label, None);
+        match self.waiting() {
+            Ok(Some(p)) => self.start_save(p.text, &tr_format!("{} (native keys)", p.label), None, Some(p.base), None, None),
+            Err(e) => self.toast(tr_format!("Couldn't read the waiting bindings ({e}).", e = e), false),
+            Ok(None) => {}
         }
     }
 
@@ -226,18 +263,31 @@ impl Shared {
 
     /// Every frame: finished saves, hotkeys, the game's state.
     fn tick(&mut self, ctx: &egui::Context) {
+        let generation = self.ini_generation;
         self.finish_job();
+        let same = self.last_poll.as_ref().is_some_and(|p| p.folder == self.settings.game_folder.trim());
+        self.poll(ctx, generation != self.ini_generation);
+        if same && self.was_running.is_some_and(|was| was != self.running) {
+            self.toast(if self.running { tr("The game started.") } else { tr("The game closed.") }, true);
+        }
+        if !self.running && (!same || self.was_running != Some(false)) {
+            // Keep this check due while a save is still waiting for the game's answer.
+            if self.busy() {
+                self.was_running = None;
+                return;
+            }
+            self.flush_pending();
+        }
+        self.was_running = Some(self.running);
         self.hotkey_actions();
-        self.poll(ctx);
-        if self.was_running != Some(self.running) {
-            let first = self.was_running.is_none();
-            if !first {
-                self.toast(if self.running { tr("The game started.") } else { tr("The game closed.") }, true);
-            }
-            self.was_running = Some(self.running);
-            if !self.running {
-                self.flush_pending();
-            }
+    }
+
+    fn set_selection(&mut self, folder: String, profile: String) {
+        let previous = self.settings.clone();
+        self.settings.game_folder = folder;
+        self.settings.active_profile = profile;
+        if let Err(e) = self.settings.save_selection(&self.data_dir, &previous) {
+            self.toast(tr_format!("Couldn't save the app's settings: {e}", e = e), false);
         }
     }
 
@@ -260,12 +310,15 @@ impl Shared {
     }
 
     /// Looks at the game every 2 s.
-    fn poll(&mut self, ctx: &egui::Context) {
-        if self.last_poll.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+    fn poll(&mut self, ctx: &egui::Context, force: bool) {
+        let f = self.settings.game_folder.trim();
+        if !force && self.last_poll.as_ref().is_some_and(|p| p.folder == f && p.at.elapsed() < Duration::from_secs(2)) {
             return;
         }
-        self.last_poll = Some(Instant::now());
-        let f = self.settings.game_folder.trim();
+        self.last_poll = Some(Poll {
+            at: Instant::now(), folder: f.to_owned(), waiting: self.waiting().ok().flatten(),
+            legacy: pending::legacy(&self.data_dir),
+        });
         self.running = !f.is_empty() && game::running(std::path::Path::new(f));
         ctx.request_repaint_after(Duration::from_secs(2));
     }
@@ -335,15 +388,21 @@ enum Tab {
     Settings,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum CloseState {
+    Open,
+    Confirm,
+    Saving,
+    Approved,
+}
+
 pub struct App {
     tab: Tab,
     shared: Shared,
     install: install::InstallTab,
     bindings: bindings::BindingsTab,
     settings: settings::SettingsTab,
-    /// Closing with unsaved bindings: asked first.
-    confirm_close: bool,
-    closing: bool,
+    close: CloseState,
     /// Debug builds: `TRUEKEYS_SNAPSHOT=<file.ppm>` saves the window as an image after a moment and
     /// quits (`TRUEKEYS_SNAPSHOT_TAB=install|bindings|settings` picks the tab). For checking the look.
     #[cfg(debug_assertions)]
@@ -363,8 +422,7 @@ impl App {
             install: install::InstallTab::new(),
             bindings: bindings::BindingsTab::new(),
             settings: settings::SettingsTab::default(),
-            confirm_close: false,
-            closing: false,
+            close: CloseState::Open,
             #[cfg(debug_assertions)]
             snapshot: std::env::var_os("TRUEKEYS_SNAPSHOT").map(|p| (PathBuf::from(p), 0)),
         };
@@ -414,7 +472,10 @@ impl App {
                     ui.add_space(8.0);
                 }
                 let folder = !self.shared.settings.game_folder.trim().is_empty();
-                if self.shared.running {
+                if self.shared.presence().waiting() {
+                    theme::pill(ui, tr("Waiting for game"), theme::WARN)
+                        .on_hover_text(tr("Waiting for game updates. This can happen during loading."));
+                } else if self.shared.running {
                     theme::pill(ui, tr("Game running"), theme::GOOD).on_hover_text(tr("Saved changes go live in the game within a second."));
                 } else if folder {
                     theme::pill(ui, tr("Game closed"), theme::FAINT);
@@ -429,16 +490,31 @@ impl App {
 impl App {
     /// Closing the window with unsaved bindings asks first: save, discard or keep editing.
     fn close_guard(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.viewport().close_requested()) && !self.closing && self.bindings.dirty() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.confirm_close = true;
-        }
-        // Saved (the save finished): now close.
-        if self.closing && !self.shared.busy() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        // Close sends another close request on the next frame. Only let that
+        // through after a confirmed discard or a successful Save and close.
+        if self.close == CloseState::Approved {
             return;
         }
-        if !self.confirm_close {
+        let requested = ctx.input(|i| i.viewport().close_requested());
+        if self.close == CloseState::Saving {
+            if self.shared.busy() {
+                if requested {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                }
+                return;
+            }
+            if self.bindings.saved_for_close(&self.shared) {
+                self.close = CloseState::Approved;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
+            self.close = CloseState::Open;
+        }
+        if requested && self.bindings.dirty() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.close = CloseState::Confirm;
+        }
+        if self.close != CloseState::Confirm {
             return;
         }
         egui::Modal::new(egui::Id::new("confirm-close")).show(ctx, |ui| {
@@ -448,18 +524,16 @@ impl App {
             ui.label(theme::muted(tr("Your bindings have changes that aren't in truekeys.ini yet.")));
             ui.add_space(14.0);
             ui.horizontal(|ui| {
-                if ui.add(theme::primary(tr("Save and close"))).clicked() {
+                if ui.add_enabled(!self.shared.busy(), theme::primary(tr("Save and close"))).clicked() {
                     self.bindings.save(&mut self.shared);
-                    self.closing = true;
-                    self.confirm_close = false;
+                    self.close = if self.shared.busy() { CloseState::Saving } else { CloseState::Open };
                 }
                 if ui.button(tr("Close without saving")).clicked() {
-                    self.closing = true;
-                    self.confirm_close = false;
+                    self.close = CloseState::Approved;
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
                 if ui.button(tr("Keep editing")).clicked() {
-                    self.confirm_close = false;
+                    self.close = CloseState::Open;
                 }
             });
         });
@@ -526,6 +600,8 @@ impl eframe::App for App {
         #[cfg(debug_assertions)]
         self.snapshot(ctx);
         self.shared.tick(ctx);
+        // Early focus changes and toasts can consume the previous poll timer.
+        ctx.request_repaint_after(Duration::from_secs(2));
         egui::TopBottomPanel::top("top")
             .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(12, 10)).stroke(egui::Stroke::new(1.0_f32, theme::LINE)))
             .show(ctx, |ui| self.top_bar(ui));
@@ -536,7 +612,7 @@ impl eframe::App for App {
         match self.tab {
             Tab::Bindings => self.bindings.ui(ctx, &mut self.shared),
             Tab::Install => {
-                egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ctx, |ui| self.install.ui(ui, &mut self.shared));
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ctx, |ui| self.install.ui(ui, &mut self.shared, self.bindings.dirty()));
             }
             Tab::Settings => {
                 let language = self.shared.settings.language;
@@ -566,6 +642,16 @@ impl eframe::App for App {
     }
 }
 
+#[cfg(test)]
+fn test_shared(ctx: &egui::Context, scratch: &std::path::Path) -> Shared {
+    Shared {
+        data_dir: scratch.to_owned(), settings: data::Settings::default(),
+        profiles: Profiles::load(scratch), running: false, last_poll: None,
+        toasts: vec![], hotkeys: None, job: None, last_outcome: None,
+        ini_generation: 0, was_running: None, ctx: ctx.clone(), show_install: false,
+    }
+}
+
 #[cfg(all(windows, test))]
 mod language_rendering {
     use super::*;
@@ -586,9 +672,7 @@ mod language_rendering {
         let scratch = std::env::temp_dir().join(format!("truekeys-ui-zhcn-{}", std::process::id()));
         std::fs::create_dir(&scratch).unwrap();
         std::fs::write(scratch.join("truekeys.ini"), crate::editor::default_ini()).unwrap();
-        let mut shared = Shared { data_dir: scratch.clone(), settings: data::Settings::default(),
-            profiles: Profiles::load(&scratch), running: false, last_poll: None, toasts: vec![], hotkeys: None,
-            job: None, last_outcome: None, ini_generation: 0, was_running: None, ctx: ctx.clone(), show_install: false };
+        let mut shared = test_shared(&ctx, &scratch);
         let mut i = install::InstallTab::new();
         let mut b = bindings::BindingsTab::new();
         let mut s = settings::SettingsTab::default();
@@ -605,7 +689,7 @@ mod language_rendering {
             if page==1 { shared.settings.game_folder=scratch.to_string_lossy().into_owned(); }
             let out=ctx.run(opts.clone(), |ctx| {
                 match page {
-                    0 => { egui::CentralPanel::default().show(ctx,|ui| i.ui(ui,&mut shared)); }
+                    0 => { egui::CentralPanel::default().show(ctx,|ui| i.ui(ui,&mut shared,b.dirty())); }
                     1 => b.ui(ctx,&mut shared),
                     _ => { egui::CentralPanel::default().show(ctx,|ui| s.ui(ui,&mut shared,
                         |ui, sh| b.settings_cards(ui,sh), &mut settings::Requests::default())); }

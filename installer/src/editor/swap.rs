@@ -1,7 +1,8 @@
 //! Hot-swap planning. truekeys reads truekeys.ini again within a second while the game runs,
 //! except the [native] lines: those are set up at start-up, and changing them mid-game can crash the
 //! game (README / CONTRIBUTING). During play, the native keys and the menu shortcut that
-//! follows the extra option stay together. The complete change waits until the game closes.
+//! follows the extra option stay together. If the walk keys would conflict with the old native
+//! actions, the whole change waits until the game closes.
 //!
 //! Ported from ClearW0lf's truekeys editor (GPL-3.0-or-later, used here under GPL-3.0).
 
@@ -63,6 +64,27 @@ pub fn with_native_from(target: &str, current: &str) -> (String, bool) {
     (t.text(), true)
 }
 
+/// A new walk key can still have its old native cover or radar action until
+/// restart. Do not mix those layouts, including when switching back or editing
+/// a waiting preset. Ignore unrelated native edits and existing overlaps.
+pub fn movement_conflict(current: &str, target: &str, removed: &[String]) -> bool {
+    use super::model::{action_of, state};
+    let keys: Vec<_> = removed.iter().filter_map(|pair| {
+        let (key, action) = pair.split_once('|')?;
+        matches!(super::labels::control_of_word(action)?.id, "cover" | "radar").then_some(key)
+    }).collect();
+    if keys.is_empty() {
+        return false;
+    }
+    let foot = state("foot").unwrap();
+    let moves = |m: &Model, key: &str| foot.effective_bind(m, key).is_some_and(|b| {
+        m.expand_words(&b.words).iter().any(|w| matches!(action_of(w).as_deref(),
+            Some("MOVE_UD" | "MOVE_LR" | "MOVE_UP_ONLY" | "MOVE_DOWN_ONLY" | "MOVE_LEFT_ONLY" | "MOVE_RIGHT_ONLY")))
+    });
+    let (before, after) = (Model::build(&Doc::parse(current)), Model::build(&Doc::parse(target)));
+    keys.into_iter().any(|key| moves(&after, key) && !moves(&before, key))
+}
+
 /// What to write.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SwapPlan {
@@ -85,7 +107,11 @@ pub fn plan_swap(current: Option<&str>, target: &str, game_running: bool) -> Swa
     if !game_running || native_same {
         return SwapPlan { write: target.to_string(), staged: None, native_same, diff };
     }
-    let (merged, _) = with_native_from(target, current);
+    let merged = if movement_conflict(current, target, &diff.1) {
+        current.to_owned()
+    } else {
+        with_native_from(target, current).0
+    };
     SwapPlan { write: merged, staged: Some(target.to_string()), native_same, diff }
 }
 
@@ -129,6 +155,42 @@ mod tests {
         let p = plan_swap(Some(CUR), "[options]\nx = 3\n[native]\nF = input_enter  # c\nSpace = JUMP\n[foot]\n", true);
         assert!(p.native_same && p.staged.is_none());
         assert!(plan_swap(None, CUR, true).staged.is_none());
+    }
+
+    #[test]
+    fn azerty_switches_wait_as_a_unit_in_both_directions() {
+        let default = crate::editor::default_ini();
+        let d = Doc::parse(default);
+        let az = super::super::presets::apply("azerty", &d, &d).unwrap().doc.text();
+        for (current, target) in [(default, az.as_str()), (az.as_str(), default)] {
+            let plan = plan_swap(Some(current), target, true);
+            assert!(plan.write == current, "live movement must not overlap native radar or cover");
+            assert_eq!(plan.staged.as_deref(), Some(target));
+            let closed = plan_swap(Some(current), target, false);
+            assert_eq!((closed.write.as_str(), closed.staged), (target, None));
+
+            let other = current.replace("aim_key = Mouse2", "aim_key = Mouse4");
+            let edited = other.replace("J = MELEE_GRAPPLE_RELEASE", "F7 = MELEE_GRAPPLE_RELEASE");
+            let plan = plan_swap(Some(current), &edited, true);
+            assert_eq!(plan.write, other);
+            assert_eq!(plan.staged, Some(edited));
+        }
+    }
+
+    #[test]
+    fn a_new_walk_key_waits_for_the_old_native_action_on_that_key() {
+        let old = "[native]\nK = INPUT_COVER\n[foot]\nW = MOVE_UP_ONLY\n";
+        let next = "[native]\nV = COVER\n[groups]\n@UP = MOVE_UD*-1,MOVE_UP_ONLY\n[common]\nK = @UP\n[foot]\n";
+        assert_eq!(plan_swap(Some(old), next, true).write, old);
+        // A blocked parent, unrelated action or existing overlap need no extra delay.
+        for (current, target) in [
+            (old.to_string(), format!("{next}K =\n")),
+            (old.to_string(), next.replace("K = @UP", "K = JUMP")),
+            (old.replace("W =", "K ="), next.to_string()),
+        ] {
+            let p = plan_swap(Some(&current), &target, true);
+            assert_eq!(p.write, with_native_from(&target, &current).0);
+        }
     }
 
     #[test]

@@ -1524,6 +1524,43 @@ mod tests {
     }
 
     #[test]
+    fn bicycle_lean_swap_and_reset_leave_foot_sprint_alone() {
+        let d = def();
+        let moved = swap_keys(&d, "bicycle", "Num8", "LShift").unwrap().0;
+        let moved = Doc::parse(&moved.text());
+        assert_eq!(route(&moved, "bicycle", "LShift"), route(&d, "bicycle", "Num8"));
+        assert_eq!(route(&moved, "motorbike", "Num8"), route(&d, "motorbike", "Num8"));
+        assert!(native_line(&moved, "Num8", "VEH_PUSHBIKE_SPRINT_ALT").is_some());
+        assert!(native_line(&moved, "LShift", "SPRINT").is_some());
+        for keys in [["Num8", "LShift"], ["LShift", "Num8"]] {
+            let mut reset = moved.clone();
+            for key in keys {
+                reset = reset_key(&reset, &d, "bicycle", key).unwrap().0;
+            }
+            assert!(crate::editor::swap::same_native(&reset.text(), &d.text()));
+            for key in keys {
+                assert!(!key_changed(&reset, &d, "bicycle", key));
+            }
+        }
+    }
+
+    #[test]
+    fn each_sprint_can_be_moved_or_cleared_on_its_own_page() {
+        let d = Doc::parse("[native]\nRShift = SPRINT VEH_PUSHBIKE_SPRINT_ALT\n");
+        for (page, action, other) in [
+            ("foot", "SPRINT", "VEH_PUSHBIKE_SPRINT_ALT"),
+            ("bicycle", "VEH_PUSHBIKE_SPRINT_ALT", "SPRINT"),
+        ] {
+            let moved = swap_keys(&d, page, "RShift", "K").unwrap().0;
+            assert!(native_line(&moved, "K", action).is_some());
+            assert!(native_line(&moved, "RShift", other).is_some());
+            let cleared = clear_key(&d, page, "RShift").unwrap().0;
+            assert!(native_line(&cleared, "RShift", action).is_none());
+            assert!(native_line(&cleared, "RShift", other).is_some());
+        }
+    }
+
+    #[test]
     fn reset_puts_the_default_back() {
         let d = def();
         let (d2, _) = swap_keys(&d, "foot", "Space", "LCtrl").unwrap();

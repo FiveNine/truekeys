@@ -456,6 +456,7 @@ pub mod learn {
     pub static READ_TRACKING: AtomicU32 = AtomicU32::new(0);
     pub const DOOR_READS: u32 = 8192;
     pub const VIEWFINDER_READS: u32 = 16384;
+    pub const NAV_READS: u32 = 32768;
     pub const LOG_READS: u32 = 1;
     pub const FISHING_READS: u32 = 2;
     pub const PRESSURE_READS: u32 = 4;
@@ -463,10 +464,13 @@ pub mod learn {
     pub const RADIO_READS: u32 = 16;
     pub const POOL_READS: u32 = 32;
     pub const PHONE_READS: u32 = 64;
+    /// An arcade game is open (arcade.rs): its candidate stick axes are watched.
+    pub const ARCADE_READS: u32 = 128;
     pub const BINOCULAR_READS: u32 = 256;
     pub const GRATE_READS: u32 = 512;
     pub const PAUSE_READS: u32 = 2048;
     pub const PHOTO_READS: u32 = 4096;
+    pub const SHOP_LOOK_READS: u32 = 1 << 16;
 
     pub fn set_tracking(mask: u32, enabled: bool) {
         let current = READ_TRACKING.load(Ordering::Relaxed) & mask != 0;
@@ -493,7 +497,9 @@ pub mod learn {
     pub fn read(state: usize, tracking: u32) {
         if let Some(id) = id_of(state) {
             if (tracking & DOOR_READS != 0 && crate::door::watches(id))
+                || (tracking & SHOP_LOOK_READS != 0 && crate::picker::watches_preview(id))
                 || (tracking & VIEWFINDER_READS != 0 && crate::viewfinder::watches(id))
+                || (tracking & NAV_READS != 0 && crate::quick_nav::watches(id))
             {
                 READ[id].store(frame(), Ordering::Relaxed);
                 return;
@@ -502,7 +508,9 @@ pub mod learn {
             let grate = tracking & GRATE_READS != 0 && crate::grate::watches(id);
             let photo = tracking & PHOTO_READS != 0 && crate::photo::watches_action(id);
             let tab = tracking & PAUSE_READS != 0 && crate::pause_scroll::watches_action(id);
-            if grate || photo || tab || binoculars || tracking & LOG_READS != 0 || crate::fishing::watches_action(id) || crate::meter::watches_action(id) || crate::cable::watches_action(id) || crate::radiomenu::watches_action(id) || crate::pool::watches_action(id) || crate::phone_call::watches_action(id) {
+            let arcade = tracking & ARCADE_READS != 0 && crate::arcade::watches_action(id);
+            let phone = tracking & PHONE_READS != 0 && crate::phone_scroll::watches_action(id);
+            if grate || photo || tab || binoculars || arcade || phone || tracking & LOG_READS != 0 || crate::fishing::watches_action(id) || crate::meter::watches_action(id) || crate::cable::watches_action(id) || crate::radiomenu::watches_action(id) || crate::pool::watches_action(id) || crate::phone_call::watches_action(id) {
                 READ[id].store(frame(), Ordering::Relaxed);
             }
         }

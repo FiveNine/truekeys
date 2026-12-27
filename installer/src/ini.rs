@@ -176,6 +176,32 @@ fn changed_keys(user: &Section, base: Option<&Section>) -> BTreeSet<String> {
     u.keys().chain(b.keys()).filter(|k| u.get(*k) != b.get(*k)).cloned().collect()
 }
 
+// Groups, unlike ordinary bindings, can only use groups defined earlier.
+// An added helper otherwise ends up after the stock group that refers to it.
+fn keep_group_order(user: &Section, lines: &mut [String]) {
+    let name = |key: &str| key.trim_start_matches('@').to_ascii_uppercase();
+    let mut order = BTreeMap::new();
+    for (i, (key, _)) in user.entries().into_iter().enumerate() {
+        order.entry(name(&key)).or_insert(i);
+    }
+    for i in 0..lines.len() {
+        while let Some((key, value)) = entry(&lines[i]) {
+            let Some(rank) = order.get(&name(&key)) else { break };
+            let dependency = words(&value).find_map(|word| {
+                let group = word.rsplit(':').next()?.strip_prefix('@')?.to_ascii_uppercase();
+                // Only restore an order the user had. Each move lowers the rank,
+                // so a circular or missing reference can't keep this loop running.
+                if order.get(&group)? >= rank {
+                    return None;
+                }
+                lines.iter().position(|line| entry(line).is_some_and(|(k, _)| name(&k) == group)).filter(|&at| at > i)
+            });
+            let Some(at) = dependency else { break };
+            lines[i..=at].rotate_right(1);
+        }
+    }
+}
+
 // An edited [native] key keeps all its lines. If one word moved to
 // separate it from another action, copying the old line can put it on
 // both keys again. Limit this to the two splits with known conflicts.
@@ -291,6 +317,9 @@ pub fn merge(user_text: &str, base_text: &str, new_text: &str) -> (String, Vec<(
             for k in rest {
                 out.extend(u.user_lines(k));
             }
+        }
+        if sec.name == "groups" && !keys.is_empty() {
+            keep_group_order(u.expect("keys come from the user's section"), &mut out[start..]);
         }
         if sec.name == "native" {
             if let Some(base) = b {
@@ -443,6 +472,21 @@ mod tests {
         assert!(photo.contains(&("L".into(), "LOOK_LR*0.65".into())));
         assert_eq!(photo.len(), 4);
         assert_eq!(run(&text), Outcome::Current);
+    }
+
+    #[test]
+    fn keep_personal_groups_before_the_stock_groups_that_use_them() {
+        let old = "[groups]\n@LS_UP = MOVE_UD*-1\n[foot]\nW = @LS_UP\n";
+        let new = format!("{old}[options]\nlog = off\n");
+        let user = "[groups]\n@UP = MOVE_UP_ONLY  # my layout\n@FORWARD = @up\n\
+                    [groups]\n@LS_UP = @FORWARD,MOVE_UD*-1\n[foot]\nZ = @LS_UP\n";
+        let (text, _) = merge(user, old, &new);
+        assert!(text.contains("@UP = MOVE_UP_ONLY  # my layout\n@FORWARD = @up\n@LS_UP = @FORWARD,MOVE_UD*-1\n"), "{text}");
+        assert!(text.contains("Z = @LS_UP\n"));
+        assert_eq!(upgrade(&text, &new, &[("old", old)]), Outcome::Current);
+        // Do not guess at missing groups or try to repair circular input.
+        let cycle = "[groups]\n@LS_UP = @OTHER\n@OTHER = @LS_UP\n";
+        assert!(merge(cycle, old, &new).0.starts_with(cycle));
     }
 
     #[test]
