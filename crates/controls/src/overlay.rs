@@ -47,6 +47,11 @@ impl Switch {
         (active != was).then_some(active)
     }
 
+    /// Only accept a buffered exit press after the opening press has been released.
+    pub fn exit_key(&self, key: Option<u16>) -> Option<u16> {
+        key.filter(|&code| self.on && self.pressed.is_none() && code < crate::config::WHEEL_UP)
+    }
+
     /// Makes the state what the hooks see.
     pub fn publish(&self) {
         ON.store(self.active(), Relaxed);
@@ -75,6 +80,22 @@ mod tests {
                 assert_eq!(s.step(key, true, |_| false), Some(false));
                 assert!(!s.active());
             }
+        }
+    }
+
+    #[test]
+    fn the_exit_listener_never_reuses_the_open_or_close_press() {
+        let key = key_code("Mouse1");
+        let mut s = Switch::default();
+        for _ in 0..8 {
+            assert_eq!(s.exit_key(key), None);
+            assert_eq!(s.step(key, true, |_| true), Some(true));
+            assert_eq!(s.exit_key(key), None);
+            assert_eq!(s.step(key, true, |_| false), None);
+            assert_eq!(s.exit_key(key), key);
+            assert_eq!(s.step(key, true, |_| true), None);
+            assert_eq!(s.exit_key(key), None);
+            assert_eq!(s.step(key, true, |_| false), Some(false));
         }
     }
 

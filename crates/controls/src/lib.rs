@@ -710,7 +710,15 @@ mod game {
         } else if msg == host::os::WM_KILLFOCUS {
             camera::set_focused(false);
         }
-        if msg == camera::WM_INPUT {
+        // The raw-input thread sleeps during overlay mode. Only the original foreground
+        // game window may latch an exit tap, never an unrelated window of this process.
+        let overlay = crate::overlay::on();
+        if overlay && matches!(msg, 0x0100 | 0x0104 | 0x0201..=0x020D)
+            && HOOKED_HWND.load(Ordering::Acquire) == hwnd as isize && host::os::in_front(hwnd)
+        {
+            crate::confine::overlay_message(msg, wparam, lparam);
+        }
+        if msg == camera::WM_INPUT && !overlay {
             camera::on_main_window_raw_input(lparam);
         }
         // Alt let go on its own opens the window's system menu, which stops the game until Esc:
@@ -718,7 +726,7 @@ mod game {
         if msg == WM_SYSCOMMAND && wparam & 0xFFF0 == SC_KEYMENU && PRESSURE_ALT.load(Ordering::Relaxed) {
             return 0;
         }
-        if msg == host::os::WM_MOUSEWHEEL {
+        if msg == host::os::WM_MOUSEWHEEL && !overlay {
             add_wheel(i32::from(((wparam >> 16) as u16) as i16));
         }
         let r = host::os::call_window_proc(OLD_WNDPROC.load(Ordering::Acquire), hwnd, msg, wparam, lparam);
@@ -1836,9 +1844,16 @@ mod game {
         // no key, click or mouse movement is taken; the cursor is let out below.
         // Sample buffered clicks and the game's keyboard table before switching.
         // Either can outlast the OS down bit by a frame.
+        let was_overlay = crate::overlay::on();
+        let switch_focus = window.is_some_and(|h| !was_overlay || host::native::on()
+            || (h as isize == HOOKED_HWND.load(Ordering::Acquire) && host::os::in_front(h)));
+        let exit_tap = was_overlay && crate::confine::take_overlay_tap(k.cfg.overlay_key);
         let presses = host::os::take_presses();
         let mut table = host::keys::read_game_keyboard();
         let overlay_down = |code| {
+            if exit_tap && Some(code) == k.cfg.overlay_key {
+                return true;
+            }
             if config::is_mouse_button(code) {
                 crate::confine::key_down_or(code, presses >> code & 1 != 0)
             } else {
@@ -1846,7 +1861,7 @@ mod game {
                     || host::os::async_key_down(i32::from(code)))
             }
         };
-        if let Some(on) = k.overlay.step(k.cfg.overlay_key, window.is_some(), overlay_down) {
+        if let Some(on) = k.overlay.step(k.cfg.overlay_key, switch_focus, overlay_down) {
             k.overlay.publish();
             k.log.line(if on { "OVERLAY mode on: the cursor is free, the game gets no keys or clicks" } else { "OVERLAY mode off" });
             if on {
@@ -1858,6 +1873,15 @@ mod game {
             }
         }
         let overlay = crate::overlay::on();
+        if was_overlay || overlay {
+            let key = k.overlay.exit_key(k.cfg.overlay_key).filter(|_| switch_focus && !host::native::on());
+            crate::confine::watch_overlay(key);
+        }
+        // Discard clicks, motion and wheel input from the last frame owned by the overlay.
+        let presses = if was_overlay { 0 } else { presses };
+        if was_overlay && !overlay {
+            let _ = camera::take();
+        }
         let focus = window.filter(|_| !overlay);
         camera::set_focused(focus.is_some());
         if let Some(h) = window.filter(|_| !host::native::on()) {
@@ -1870,6 +1894,7 @@ mod game {
         // stays up for a gap before the next, and at most 2 notches wait (a fast spin is 1-2
         // steps, not a jump through the whole list).
         let wheel_sample = WHEEL.swap(0, Ordering::Relaxed);
+        let wheel_sample = if was_overlay || overlay { 0 } else { wheel_sample };
         let wheel_delta = (wheel_sample >> 32) as i32;
         let wheel = wheel_sample as i32;
         if wheel != 0 {
@@ -1905,7 +1930,7 @@ mod game {
             let down = match code {
                 config::WHEEL_UP => now < k.wheel_until[0],
                 config::WHEEL_DOWN => now < k.wheel_until[1],
-                c if config::is_mouse_button(c) => focus.is_some() && crate::confine::key_down_or(c, c < 32 && presses >> c & 1 != 0),
+                c if config::is_mouse_button(c) => focus.is_some() && crate::confine::game_button(c, presses >> c & 1 != 0, was_overlay),
                 // Extended keys: also as the OS has them (some hosts give the game their scan codes
                 // without the 0xE0, so the game's table has them as numpad keys).
                 c @ (0x21..=0x28 | 0x2D | 0x2E) => {
