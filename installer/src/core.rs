@@ -214,12 +214,32 @@ pub(crate) fn write_staged(path: &Path, tmp: &Path, bytes: &[u8]) -> std::io::Re
     })
 }
 
-/// `name.before-<n>` for the first n not taken.
-fn backup_name(path: &Path) -> PathBuf {
-    (1..)
-        .map(|n| PathBuf::from(format!("{}.before-{n}", path.display())))
-        .find(|p| !p.exists())
-        .expect("some n is free")
+/// Claim the backup name as we open it. Another installer can be saving here too.
+fn backup_ini(path: &Path) -> std::io::Result<PathBuf> {
+    use std::io::ErrorKind;
+    let source = fs::File::open(path)?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        options.mode(source.metadata()?.permissions().mode() & 0o777);
+    }
+    let mut n = 1u64;
+    loop {
+        let backup = path.with_file_name(format!("{INI}.before-{n}"));
+        match options.open(&backup) {
+            Ok(file) => {
+                finish_backup(source, file, &backup)?;
+                return Ok(backup);
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            // Windows may report access denied for an existing directory.
+            Err(e) if e.kind() == ErrorKind::PermissionDenied && backup.symlink_metadata().is_ok() => {}
+            Err(e) => return Err(e),
+        }
+        n += 1;
+    }
 }
 
 /// Puts the stand-in for PengVIn in, and switches PengVIn's own keyboard mode off.
@@ -276,8 +296,10 @@ fn uninstall_pengvin(dir: &Path, st: &Status, config: Option<&Path>, log: &mut V
 /// Keep the original in place until the atomic replacement succeeds. Never
 /// overwrite a different DLL in the backup slot, even after an interrupted install.
 fn keep_loader(loader: &Path, original: &Path) -> std::io::Result<()> {
-    let mut source = fs::File::open(loader)?;
-    let mut backup = fs::File::create_new(original)?;
+    finish_backup(fs::File::open(loader)?, fs::File::create_new(original)?, original)
+}
+
+fn finish_backup(mut source: fs::File, mut backup: fs::File, original: &Path) -> std::io::Result<()> {
     let result = std::io::copy(&mut source, &mut backup).and_then(|_| backup.sync_all());
     drop(backup);
     if result.is_err() {
@@ -369,8 +391,7 @@ pub fn install(dir: &Path, on_pengvin: Option<bool>, on_vodka: Option<bool>, con
         match ini::upgrade(&user, payload::INI, payload::PREVIOUS_INIS) {
             ini::Outcome::Current => log.push(tr_format!("{INI}: up to date", INI = INI)),
             ini::Outcome::Upgraded { text, from, kept } => {
-                let backup = backup_name(&ini_path);
-                fs::copy(&ini_path, &backup).map_err(|e| err(tr("saving the old truekeys.ini"), e))?;
+                let backup = backup_ini(&ini_path).map_err(|e| err(tr("saving the old truekeys.ini"), e))?;
                 write_file(&ini_path, text.as_bytes()).map_err(|e| err(tr("writing truekeys.ini"), e))?;
                 let n: usize = kept.iter().map(|(_, k)| k.len()).sum();
                 let yours = if n == 0 { tr("no changes of yours to keep").to_string() } else { tr_format!("kept your changes to {n} key(s)", n = n) };
@@ -733,14 +754,52 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
+    #[cfg(any(windows, unix))]
+    #[test]
+    fn backup_keeps_the_original_folder_name() {
+        let d = folder("backup-name");
+        #[cfg(windows)]
+        let name = <std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&[0x61, 0xd800]);
+        #[cfg(unix)]
+        let name = <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(vec![b'a', 0xff]);
+        let dir = d.join(name);
+        fs::create_dir(&dir).unwrap();
+        let p = dir.join(INI);
+        fs::write(&p, "old").unwrap();
+        let backup = backup_ini(&p).unwrap();
+        assert_eq!(backup, dir.join("truekeys.ini.before-1"));
+        assert_eq!(fs::read(backup).unwrap(), b"old");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
     #[test]
     fn backups_count_up() {
         let d = folder("backup");
         let p = d.join(INI);
-        fs::write(&p, "x").unwrap();
-        assert_eq!(file_name(&backup_name(&p)), "truekeys.ini.before-1");
-        fs::write(d.join("truekeys.ini.before-1"), "x").unwrap();
-        assert_eq!(file_name(&backup_name(&p)), "truekeys.ini.before-2");
+        assert!(backup_ini(&p).is_err());
+        let old = b"\xef\xbb\xbf[foot]\r\nZ = @LS_UP\r\n";
+        fs::write(&p, old).unwrap();
+        let first = d.join("truekeys.ini.before-1");
+        // Force a read error after the destination was created.
+        let unreadable = fs::OpenOptions::new().write(true).open(&p).unwrap();
+        assert!(finish_backup(unreadable, fs::File::create_new(&first).unwrap(), &first).is_err());
+        assert!(!first.exists());
+        let other = d.join("other");
+        fs::write(&other, "untouched").unwrap();
+        fs::hard_link(&other, &first).unwrap();
+        fs::create_dir(d.join("truekeys.ini.before-2")).unwrap();
+        let mut backups = std::thread::scope(|s| {
+            let a = s.spawn(|| backup_ini(&p).unwrap());
+            let b = backup_ini(&p).unwrap();
+            [a.join().unwrap(), b]
+        });
+        backups.sort();
+        assert_eq!(backups, [d.join("truekeys.ini.before-3"), d.join("truekeys.ini.before-4")]);
+        for path in backups {
+            assert_eq!(fs::read(path).unwrap(), old);
+        }
+        assert_eq!(fs::read(p).unwrap(), old);
+        assert_eq!(fs::read(other).unwrap(), b"untouched");
         fs::remove_dir_all(&d).unwrap();
     }
 }
