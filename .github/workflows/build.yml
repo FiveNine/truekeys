@@ -42,7 +42,7 @@ jobs:
           cp -r config/previous dist/truekeys/previous
           cp README.md LICENSE THIRD-PARTY.md dist/truekeys/
           cp assets/kenney/License.txt dist/truekeys/Kenney-License.txt
-          cp installer/target/x86_64-unknown-linux-gnu/release/truekeys-installer dist/installer/
+          cp installer/target/x86_64-unknown-linux-gnu/release/truekeys dist/installer/
       - uses: actions/upload-artifact@v4
         with:
           name: truekeys
@@ -50,7 +50,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: installer-linux
-          path: dist/installer/truekeys-installer
+          path: dist/installer/truekeys
       # What the Windows installer carries, built once here.
       - uses: actions/upload-artifact@v4
         with:
@@ -79,7 +79,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: installer-windows
-          path: installer/target/x86_64-pc-windows-msvc/release/truekeys-installer.exe
+          path: installer/target/x86_64-pc-windows-msvc/release/truekeys.exe
 
   release:
     # A version tag (v0.2.0 ...) publishes both installers as a release.
@@ -96,6 +96,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            artifacts/installer-windows/truekeys-installer.exe
-            artifacts/installer-linux/truekeys-installer
+            artifacts/installer-windows/truekeys.exe
+            artifacts/installer-linux/truekeys
           generate_release_notes: true

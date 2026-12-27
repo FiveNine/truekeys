@@ -43,20 +43,14 @@ pub extern "system" fn truekeys_start(image_base: usize) {
         let dir = core::ptr::read_volatile(&raw const TRUEKEYS_IMPORT_DIR);
         win::init(image_base, (dir[0], dir[1]));
     }
-    // Read the startup option before creating either ordinary log. Suppress directory-probe
-    // messages too. Missing/invalid configuration retains the existing logging default.
-    log::set_enabled(false);
-    let mut path = truekeys_host::sys::exe_dir();
-    path.extend("truekeys.ini".encode_utf16());
-    path.push(0);
-    let enabled = fs::read_path(path.as_ptr(), 1 << 20)
-        .map(|bytes| config::Config::parse(&alloc::string::String::from_utf8_lossy(&bytes)).0.logging)
-        .unwrap_or(false);
-    log::set_enabled(enabled);
+    // The log needs no allocator: start it first (lines wait in memory until truekeys.ini says
+    // whether to write them), so a missing function shows up there.
     log::open();
     log::line(format_args!("truekeys-runtime {} started, image at {image_base:#x}", env!("CARGO_PKG_VERSION")));
     if !win::report() {
         log::line(format_args!("windows functions missing; the runtime stays off"));
+        // It never reads truekeys.ini: the log is how anyone finds out why.
+        log::set_enabled(true);
         return;
     }
     if truekeys_host::native::on() {
@@ -65,6 +59,7 @@ pub extern "system" fn truekeys_start(image_base: usize) {
         if keyboard {
             log::line(format_args!("PengVIn's own keyboard and mouse mode is on and works on the same game code; truekeys stays off."));
             log::line(format_args!("To use truekeys, put keyboard_mouse = false under [input] in ~/.config/PengVIn/config.toml (the truekeys installer does it)"));
+            log::set_enabled(true);
             return;
         }
         if prompts {
@@ -97,6 +92,7 @@ pub(crate) fn start_controls() {
 #[cfg(not(test))]
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
+    log::set_enabled(true);
     log::line(format_args!("PANIC: {info}"));
     loop {
         core::hint::spin_loop();

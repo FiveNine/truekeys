@@ -7,6 +7,7 @@
 
 #![cfg_attr(windows, allow(dead_code))] // PengVIn is a Linux host; uninstalling works anywhere.
 
+use crate::i18n::tr;
 use std::path::{Path, PathBuf};
 
 /// Table, key: all to be `false`.
@@ -81,7 +82,7 @@ fn set_one(text: &str, table: &str, key: &str) -> Result<String, String> {
         let name = all[i].0.split('=').next().unwrap_or(key).trim_end().to_string();
         all[i].0 = format!("{name} = false  {NOTE}{value}");
     } else if let Some(Line::Key(n, _)) = all.iter().map(|(_, k)| k).find(|k| matches!(k, Line::Key(n, _) if *n == table || table.starts_with(&format!("{n}.")))) {
-        return Err(format!("{n} is written as an inline table"));
+        return Err(tr_format!("{n} is written as an inline table", n = n));
     } else if let Some(i) = all.iter().position(|(_, k)| matches!(k, Line::Table(t) if t == table)) {
         all.insert(i + 1, (noted(UNSET), Line::Other));
     } else if let Some(i) = all.iter().position(|(_, k)| matches!(k, Line::Key(n, _) if n.starts_with(&format!("{table}.")))) {
@@ -137,24 +138,24 @@ fn read(path: &Path) -> Result<String, String> {
     match std::fs::read_to_string(path) {
         Ok(t) => Ok(t),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Err(e) => Err(format!("reading {}: {e}", path.display())),
+        Err(e) => Err(tr_format!("reading {}: {e}", path.display(), e = e)),
     }
 }
 
 /// Switches PengVIn's own keyboard mode off in `path`.
 pub fn switch_off(path: &Path, log: &mut Vec<String>) -> Result<(), String> {
-    let by_hand = "put keyboard_mouse = false under [input] and key_prompts = false under [dev.rico] there by hand";
+    let by_hand = tr("put keyboard_mouse = false under [input] and key_prompts = false under [dev.rico] there by hand");
     let old = read(path)?;
     let new = set(&old).map_err(|e| format!("{}: {e}; {by_hand}", path.display()))?;
     if new == old {
-        log.push(format!("PengVIn: its own keyboard mode is off already ({})", path.display()));
+        log.push(tr_format!("PengVIn: its own keyboard mode is off already ({})", path.display()));
         return Ok(());
     }
     if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d).map_err(|e| format!("making {}: {e}", d.display()))?;
+        std::fs::create_dir_all(d).map_err(|e| tr_format!("making {}: {e}", d.display(), e = e))?;
     }
-    write(path, &new).map_err(|e| format!("writing {}: {e}; {by_hand}", path.display()))?;
-    log.push(format!("PengVIn: switched its own keyboard mode and key prompts off ({})", path.display()));
+    write(path, &new).map_err(|e| tr_format!("writing {}: {e}; {by_hand}", path.display(), e = e, by_hand = by_hand))?;
+    log.push(tr_format!("PengVIn: switched its own keyboard mode and key prompts off ({})", path.display()));
     Ok(())
 }
 
@@ -164,8 +165,8 @@ pub fn switch_back(path: &Path, log: &mut Vec<String>) -> Result<(), String> {
     if !old.contains(NOTE) {
         return Ok(());
     }
-    write(path, &unset(&old)).map_err(|e| format!("writing {}: {e}", path.display()))?;
-    log.push(format!("PengVIn: its keyboard settings are back as they were ({})", path.display()));
+    write(path, &unset(&old)).map_err(|e| tr_format!("writing {}: {e}", path.display(), e = e))?;
+    log.push(tr_format!("PengVIn: its keyboard settings are back as they were ({})", path.display()));
     Ok(())
 }
 

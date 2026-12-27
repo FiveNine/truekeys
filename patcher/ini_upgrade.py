@@ -48,14 +48,24 @@ def entry(line):
 
 def parse(text):
     """Sections in file order; lines before the first header go in a section named ''."""
-    sections = [Section('', None)]
+    current = Section('', None)
+    sections = {'': current}
     for line in text.splitlines():
         m = HEADER.match(line)
         if m:
-            sections.append(Section(m.group(1).strip().lower(), line))
+            # The game appends bindings in file order. The last header sets the parent.
+            name = m.group(1).strip().lower()
+            current = sections.setdefault(name, Section(name, line))
+            current.header = line
         else:
-            sections[-1].lines.append(line)
-    return sections
+            current.lines.append(line)
+    return list(sections.values())
+
+
+def parent(section):
+    if section and section.header:
+        return HEADER.match(section.header).group(2)
+    return None
 
 
 def by_name(sections):
@@ -72,16 +82,47 @@ def common(a, b):
     return n
 
 
+def by_key(section):
+    # Repeated options use their last value.
+    result = collections.defaultdict(list)
+    for key, value in section.entries():
+        result[key].append(value)
+    return result
+
+
+def focus_sources(lines):
+    """The first SPECIAL_ABILITY source drives the runtime's hidden focus mappings."""
+    for i, line in enumerate(lines):
+        e = entry(line)
+        if e and any(re.fullmatch(r'(?:INPUT_)*(?i:SPECIAL_ABILITY|ID_0*3B)', w)
+                     for w in e[1].replace(',', ' ').split()):
+            yield i, e[0]
+
+
+def keep_focus_order(user, lines, start):
+    before = [key for _, key in focus_sources(user.lines)]
+    after = list(focus_sources(lines[start:]))
+    if len(after) == 2 and before == [after[1][1], after[0][1]] and before[0] != before[1]:
+        # Keep all earlier lines of a remapped key in order.
+        lo, hi = start + after[0][0], start + after[1][0] + 1
+        lines[lo:hi] = sorted(lines[lo:hi], key=lambda line: (entry(line) or (None,))[0] != before[0])
+
+
 def same_bindings(a, b):
+    def focus(section):
+        return [key for _, key in focus_sources(section.lines)]
+
     sa, sb = by_name(a), by_name(b)
-    names = {n for n in sa if sa[n].entries()} | {n for n in sb if sb[n].entries()}
-    return all(n in sa and n in sb and collections.Counter(sa[n].entries()) == collections.Counter(sb[n].entries()) for n in names)
+    names = {s.name for s in a + b if s.entries() or parent(s) is not None}
+    return all(n in sa and n in sb and parent(sa[n]) == parent(sb[n])
+               and by_key(sa[n]) == by_key(sb[n])
+               and (n != 'native' or focus(sa[n]) == focus(sb[n])) for n in names)
 
 
 def changed_keys(user, base):
     """Keys whose lines differ between the user's section and the base's (added, removed, edited)."""
-    u, b = collections.Counter(user.entries()), collections.Counter(base.entries())
-    return {k for k, _ in (u - b) + (b - u)}
+    u, b = by_key(user), by_key(base)
+    return {k for k in u.keys() | b.keys() if u.get(k) != b.get(k)}
 
 
 def merge(user_text, base_text, new_text):
@@ -91,13 +132,15 @@ def merge(user_text, base_text, new_text):
     kept = []
     out = []
     for sec in new:
-        if sec.header is not None:
-            out.append(sec.header)
         u, b = su.get(sec.name), sb.get(sec.name)
+        source = u if u and parent(u) != parent(b) else sec
+        if source.header is not None:
+            out.append(source.header)
         keys = set()
         if u is not None:
             keys = changed_keys(u, b if b is not None else Section(sec.name, None))
         placed = set()
+        start = len(out)
         lines = list(sec.lines)
         # Trailing blank lines stay at the section's end, after anything appended.
         tail = []
@@ -116,6 +159,8 @@ def merge(user_text, base_text, new_text):
             out.extend(got)
             placed.add(key)
         out.extend(tail)
+        if sec.name == 'native' and u is not None:
+            keep_focus_order(u, out, start)
         if keys:
             kept.append((sec.name or '(top)', sorted(keys)))
     # Sections only the user has (or the new default dropped but the user changed).
@@ -124,7 +169,7 @@ def merge(user_text, base_text, new_text):
         if sec.name in new_names or sec.header is None:
             continue
         b = sb.get(sec.name)
-        if b is not None and not changed_keys(sec, b):
+        if b is not None and parent(sec) == parent(b) and not changed_keys(sec, b):
             continue
         out.append('')
         out.append(sec.header)
@@ -174,7 +219,9 @@ def upgrade(ini_path, new_text, previous_dir, dry_run=False, say=print):
     defaults = load_defaults(previous_dir, new_text)
     name, base_text = max(defaults, key=lambda d: common(user, parse(d[1])))
     merged, kept = merge(user_text, base_text, new_text)
-    if same_bindings(parse(merged), user) and name == 'current':
+    # A previous default can differ from the current one only in its comments.
+    current = name == 'current' or same_bindings(parse(base_text), new)
+    if merged == user_text or (current and same_bindings(parse(merged), user)):
         say(f'{ini_path}: your changes are all there is to keep; nothing to add')
         return 'current'
     say(f'{ini_path}: started from default {name}; '

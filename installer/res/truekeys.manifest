@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1"
 manifestVersion="1.0">
-<assemblyIdentity type="win32" name="FiveNine.truekeys.installer" version="@VER4@" processorArchitecture="amd64"/>
-<description>truekeys installer: keyboard and mouse controls plug-in</description>
+<assemblyIdentity type="win32" name="FiveNine.truekeys" version="@VER4@" processorArchitecture="amd64"/>
+<description>truekeys: installer and bindings editor for the keyboard and mouse controls plug-in</description>
 <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
 <security>
 <requestedPrivileges>
