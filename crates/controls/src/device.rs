@@ -28,6 +28,27 @@ pub struct Device {
     wake_from: u64,
 }
 
+/// Keep an id for queued key events only while the mapper has the keyboard.
+/// An attach request alone doesn't mean a slot was assigned. Tell the caller
+/// to refresh routing only for a confirmed new or renewed attachment.
+pub fn attach_keyboard(current: &mut u8, dev: u8, present: impl Fn() -> bool, attach: impl FnOnce()) -> bool {
+    if dev >= 32 {
+        *current = u8::MAX;
+        return false;
+    }
+    let already = present();
+    if !already {
+        attach();
+        if !present() {
+            *current = u8::MAX;
+            return false;
+        }
+    }
+    let changed = !already || *current != dev;
+    *current = dev;
+    changed
+}
+
 impl Device {
     /// Ignore stale keyboard and mouse input while unfocused. Movement on opposite sides
     /// of a focus change never adds up to a wake, even if no input frame ran in between.
@@ -177,6 +198,31 @@ mod tests {
         // Moved on purpose.
         assert!(d.step(10_000 + WAKE_MS + 116, false, 12, false));
         assert!(!d.pad);
+    }
+
+    #[test]
+    fn keyboard_attachment_tracks_the_slot_not_the_attempt() {
+        use core::cell::Cell;
+        let mut id = u8::MAX;
+        let slot = Cell::new(false);
+        let present = || slot.get();
+        assert!(!attach_keyboard(&mut id, 32, || unreachable!(), || unreachable!()));
+        assert!(!attach_keyboard(&mut id, 3, present, || {}));
+        assert_eq!(id, u8::MAX);
+        assert!(attach_keyboard(&mut id, 3, present, || slot.set(true)));
+        assert_eq!(id, 3);
+        assert!(!attach_keyboard(&mut id, 3, present, || unreachable!()));
+        slot.set(false);
+        assert!(attach_keyboard(&mut id, 3, present, || slot.set(true)));
+        slot.set(false);
+        assert!(!attach_keyboard(&mut id, 3, present, || {}));
+        assert_eq!(id, u8::MAX);
+        // A delayed attach can become visible by the next check.
+        slot.set(true);
+        assert!(attach_keyboard(&mut id, 5, present, || unreachable!()));
+        assert_eq!(id, 5);
+        assert!(!attach_keyboard(&mut id, u8::MAX, || unreachable!(), || unreachable!()));
+        assert_eq!(id, u8::MAX);
     }
 
     #[test]
