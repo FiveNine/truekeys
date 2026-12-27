@@ -4,8 +4,10 @@
 //! key; drag a key onto another to swap them. Save writes the game's truekeys.ini (safely, see
 //! app::engine).
 
-use std::collections::BTreeMap;
-use std::time::SystemTime;
+use crate::i18n::tr;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
@@ -16,7 +18,38 @@ use crate::editor::labels::Category;
 use crate::editor::model::{self, Model, State, View, WarnKind, Warning, STATES};
 use crate::editor::ops::AddTo;
 use crate::app::share;
-use crate::editor::{actions, layout, ops, presets};
+use crate::editor::{actions, layout, ops, presets, vehicle};
+
+// Limit routine disk checks during live repaints. Save results and folder
+// switches still go through the editor's normal sync path immediately.
+const FILE_CHECK_INTERVAL: Duration = Duration::from_millis(500);
+
+/// Keycaps use canonical names. Resolve the runtime's virtual key codes once for all layouts.
+static LIVE_CODES: LazyLock<HashMap<&'static str, u16>> = LazyLock::new(|| {
+    keys::all_keys().iter()
+        .filter_map(|key| super::live::code(key).map(|code| (key.as_str(), code)))
+        .collect()
+});
+
+/// Diffing is quadratic. Cache the visible hunks by both inputs so the
+/// display never needs to participate in saves, reloads or undo history.
+#[derive(Default)]
+struct DiffCache {
+    base: String,
+    text: String,
+    hunks: Vec<Vec<doc::DiffLine>>,
+}
+
+impl DiffCache {
+    fn changes(&mut self, base: &str, text: &str) -> &[Vec<doc::DiffLine>] {
+        if base != self.base || text != self.text {
+            base.clone_into(&mut self.base);
+            text.clone_into(&mut self.text);
+            self.hunks = if base == text { Vec::new() } else { doc::diff_hunks(base, text, 1) };
+        }
+        &self.hunks
+    }
+}
 
 /// The file being edited and its history.
 struct Editor {
@@ -24,15 +57,26 @@ struct Editor {
     text: String,
     model: Model,
     warnings: Vec<Warning>,
-    /// The game's truekeys.ini as last read or saved (unsaved changes are the difference).
+    /// The live file, used to detect external writes even while native changes wait.
     base: String,
+    /// Only replace a waiting draft this editor restored, saved or reviewed.
+    queued: Option<String>,
+    /// A saved native edit can be newer than the live file.
+    using_queue: bool,
     /// When the game's file was last read, to notice changes made outside the app.
     stamp: Option<SystemTime>,
     undo: Vec<String>,
     redo: Vec<String>,
     default_model: Model,
-    /// Cached views: (state id) -> (view of this file, view of the default).
-    views: BTreeMap<&'static str, (View, View)>,
+    views: BTreeMap<(&'static str, Option<&'static str>), Arc<Board>>,
+}
+
+/// Reused until a binding or language changes. Live repaints only need to
+/// look up the keys, even while the drawer or a drag is editing the model.
+struct Board {
+    view: View,
+    changed: BTreeSet<String>,
+    numpad_used: bool,
 }
 
 impl Editor {
@@ -41,11 +85,15 @@ impl Editor {
         let model = Model::build(&doc);
         let warnings = model::warnings(&model);
         let default_model = Model::build(&Doc::parse(crate::editor::default_ini()));
-        Editor { doc, model, warnings, base: text.clone(), text, stamp, undo: Vec::new(), redo: Vec::new(), default_model, views: BTreeMap::new() }
+        Editor { doc, model, warnings, base: text.clone(), queued: None, using_queue: false, text, stamp, undo: Vec::new(), redo: Vec::new(), default_model, views: BTreeMap::new() }
+    }
+
+    fn saved_text(&self) -> &str {
+        self.queued.as_deref().filter(|_| self.using_queue).unwrap_or(&self.base)
     }
 
     fn dirty(&self) -> bool {
-        self.text != self.base
+        self.text != self.saved_text()
     }
 
     /// Replaces the text (one undo step).
@@ -82,13 +130,22 @@ impl Editor {
         }
     }
 
-    fn views(&mut self, state: &'static State) -> &(View, View) {
-        if !self.views.contains_key(state.id) {
-            let v = model::state_view(&self.model, state);
-            let d = model::state_view(&self.default_model, state);
-            self.views.insert(state.id, (v, d));
-        }
-        &self.views[state.id]
+    fn board(&mut self, state: &'static State) -> &Arc<Board> {
+        self.board_for(state, None)
+    }
+
+    fn board_for(&mut self, state: &'static State, base: Option<&'static str>) -> &Arc<Board> {
+        self.views.entry((state.id, base)).or_insert_with(|| {
+            let view = model::live_view(&self.model, state, base);
+            let default = model::live_view(&self.default_model, state, base);
+            // Include keys removed from the default as well as new bindings.
+            let changed = view.keys.keys()
+                .chain(default.keys.keys().filter(|k| !view.keys.contains_key(*k)))
+                .filter(|k| model::slot_sig(view.keys.get(*k)) != model::slot_sig(default.keys.get(*k)))
+                .cloned().collect();
+            let numpad_used = view.keys.iter().any(|(k, s)| k.starts_with("Num") && !s.controls.is_empty());
+            Arc::new(Board { view, changed, numpad_used })
+        })
     }
 
     /// Runs an edit; its notes become toasts.
@@ -142,10 +199,15 @@ enum Capture {
 }
 
 pub struct BindingsTab {
+    live: super::live::Live,
     ed: Option<Editor>,
     load_error: Option<String>,
     loaded_folder: String,
     loaded_generation: u64,
+    loaded_profile: String,
+    next_file_check: Instant,
+    saved_diff: DiffCache,
+    default_diff: DiffCache,
     state: &'static State,
     selected: Option<String>,
     search: String,
@@ -173,16 +235,53 @@ pub struct BindingsTab {
     changes_vs_default: bool,
     /// The file changed outside the app while there were unsaved changes here.
     outside_change: bool,
+    /// Keep edits made after Save, even an undo back to the previous base.
+    saving: bool,
+}
+
+/// Use the picker's action identities for exact INPUT_ names and ID_ aliases.
+/// Keep partial searches on the physical key, translated label and raw words.
+struct KeySearch {
+    text: String,
+    action: Option<u16>,
+}
+
+impl KeySearch {
+    fn new(query: &str) -> Self {
+        let text = query.trim().to_lowercase();
+        let action = if text.is_empty() { None } else { actions::find(&text).map(|a| a.index) };
+        Self { text, action }
+    }
+
+    fn matches(&self, key: &str, slot: Option<&model::Slot>) -> bool {
+        let text = self.text.as_str();
+        text.is_empty()
+            || key.to_ascii_lowercase().contains(text)
+            || key_label(key).to_ascii_lowercase().contains(text)
+            || slot.is_some_and(|s| s.controls.iter().any(|c| {
+                c.label.to_lowercase().contains(text)
+                    || c.words.iter().any(|w| {
+                        w.to_ascii_lowercase().contains(text)
+                            || self.action.is_some_and(|id| model::action_of(w)
+                                .and_then(|name| actions::find(&name)).is_some_and(|a| a.index == id))
+                    })
+            }))
+    }
 }
 
 impl BindingsTab {
     pub fn new() -> Self {
         #[allow(unused_mut)]
         let mut t = BindingsTab {
+            live: Default::default(),
             ed: None,
             load_error: None,
             loaded_folder: String::new(),
             loaded_generation: u64::MAX,
+            loaded_profile: String::new(),
+            next_file_check: Instant::now(),
+            saved_diff: DiffCache::default(),
+            default_diff: DiffCache::default(),
             state: &STATES[0],
             selected: None,
             search: String::new(),
@@ -201,6 +300,7 @@ impl BindingsTab {
             show_numpad: false,
             changes_vs_default: false,
             outside_change: false,
+            saving: false,
         };
         // Debug builds, for snapshots: TRUEKEYS_SNAPSHOT_STATE=<state id>, TRUEKEYS_SNAPSHOT_KEY=<key>.
         #[cfg(debug_assertions)]
@@ -230,13 +330,20 @@ impl BindingsTab {
                 t.import = Some((i, name));
             }
             if std::env::var("TRUEKEYS_SNAPSHOT_SAVEAS").is_ok() {
-                t.save_as = Some("Driving".into());
+                t.save_as = Some(tr("Driving").into());
             }
             if let (Ok(_), Some(k)) = (std::env::var("TRUEKEYS_SNAPSHOT_CAPTURE"), t.selected.clone()) {
                 t.capture = Some(Capture::WholeKey { from: k });
             }
         }
         t
+    }
+
+    pub fn refresh_display(&mut self) {
+        if let Some(ed) = &mut self.ed {
+            ed.default_model = Model::build(&Doc::parse(crate::editor::default_ini()));
+            ed.rebuild(); // Rebuild labels/diagnostics, not the undo stack or the source text.
+        }
     }
 
     pub fn dirty(&self) -> bool {
@@ -246,6 +353,17 @@ impl BindingsTab {
     /// Keeps the editor in step with the game's truekeys.ini: loads it, reloads it after a save or
     /// a profile switch, and notices outside changes.
     pub fn sync(&mut self, shared: &mut Shared) {
+        let now = Instant::now();
+        if now < self.next_file_check
+            && self.loaded_folder == shared.settings.game_folder.trim()
+            && self.loaded_generation == shared.ini_generation
+            && self.loaded_profile == shared.settings.active_profile
+            && self.ed.as_ref().is_some_and(|ed| ed.stamp.is_some())
+        {
+            return;
+        }
+        self.next_file_check = now + FILE_CHECK_INTERVAL;
+        self.loaded_profile.clone_from(&shared.settings.active_profile);
         let folder = shared.settings.game_folder.trim().to_string();
         let Some(path) = shared.settings.ini_path() else {
             self.ed = None;
@@ -253,30 +371,74 @@ impl BindingsTab {
             return;
         };
         let stamp = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-        let reload = folder != self.loaded_folder || shared.ini_generation != self.loaded_generation || self.ed.is_none();
-        if reload {
-            let saved_ours = folder == self.loaded_folder && self.ed.is_some();
+        let saved_ours = folder == self.loaded_folder && self.ed.is_some();
+        if !saved_ours || shared.ini_generation != self.loaded_generation {
+            let written = shared.last_outcome.as_ref().and_then(|out| out.written.as_ref())
+                .filter(|(p, _)| *p == path).map(|(_, live)| live);
+            // A game exit can start the queued native write in the same tick. Finish
+            // the first save against its own result, then check disk when the next one finishes.
+            let current = if saved_ours && shared.busy() {
+                let Some(live) = written else { return };
+                Some(live.clone())
+            } else {
+                crate::app::files::read_text(&path)
+            };
+            let saving = self.saving;
+            // Keep a native edit undone during the hand-off, even when the resulting
+            // draft happens to equal the intermediate live file.
+            self.saving = saving && shared.busy() && shared.last_outcome.as_ref().is_some_and(|out| out.staged.is_some());
             self.loaded_folder = folder;
             self.loaded_generation = shared.ini_generation;
-            match crate::app::files::read_text(&path) {
+            let saved = shared.last_outcome.as_ref().filter(|o| written.is_some() && o.error.is_none() && !o.rolled_back);
+            match current {
                 Some(text) => {
                     // After our own save: keep the history, take the file as the new base.
                     if let (true, Some(ed)) = (saved_ours, self.ed.as_mut()) {
-                        if !ed.dirty() || ed.text == text {
-                            ed.base = text.clone();
-                            if ed.text != text {
-                                ed.text = text;
+                        let reload = !saving && !ed.dirty();
+                        if let Some(out) = saved {
+                            // A switch can leave [native] on disk unchanged. Edit the complete
+                            // preset, but never accept a pending edit this tab didn't see.
+                            let matches = written == Some(&text);
+                            ed.queued = out.staged.as_ref().filter(|draft| {
+                                saving || (matches && (reload || ed.text == **draft))
+                            }).cloned();
+                            ed.using_queue = matches && ed.queued.is_some();
+                        } else if ed.base != text {
+                            ed.using_queue = false;
+                        }
+                        if reload || ed.text == text {
+                            self.outside_change = false;
+                            ed.base = text;
+                            if reload && ed.text != ed.saved_text() {
+                                ed.text = ed.saved_text().to_owned();
                                 ed.rebuild();
                             }
-                            ed.stamp = stamp;
                             self.load_error = None;
-                            return;
+                        } else {
+                            // A second writer can replace the file before we collect the save result.
+                            if text != *written.unwrap_or(&ed.base) {
+                                self.outside_change = true;
+                            }
+                            ed.base = text;
                         }
-                        ed.base = text;
                         ed.stamp = stamp;
                         return;
                     }
-                    self.ed = Some(Editor::new(text, stamp));
+                    self.outside_change = false;
+                    // A subsequent edit must build on the user's waiting native keys, not
+                    // silently cancel them by saving a second copy of the live file.
+                    let waiting = shared.last_poll.as_ref()
+                        .filter(|p| shared.running && p.folder == self.loaded_folder)
+                        .and_then(|p| p.waiting.as_ref())
+                        .filter(|p| p.matches(&text));
+                    self.ed = Some(if let Some(p) = waiting {
+                        let mut ed = Editor::new(p.text.clone(), stamp);
+                        ed.queued = Some(std::mem::replace(&mut ed.base, text));
+                        ed.using_queue = true;
+                        ed
+                    } else {
+                        Editor::new(text, stamp)
+                    });
                     self.load_error = None;
                     // Debug builds, for snapshots: TRUEKEYS_SNAPSHOT_SWAP=<a>,<b> swaps two keys on foot.
                     #[cfg(debug_assertions)]
@@ -287,18 +449,31 @@ impl BindingsTab {
                     }
                 }
                 None => {
+                    if saved_ours && (saving || self.dirty()) {
+                        return; // Keep the draft and its history available for a retry.
+                    }
                     self.ed = None;
                     self.load_error = Some(if path.parent().is_some_and(|p| p.is_dir()) {
-                        "There's no truekeys.ini in the game folder yet. Install truekeys (Install tab), or start the game once: truekeys writes the default file.".into()
+                        tr("There's no truekeys.ini in the game folder yet. Install truekeys (Install tab), or start the game once: truekeys writes the default file.").into()
                     } else {
-                        "The game folder can't be read. Choose it again on the Install tab.".into()
+                        tr("The game folder can't be read. Choose it again on the Install tab.").into()
                     });
                 }
             }
             return;
         }
+        // The worker can replace the file before finish_job runs. The next generation
+        // will compare the final file with the worker's actual write, including live saves.
+        if shared.busy() {
+            return;
+        }
         // Changed outside the app (an editor, the game writing its default, another tool)?
         if let Some(ed) = self.ed.as_mut() {
+            if let Some(saved) = ed.queued.as_ref().filter(|_| ed.using_queue) {
+                if shared.last_poll.as_ref().and_then(|p| p.waiting.as_ref()).is_none_or(|p| p.text != *saved) {
+                    ed.using_queue = false; // The on-disk queue disappeared. Keep the visible draft for retry.
+                }
+            }
             if stamp.is_some() && stamp != ed.stamp {
                 ed.stamp = stamp;
                 if let Some(text) = crate::app::files::read_text(&path) {
@@ -310,8 +485,9 @@ impl BindingsTab {
                             ed.base = text.clone();
                             ed.set_text(text);
                             ed.undo.clear();
-                            shared.toast("truekeys.ini changed outside the app: loaded the new file.", true);
+                            shared.toast(tr("truekeys.ini changed outside the app: loaded the new file."), true);
                         }
+                        ed.using_queue = false;
                     }
                 }
             }
@@ -327,15 +503,52 @@ impl BindingsTab {
 
     /// Writes the bindings to the game, and to the preset in use when it is one of yours.
     pub fn save(&mut self, shared: &mut Shared) {
-        let Some(ed) = &self.ed else { return };
+        let Some(ed) = self.ed.as_mut() else { return };
+        // A second window can finish its pending write before our next poll.
+        if let Some(live) = shared.settings.ini_path().and_then(|p| crate::app::files::read_checked(&p).ok()) {
+            if live != ed.base && live != ed.text {
+                ed.base = live;
+                ed.using_queue = false;
+                self.outside_change = true;
+            }
+        }
+        if self.outside_change {
+            return shared.toast(tr("truekeys.ini was changed outside the app while you had unsaved changes here."), false);
+        }
+        let previous = match shared.waiting() {
+            Ok(entry) => entry.map(|p| p.text),
+            Err(e) => return shared.toast(tr_format!("Couldn't read the waiting bindings ({e}).", e = e), false),
+        };
+        if previous.is_some() && previous != ed.queued {
+            shared.toast(tr("The waiting bindings changed outside the app."), false);
+            return;
+        }
         match shared.active_preset() {
             Some((id, name, false)) => {
-                if let Err(e) = shared.profiles.write_text(&id, &ed.text) {
-                    shared.toast(format!("Couldn't update the preset {name}: {e}"), false);
-                }
-                shared.apply(ed.text.clone(), &name, Some(id));
+                // Older settings can still name a preset from a different game folder.
+                // The draft stays editable. A second Save will target this game only.
+                let Some(update) = shared.profiles.update(&id).filter(|p| {
+                    p.matches(ed.saved_text()) || ed.queued.as_ref().is_some_and(|q| p.matches(q))
+                }) else {
+                    shared.set_selection(shared.settings.game_folder.clone(), String::new());
+                    return shared.toast(tr("The preset no longer matches and was deselected. Review your bindings before saving again."), false);
+                };
+                shared.start_save(ed.text.clone(), &name, Some(id), None, previous, Some(update));
             }
-            _ => shared.apply(ed.text.clone(), "Bindings", None),
+            _ => shared.start_save(ed.text.clone(), tr("Bindings"), None, None, previous, None),
+        }
+        self.saving = shared.busy();
+    }
+
+    pub(super) fn saved_for_close(&self, shared: &Shared) -> bool {
+        let (Some(ed), Some(out)) = (&self.ed, &shared.last_outcome) else { return false };
+        if self.outside_change || out.preset_warning.is_some() || !out.describe().1 {
+            return false;
+        }
+        // A live save may be complete even though [native] still differs from the live file.
+        match &out.staged {
+            Some(text) => *text == ed.text && shared.pending().as_ref() == Some(text),
+            None => !ed.dirty(),
         }
     }
 
@@ -348,17 +561,17 @@ impl BindingsTab {
     fn preset_menu(&mut self, ui: &mut egui::Ui, shared: &mut Shared) {
         let active = shared.active_preset();
         let dirty = self.dirty();
-        let edited = |name: &str| if dirty { format!("{name} (edited)") } else { name.to_string() };
+        let edited = |name: &str| if dirty { tr_format!("{name} (edited)", name = name) } else { name.to_string() };
         let shown = match &active {
             Some((_, name, _)) => edited(name),
-            None => "No preset".to_string(),
+            None => tr("No preset").to_string(),
         };
         let active_id = active.as_ref().map(|a| a.0.clone()).unwrap_or_default();
         let mut pick: Option<String> = None;
         egui::ComboBox::from_id_salt("preset-menu").width(230.0).height(420.0).selected_text(RichText::new(shown).color(theme::TEXT)).show_ui(ui, |ui| {
-            ui.label(RichText::new("YOUR PRESETS").size(11.0).color(theme::FAINT));
+            ui.label(RichText::new(tr("YOUR PRESETS")).size(11.0).color(theme::FAINT));
             if shared.profiles.list.is_empty() {
-                ui.label(theme::muted("None yet"));
+                ui.label(theme::muted(tr("None yet")));
             }
             for p in shared.profiles.list.clone() {
                 let text = if p.hotkey.is_empty() { p.name.clone() } else { format!("{}    {}", p.name, p.hotkey) };
@@ -367,25 +580,25 @@ impl BindingsTab {
                 }
             }
             ui.separator();
-            ui.label(RichText::new("BUILT IN").size(11.0).color(theme::FAINT));
+            ui.label(RichText::new(tr("BUILT IN")).size(11.0).color(theme::FAINT));
             for p in presets::PRESETS {
                 let id = format!("builtin:{}", p.id);
-                if ui.selectable_label(active_id == id, p.label).on_hover_text(p.description).clicked() {
+                if ui.selectable_label(active_id == id, tr(p.label)).on_hover_text(tr(p.description)).clicked() {
                     pick = Some(id);
                 }
             }
             ui.separator();
-            if ui.selectable_label(false, "Save as a new preset…").clicked() {
+            if ui.selectable_label(false, tr("Save as a new preset…")).clicked() {
                 self.save_as = Some(String::new());
             }
             ui.separator();
-            if ui.selectable_label(false, "Import a preset…").on_hover_text("Add a preset someone shared (a .ini file). You can also drop the file on this window.").clicked() {
-                if let Some(path) = rfd::FileDialog::new().add_filter("truekeys preset", &["ini", "txt"]).pick_file() {
+            if ui.selectable_label(false, tr("Import a preset…")).on_hover_text(tr("Add a preset someone shared (a .ini file). You can also drop the file on this window.")).clicked() {
+                if let Some(path) = rfd::FileDialog::new().add_filter(tr("truekeys preset"), &["ini", "txt"]).pick_file() {
                     self.open_import(&path, shared);
                 }
             }
-            if ui.selectable_label(false, "Export to share…").on_hover_text("Save the bindings shown here as a file to share. Anyone can import it, on any truekeys version.").clicked() {
-                export_dialog(shared, active.as_ref().map_or("My truekeys keys", |a| a.1.as_str()), self.ed.as_ref().map(|e| e.text.as_str()));
+            if ui.selectable_label(false, tr("Export to share…")).on_hover_text(tr("Save the bindings shown here as a file to share. Anyone can import it, on any truekeys version.")).clicked() {
+                export_dialog(shared, active.as_ref().map_or(tr("My truekeys keys"), |a| a.1.as_str()), self.ed.as_ref().map(|e| e.text.as_str()));
             }
         });
         if let Some(id) = pick.filter(|id| *id != active_id || dirty) {
@@ -400,8 +613,8 @@ impl BindingsTab {
     /// Reads a shared preset file and opens the import dialog for it.
     pub fn open_import(&mut self, path: &std::path::Path, shared: &mut Shared) {
         let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let Some(raw) = crate::app::files::read_text(path) else {
-            shared.toast(format!("Couldn't read {}.", path.display()), false);
+        let Ok(raw) = crate::app::files::read_checked(path) else {
+            shared.toast(tr_format!("Couldn't read {}.", path.display()), false);
             return;
         };
         match share::read(&stem, &raw) {
@@ -420,20 +633,20 @@ impl BindingsTab {
         let mut cancel = false;
         let m = egui::Modal::new(egui::Id::new("import")).frame(egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0_f32, theme::LINE)).corner_radius(14).inner_margin(20)).show(ctx, |ui| {
             ui.set_width(540.0);
-            ui.label(RichText::new("Import a preset").size(18.0).strong());
+            ui.label(RichText::new(tr("Import a preset")).size(18.0).strong());
             let made = match (&inc.made_with, &inc.from) {
-                (Some(v), _) if v == share::VERSION => format!("Made with truekeys {v}, this version."),
-                (Some(v), _) => format!("Made with truekeys {v}. Brought up to this version's defaults: its own changes stay, newer default fixes come in."),
-                (None, Some(_)) => "Made with an earlier truekeys. Brought up to this version's defaults: its own changes stay, newer default fixes come in.".to_string(),
-                (None, None) => "Based on this version's defaults.".to_string(),
+                (Some(v), _) if v == share::VERSION => tr_format!("Made with truekeys {v}, this version.", v = v),
+                (Some(v), _) => tr_format!("Made with truekeys {v}. Brought up to this version's defaults: its own changes stay, newer default fixes come in.", v = v),
+                (None, Some(_)) => tr("Made with an earlier truekeys. Brought up to this version's defaults: its own changes stay, newer default fixes come in.").to_string(),
+                (None, None) => tr("Based on this version's defaults.").to_string(),
             };
             ui.label(theme::muted(made));
             ui.add_space(10.0);
-            ui.label(RichText::new("Name").color(theme::MUTED).size(13.0));
+            ui.label(RichText::new(tr("Name")).color(theme::MUTED).size(13.0));
             ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY).margin(egui::vec2(10.0, 8.0)));
             ui.add_space(10.0);
             let n = inc.changed_keys();
-            ui.label(RichText::new(if n == 0 { "Changes: none, these are the default bindings".to_string() } else { format!("Changes from the default bindings: {n} key{}", if n == 1 { "" } else { "s" }) }).color(theme::TEXT).size(14.0));
+            ui.label(RichText::new(if n == 0 { tr("Changes: none, these are the default bindings").to_string() } else { tr_format!("Changes from the default bindings: {n} key{}", if n == 1 { "" } else { "s" }, n = n) }).color(theme::TEXT).size(14.0));
             if n > 0 {
                 egui::Frame::new().fill(theme::RAISED).corner_radius(8).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -453,7 +666,7 @@ impl BindingsTab {
             }
             if !inc.problems.is_empty() {
                 ui.add_space(8.0);
-                ui.label(RichText::new(format!("{} line{} truekeys will skip:", inc.problems.len(), if inc.problems.len() == 1 { "" } else { "s" })).color(theme::WARN).size(13.0));
+                ui.label(RichText::new(tr_format!("{} line{} truekeys will skip:", inc.problems.len(), if inc.problems.len() == 1 { "" } else { "s" })).color(theme::WARN).size(13.0));
                 for p in inc.problems.iter().take(4) {
                     ui.label(RichText::new(p).color(theme::MUTED).size(12.5));
                 }
@@ -461,13 +674,13 @@ impl BindingsTab {
             ui.add_space(14.0);
             ui.horizontal(|ui| {
                 let ok = !name.trim().is_empty() && !shared.busy();
-                if ui.add_enabled(ok, theme::primary("Add and use")).on_hover_text("Add it to your presets and put it in the game").clicked() {
+                if ui.add_enabled(ok, theme::primary(tr("Add and use"))).on_hover_text(tr("Add it to your presets and put it in the game")).clicked() {
                     done = Some(true);
                 }
-                if ui.add_enabled(!name.trim().is_empty(), egui::Button::new("Add to my presets")).clicked() {
+                if ui.add_enabled(!name.trim().is_empty(), egui::Button::new(tr("Add to my presets"))).clicked() {
                     done = Some(false);
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(tr("Cancel")).clicked() {
                     cancel = true;
                 }
             });
@@ -485,7 +698,7 @@ impl BindingsTab {
             Ok(p) => {
                 shared.register_hotkeys();
                 if !use_it {
-                    shared.toast(format!("Added {} to your presets.", p.name), true);
+                    shared.toast(tr_format!("Added {} to your presets.", p.name), true);
                 } else if self.dirty() {
                     // Unsaved changes here: ask first, as switching presets does.
                     self.switch_to = Some(p.id);
@@ -493,7 +706,7 @@ impl BindingsTab {
                     shared.apply_profile(&p.id);
                 }
             }
-            Err(e) => shared.toast(format!("Couldn't add the preset: {e}"), false),
+            Err(e) => shared.toast(tr_format!("Couldn't add the preset: {e}", e = e), false),
         }
     }
 
@@ -503,18 +716,18 @@ impl BindingsTab {
             let mut done = None;
             let m = egui::Modal::new(egui::Id::new("save-as")).frame(egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0_f32, theme::LINE)).corner_radius(14).inner_margin(20)).show(ctx, |ui| {
                 ui.set_width(400.0);
-                ui.label(RichText::new("Save as a new preset").size(18.0).strong());
-                ui.label(theme::muted("Your current bindings become a preset of your own. It's put in the game too."));
+                ui.label(RichText::new(tr("Save as a new preset")).size(18.0).strong());
+                ui.label(theme::muted(tr("Your current bindings become a preset of your own. It's put in the game too.")));
                 ui.add_space(10.0);
-                let r = ui.add(egui::TextEdit::singleline(name).hint_text("Driving, Southpaw, My keys…").desired_width(f32::INFINITY).margin(egui::vec2(10.0, 8.0)));
+                let r = ui.add(egui::TextEdit::singleline(name).hint_text(tr("Driving, Southpaw, My keys…")).desired_width(f32::INFINITY).margin(egui::vec2(10.0, 8.0)));
                 r.request_focus();
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     let ok = !name.trim().is_empty();
-                    if ui.add_enabled(ok, theme::primary("Save preset")).clicked() || (ok && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                    if ui.add_enabled(ok, theme::primary(tr("Save preset"))).clicked() || (ok && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
                         done = Some(true);
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(tr("Cancel")).clicked() {
                         done = Some(false);
                     }
                 });
@@ -532,7 +745,7 @@ impl BindingsTab {
                                 shared.register_hotkeys();
                                 shared.apply(ed.text.clone(), &p.name, Some(p.id));
                             }
-                            Err(e) => shared.toast(format!("Couldn't save the preset: {e}"), false),
+                            Err(e) => shared.toast(tr_format!("Couldn't save the preset: {e}", e = e), false),
                         }
                     }
                 }
@@ -544,14 +757,14 @@ impl BindingsTab {
             let mut done = None;
             let m = egui::Modal::new(egui::Id::new("switch")).frame(egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0_f32, theme::LINE)).corner_radius(14).inner_margin(20)).show(ctx, |ui| {
                 ui.set_width(420.0);
-                ui.label(RichText::new("Switch preset?").size(18.0).strong());
-                ui.label(theme::muted("Your bindings have unsaved changes. Switching puts the other preset in the game and drops them."));
+                ui.label(RichText::new(tr("Switch preset?")).size(18.0).strong());
+                ui.label(theme::muted(tr("Your bindings have unsaved changes. Switching puts the other preset in the game and drops them.")));
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    if ui.add(theme::primary("Switch and drop changes")).clicked() {
+                    if ui.add(theme::primary(tr("Switch and drop changes"))).clicked() {
                         done = Some(true);
                     }
-                    if ui.button("Keep editing").clicked() {
+                    if ui.button(tr("Keep editing")).clicked() {
                         done = Some(false);
                     }
                 });
@@ -563,8 +776,7 @@ impl BindingsTab {
                 Some(true) => {
                     self.switch_to = None;
                     if let Some(ed) = self.ed.as_mut() {
-                        let base = ed.base.clone();
-                        ed.set_text(base);
+                        ed.set_text(ed.saved_text().to_owned());
                     }
                     shared.apply_profile(&id);
                 }
@@ -578,26 +790,39 @@ impl BindingsTab {
     pub fn top_bar(&mut self, ui: &mut egui::Ui, shared: &mut Shared) {
         let Some(ed) = self.ed.as_mut() else { return };
         let dirty = ed.dirty();
-        let save = ui.add_enabled(dirty && !shared.busy(), theme::primary(if shared.busy() { "Saving…" } else { "Save" })).on_hover_text("Write truekeys.ini (Ctrl+S). A backup is taken first.");
-        if ui.add_enabled(!ed.redo.is_empty(), egui::Button::new("Redo")).on_hover_text("Ctrl+Y").clicked() {
+        let save = ui.add_enabled(dirty && !shared.busy(), theme::primary(if shared.busy() { tr("Saving…") } else { tr("Save") })).on_hover_text(tr("Write truekeys.ini (Ctrl+S). A backup is taken first."));
+        if ui.add_enabled(!ed.redo.is_empty(), egui::Button::new(tr("Redo"))).on_hover_text("Ctrl+Y").clicked() {
             ed.redo();
         }
-        if ui.add_enabled(!ed.undo.is_empty(), egui::Button::new("Undo")).on_hover_text("Ctrl+Z").clicked() {
+        if ui.add_enabled(!ed.undo.is_empty(), egui::Button::new(tr("Undo"))).on_hover_text("Ctrl+Z").clicked() {
             ed.undo();
         }
         if dirty {
-            ui.label(RichText::new("Unsaved changes").color(theme::WARN).size(13.0));
+            ui.label(RichText::new(tr("Unsaved changes")).color(theme::WARN).size(13.0));
         }
         if save.clicked() {
             self.save(shared);
         }
         ui.add_space(6.0);
         self.preset_menu(ui, shared);
-        ui.label(RichText::new("Preset").color(theme::FAINT).size(13.0));
+        ui.label(RichText::new(tr("Preset")).color(theme::FAINT).size(13.0));
     }
 
     pub fn ui(&mut self, ctx: &egui::Context, shared: &mut Shared) {
         self.sync(shared);
+        let mut switched = false;
+        // Detach from the old game even when the new folder has no bindings.
+        let session = self.ed.as_ref().and(shared.presence().live());
+        if let Some(id) = self.live.poll(ctx, session) {
+            if self.state.id != id && self.drag.is_none() && self.capture.is_none() && self.picker.is_none() && !self.dirty() {
+                if let Some(state) = model::state(id) {
+                    self.state = state;
+                    switched = true;
+                    self.selected = None;
+                    self.expanded.clear();
+                }
+            }
+        }
         self.shortcuts(ctx, shared);
         if self.ed.is_none() {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ctx, |ui| {
@@ -605,10 +830,11 @@ impl BindingsTab {
                     ui.add_space(ui.available_height() * 0.18);
                     theme::card().show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        theme::title(ui, "No bindings to edit yet", None);
-                        ui.label(theme::muted(self.load_error.clone().unwrap_or_else(|| "Pick the game folder first. Your key bindings show up here once truekeys is installed.".into())));
+                        theme::title(ui, tr("No bindings to edit yet"), None);
+                        ui.label(theme::muted(self.load_error.clone().unwrap_or_else(|| tr("Pick the game folder first. Your key bindings show up here once truekeys is installed.").into())));
                         ui.add_space(10.0);
-                        if ui.add(theme::primary("Go to Install")).clicked() {
+                        self.waiting_notice(ui, shared);
+                        if ui.add(theme::primary(tr("Go to Install"))).clicked() {
                             shared.show_install = true;
                         }
                     });
@@ -616,10 +842,11 @@ impl BindingsTab {
             });
             return;
         }
-        self.sidebar(ctx);
+        self.sidebar(ctx, switched);
         self.drawer(ctx, shared);
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::symmetric(24, 18))).show(ctx, |ui| {
             self.header(ui, shared);
+            self.live_controls(ui, shared);
             ui.add_space(10.0);
             egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
                 self.board(ui, shared);
@@ -662,7 +889,7 @@ impl BindingsTab {
         }
     }
 
-    fn sidebar(&mut self, ctx: &egui::Context) {
+    fn sidebar(&mut self, ctx: &egui::Context, switched: bool) {
         let issues: BTreeMap<&str, usize> = self.ed.as_ref().map_or_else(BTreeMap::new, |ed| {
             let mut m = BTreeMap::new();
             for w in &ed.warnings {
@@ -679,12 +906,17 @@ impl BindingsTab {
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     for group in model::GROUPS {
-                        ui.label(RichText::new(group.to_uppercase()).size(11.0).color(theme::FAINT).extra_letter_spacing(0.8));
+                        ui.label(RichText::new(tr(group).to_uppercase()).size(11.0).color(theme::FAINT).extra_letter_spacing(0.8));
                         ui.add_space(2.0);
                         for s in STATES.iter().filter(|s| s.group == group) {
                             let selected = std::ptr::eq(self.state, s);
-                            if side_item(ui, s.label, selected, issues.get(s.id).copied().unwrap_or(0)).clicked() {
+                            let item = side_item(ui, tr(s.label), selected, issues.get(s.id).copied().unwrap_or(0));
+                            if switched && selected {
+                                item.scroll_to_me(None);
+                            }
+                            if item.clicked() {
                                 self.state = s;
+                                self.live.follow = false;
                             }
                         }
                         ui.add_space(14.0);
@@ -693,41 +925,71 @@ impl BindingsTab {
             });
     }
 
+    fn live_controls(&mut self, ui: &mut egui::Ui, shared: &Shared) {
+        if self.live.available() {
+            ui.horizontal_wrapped(|ui| {
+                if ui.checkbox(&mut self.live.follow, tr("Follow game")).changed() && self.live.follow {
+                    self.selected = None;
+                    self.expanded.clear();
+                }
+                ui.checkbox(&mut self.live.highlight, tr("Highlight keys"))
+                    .on_hover_text(tr("Includes unbound keys while the game has focus."));
+                if self.live.connected() {
+                    theme::pill(ui, tr("Live"), theme::GOOD);
+                } else if shared.presence().waiting() {
+                    theme::pill(ui, tr("Waiting for game"), theme::WARN);
+                }
+            });
+        }
+    }
+
     fn header(&mut self, ui: &mut egui::Ui, shared: &mut Shared) {
-        let Some(ed) = self.ed.as_ref() else { return };
+        let Some(ed) = self.ed.as_mut() else { return };
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
-                ui.label(RichText::new(self.state.label).size(22.0).strong().color(theme::TEXT));
-                if let Some(n) = self.state.note {
+                ui.label(RichText::new(tr(self.state.label)).size(22.0).strong().color(theme::TEXT));
+                if let Some(n) = self.state.note.map(crate::i18n::tr) {
                     ui.label(RichText::new(n).color(theme::MUTED).size(13.0));
                 }
             });
+            let state = self.state;
+            let compact = vehicle::compact(&ed.model);
+            if matches!(state.id, "plane" | "heli") && !compact {
+                let label = if presets::flight_on_letters(&ed.model, state.id) { tr("Use the numpad") } else { tr("Use IJKL") };
+                if ui.button(label).on_hover_text(tr("Only this aircraft. I/K for pitch, J/L for roll.")).clicked() {
+                    ed.edit(shared, |doc| presets::switch_flight_keys(doc, state));
+                }
+            }
+            if matches!(state.id, "plane" | "heli" | "car" | "motorbike" | "bicycle" | "boat" | "passenger") {
+                let (label, tip) = if compact {
+                    (tr("Restore vehicle keys"), tr("Restore the numpad for vehicles. Keeps any aircraft already set to IJKL before the change."))
+                } else {
+                    (tr("No numpad for vehicles"), tr("I/K for lean and the arm, IJKL for flight, [ and ] for targets. Keeps GTA flight and motorbike controls."))
+                };
+                if ui.button(label).on_hover_text(tip).clicked() {
+                    ed.edit(shared, vehicle::switch);
+                }
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let n = ed.warnings.len();
-                let (text, color) = if n == 0 { ("No issues".to_string(), theme::GOOD) } else { (format!("{n} issue{}", if n == 1 { "" } else { "s" }), theme::WARN) };
-                if theme::pill(ui, &text, color).interact(Sense::click()).on_hover_text("Show the issues").clicked() {
+                let (text, color) = if n == 0 { (tr("No issues").to_string(), theme::GOOD) } else { (tr_format!("{n} issue{}", if n == 1 { "" } else { "s" }, n = n), theme::WARN) };
+                if theme::pill(ui, &text, color).interact(Sense::click()).on_hover_text(tr("Show the issues")).clicked() {
                     self.drawer = Drawer::Issues;
                     self.drawer_open = true;
                 }
-                ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search actions or keys").desired_width(240.0).margin(egui::vec2(10.0, 6.0)));
+                ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(tr("Search actions or keys")).desired_width(240.0).margin(egui::vec2(10.0, 6.0)));
             });
         });
-        // Banners: what waits for the game to close; a change made outside the app.
-        if let Some(text) = shared.pending() {
-            let (added, removed) = crate::editor::swap::native_diff(&ed.base, &text);
-            let n = added.len() + removed.len();
-            ui.add_space(8.0);
-            banner(ui, theme::ACCENT, &format!("{n} native key change{} from \"{}\" will be written when the game closes (changing them mid-game can crash it).", if n == 1 { "" } else { "s" }, shared.settings.pending_label), None);
-        }
+        self.waiting_notice(ui, shared);
         if self.outside_change {
             ui.add_space(8.0);
             let mut reload = false;
-            banner(ui, theme::WARN, "truekeys.ini was changed outside the app while you had unsaved changes here.", Some(&mut |ui: &mut egui::Ui| {
-                if ui.button("Keep mine").clicked() {
+            banner(ui, theme::WARN, tr("truekeys.ini was changed outside the app while you had unsaved changes here."), Some(&mut |ui: &mut egui::Ui| {
+                if ui.button(tr("Keep mine")).clicked() {
                     self.outside_change = false;
                 }
-                if ui.button("Load the file").clicked() {
+                if ui.button(tr("Load the file")).clicked() {
                     reload = true;
                 }
             }));
@@ -738,6 +1000,62 @@ impl BindingsTab {
                 }
                 self.outside_change = false;
             }
+        }
+    }
+
+    fn waiting_notice(&mut self, ui: &mut egui::Ui, shared: &mut Shared) {
+        let Some(poll) = &shared.last_poll else { return };
+        let mut review = None;
+        let mut export = None;
+        let mut recover = |ui: &mut egui::Ui, note: &str, text: &str| {
+            ui.add_space(8.0);
+            ui.label(RichText::new(note).color(theme::WARN));
+            if let Some(path) = shared.settings.ini_path() {
+                ui.monospace(path.display().to_string());
+            }
+            ui.horizontal(|ui| {
+                let ready = self.ed.is_some() && !self.dirty() && !shared.busy();
+                if ui.add_enabled(ready, egui::Button::new(tr("Open for review"))).clicked() {
+                    review = Some(text.to_owned());
+                }
+                if ui.button(tr("Export…")).clicked() {
+                    export = Some(text.to_owned());
+                }
+            });
+        };
+        if let Some(p) = &poll.waiting {
+            if let Some(ed) = self.ed.as_ref().filter(|ed| shared.busy() || (shared.running && ed.queued.as_ref() == Some(&p.text) && p.matches(&ed.base))) {
+                let (added, removed) = crate::editor::swap::native_diff(&ed.base, &p.text);
+                let n = added.len() + removed.len();
+                ui.add_space(8.0);
+                let message = if crate::editor::swap::movement_conflict(&ed.base, &p.text, &removed) {
+                    crate::app::engine::movement_wait(&p.label)
+                } else {
+                    tr_format!("{n} native key change{} from \"{}\" will be written when the game closes (changing them mid-game can crash it).", if n == 1 { "" } else { "s" }, p.label, n = n)
+                };
+                banner(ui, theme::ACCENT, &message, None);
+            } else {
+                recover(ui, tr("The waiting bindings were not applied. Review them before saving to this file."), &p.text);
+            }
+        }
+        if let Some(text) = &poll.legacy {
+            recover(ui, tr("An older pending.ini has no recorded game folder. Check the destination before saving."), text);
+        }
+        if let Some(text) = review {
+            // The cache is for display only. Never open a replaced file or change the game here.
+            if shared.pending().as_ref() == Some(&text) {
+                if let Some(ed) = &mut self.ed {
+                    ed.queued = Some(text.clone());
+                }
+                self.open_text(text);
+            } else if crate::app::pending::legacy(&shared.data_dir).as_ref() == Some(&text) {
+                self.open_text(text);
+            } else {
+                shared.toast(tr("The waiting bindings changed outside the app."), false);
+            }
+        }
+        if let Some(text) = export {
+            export_dialog(shared, "pending", Some(&text));
         }
     }
 
@@ -756,22 +1074,21 @@ impl BindingsTab {
                 ui.spacing_mut().item_spacing.x = 5.0;
                 let (r, p) = ui.allocate_painter(egui::vec2(10.0, 10.0), Sense::hover());
                 p.circle_filled(r.rect.center(), 3.5, theme::ACCENT);
-                ui.label(RichText::new("Changed from the default").color(theme::MUTED).size(12.0));
+                ui.label(RichText::new(tr("Changed from the default")).color(theme::MUTED).size(12.0));
             });
-            ui.label(RichText::new("Faded label: comes from a parent section").color(theme::FAINT).size(12.0));
+            ui.label(RichText::new(tr("Faded label: comes from a parent section")).color(theme::FAINT).size(12.0));
         });
     }
 
     /// The keyboard, the navigation block, the numpad (when shown) and the mouse.
     fn board(&mut self, ui: &mut egui::Ui, shared: &mut Shared) {
         let state = self.state;
-        let search = self.search.trim().to_ascii_lowercase();
+        let search = KeySearch::new(&self.search);
         let Some(ed) = self.ed.as_mut() else { return };
-        let (view, def) = ed.views(state);
-        let view = view.clone();
-        let def = def.clone();
-        let numpad_used = view.keys.iter().any(|(k, s)| k.starts_with("Num") && !s.controls.is_empty());
-        let numpad = self.show_numpad || numpad_used;
+        let base = self.live.base_for(state.id).filter(|_| !ed.dirty());
+        let board = Arc::clone(ed.board_for(state, base));
+        let numpad = self.show_numpad || board.numpad_used;
+        let dvorak = shared.settings.dvorak_diagram;
 
         let avail = ui.available_width().max(700.0);
         // Units: main 15, gap, nav 3, gap, numpad 4, gap, mouse column (3 units).
@@ -783,7 +1100,7 @@ impl BindingsTab {
         let origin = ui.cursor().min;
         let mut max = origin;
         let mut cap = |ui: &mut egui::Ui, this: &mut BindingsTab, key: &str, text: &str, rect: Rect| {
-            this.keycap(ui, shared, &view, &def, key, text, rect.shrink(gap / 2.0), &search);
+            this.keycap(ui, shared, &board, key, text, rect.shrink(gap / 2.0), &search);
         };
         let mut place = |ui: &mut egui::Ui, this: &mut BindingsTab, rows: &[layout::Row], x0: f32| -> Pos2 {
             let mut y = origin.y;
@@ -793,7 +1110,8 @@ impl BindingsTab {
                     layout::Row::Gap => y += u * 0.3,
                     layout::Row::Keys(keys) => {
                         let mut x = x0;
-                        for k in keys.iter() {
+                        for &k in *keys {
+                            let k = if dvorak { k.dvorak() } else { k };
                             let w = k.width * u;
                             if !k.key.is_empty() {
                                 cap(ui, this, k.key, k.cap, Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h)));
@@ -826,32 +1144,36 @@ impl BindingsTab {
         p.line_segment([Pos2::new(body.center().x, body.top()), Pos2::new(body.center().x, body.top() + body.height() * 0.42)], Stroke::new(1.0_f32, theme::CAP_EDGE));
         let mut y = body.bottom() + u * 0.2;
         for (key, text) in layout::MOUSE {
-            cap(ui, self, key, text, Rect::from_min_size(Pos2::new(mx, y), Vec2::new(col_w, h * 0.72)));
+            cap(ui, self, key, tr(text), Rect::from_min_size(Pos2::new(mx, y), Vec2::new(col_w, h * 0.72)));
             y += h * 0.72;
         }
         max.y = max.y.max(y);
         max.x = mx + col_w;
         ui.allocate_rect(Rect::from_min_max(origin, max), Sense::hover());
         self.drag_ghost(ui);
-        if !numpad_used {
-            ui.add_space(6.0);
-            ui.checkbox(&mut self.show_numpad, RichText::new("Show the numpad").color(theme::MUTED).size(12.0));
-        }
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            let label = |s: &str| RichText::new(s).color(theme::MUTED).size(12.0);
+            if !board.numpad_used {
+                ui.checkbox(&mut self.show_numpad, label(tr("Show the numpad")));
+            }
+            if ui.checkbox(&mut shared.settings.dvorak_diagram, label(tr("Show the US Dvorak keyboard diagram"))).changed() {
+                shared.save_settings();
+            }
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn keycap(&mut self, ui: &mut egui::Ui, shared: &mut Shared, view: &View, def: &View, key: &str, cap: &str, rect: Rect, search: &str) {
-        let slot = view.keys.get(key);
+    fn keycap(&mut self, ui: &mut egui::Ui, shared: &mut Shared, board: &Board, key: &str, cap: &str, rect: Rect, search: &KeySearch) {
+        let slot = board.view.keys.get(key);
         let primary = slot.and_then(model::primary);
         let extra = slot.map_or(0, model::extra_count);
-        let changed = model::slot_sig(slot) != model::slot_sig(def.keys.get(key));
+        let changed = board.changed.contains(key);
         let selected = self.selected.as_deref() == Some(key);
+        let pressed = self.live.pressed_code(LIVE_CODES.get(key).copied());
         let id = ui.id().with(("cap", key));
         let resp = ui.interact(rect, id, Sense::click_and_drag());
-        let matches = search.is_empty()
-            || key.to_ascii_lowercase().contains(search)
-            || key_label(key).to_ascii_lowercase().contains(search)
-            || slot.is_some_and(|s| s.controls.iter().any(|c| c.label.to_ascii_lowercase().contains(search) || c.words.iter().any(|w| w.to_ascii_lowercase().contains(search))));
+        let matches = search.matches(key, slot);
         let dim = if matches { 1.0 } else { 0.25 };
         // While a key is dragged, egui reports no hover on the others: use the pointer itself.
         let pointer = ui.input(|i| i.pointer.latest_pos());
@@ -868,9 +1190,15 @@ impl BindingsTab {
             (false, true) => Color32::from_rgb(0x24, 0x29, 0x35),
             (false, false) => theme::CAP_OFF,
         };
-        let edge = if selected && !drop_target { theme::ACCENT } else if bound { theme::CAP_EDGE } else { theme::LINE };
+        let fill = if pressed { Color32::from_rgb(15, 102, 98) } else { fill };
+        let edge = match (pressed, selected && !drop_target, bound) {
+            (true, _, _) => Color32::from_rgb(97, 255, 217),
+            (_, true, _) => theme::ACCENT,
+            (_, _, true) => theme::CAP_EDGE,
+            _ => theme::LINE,
+        };
         let r = CornerRadius::same(7);
-        p.rect(rect, r, fill.gamma_multiply(dim), Stroke::new(if selected && !drop_target { 2.0_f32 } else { 1.0_f32 }, edge.gamma_multiply(dim)), egui::StrokeKind::Inside);
+        p.rect(rect, r, fill.gamma_multiply(dim), Stroke::new(if pressed || selected && !drop_target { 2.0_f32 } else { 1.0_f32 }, edge.gamma_multiply(dim)), egui::StrokeKind::Inside);
         if drop_target {
             // Where it lands: a dashed accent outline, as the web editor had.
             let q = rect.shrink(1.5);
@@ -884,9 +1212,9 @@ impl BindingsTab {
             p.rect_filled(bar, CornerRadius::same(2), cat_color(c.cat).gamma_multiply(dim));
         }
         let text_x = rect.left() + if bound { 10.0 } else { 7.0 };
-        let name_color = if bound { theme::MUTED } else { theme::CAP_OFF_TEXT };
+        let name_color = if pressed { Color32::WHITE } else if bound { theme::MUTED } else { theme::CAP_OFF_TEXT };
         let label = primary.map(|c| {
-            let color = if c.inherited || (c.alias && !c.internal_alias) { theme::MUTED } else { theme::TEXT };
+            let color = if !pressed && (c.inherited || (c.alias && !c.internal_alias)) { theme::MUTED } else { theme::TEXT };
             let short = cap_label(&c.label);
             (if extra > 0 { format!("{short} +{extra}") } else { short }, color)
         });
@@ -930,14 +1258,14 @@ impl BindingsTab {
         // Hover: everything the key does.
         let resp = if let Some(s) = slot.filter(|s| !s.controls.is_empty()) {
             resp.on_hover_ui(|ui| {
-                ui.label(RichText::new(format!("{} · {}", key_label(key), self.state.label)).strong());
+                ui.label(RichText::new(format!("{} · {}", key_label(key), tr(self.state.label))).strong());
                 for c in s.controls.iter() {
                     ui.horizontal(|ui| {
                         let (r, p) = ui.allocate_painter(egui::vec2(8.0, 14.0), Sense::hover());
                         p.circle_filled(r.rect.center(), 3.5, cat_color(c.cat));
                         ui.label(&c.label);
                         if c.inherited {
-                            ui.label(RichText::new(format!("from [{}]", c.section.as_deref().unwrap_or(""))).color(theme::FAINT).size(12.0));
+                            ui.label(RichText::new(tr_format!("from [{}]", c.section.as_deref().unwrap_or(""))).color(theme::FAINT).size(12.0));
                         }
                     });
                 }
@@ -945,6 +1273,7 @@ impl BindingsTab {
         } else {
             resp
         };
+        if resp.clicked() || resp.drag_started() { self.live.follow = false; }
         if resp.clicked() {
             self.selected = Some(key.to_string());
             self.drawer = Drawer::Key;
@@ -1003,7 +1332,9 @@ impl BindingsTab {
 
     fn drawer(&mut self, ctx: &egui::Context, shared: &mut Shared) {
         let n_issues = self.ed.as_ref().map_or(0, |e| e.warnings.len());
-        let n_changes = self.ed.as_ref().map_or(0, |e| doc::diff_hunks(&e.base, &e.text, 0).iter().map(|h| h.iter().filter(|l| l.kind != ' ').count()).sum());
+        let n_changes = self.ed.as_ref().map_or(0, |ed| {
+            self.saved_diff.changes(&ed.base, &ed.text).iter().flatten().filter(|line| line.kind != ' ').count()
+        });
         egui::TopBottomPanel::bottom("drawer")
             .resizable(self.drawer_open)
             .min_height(if self.drawer_open { 180.0 } else { 0.0 })
@@ -1012,7 +1343,7 @@ impl BindingsTab {
             .frame(egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0_f32, theme::LINE)).inner_margin(egui::Margin { left: 20, right: 20, top: 8, bottom: 12 }))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    for (d, name) in [(Drawer::Key, "Key".to_string()), (Drawer::Issues, count_label("Issues", n_issues)), (Drawer::Changes, count_label("Unsaved changes", n_changes))] {
+                    for (d, name) in [(Drawer::Key, tr("Key").to_string()), (Drawer::Issues, count_label(tr("Issues"), n_issues)), (Drawer::Changes, count_label(tr("Unsaved changes"), n_changes))] {
                         if super::tab_button(ui, &name, self.drawer == d && self.drawer_open).clicked() {
                             if self.drawer == d {
                                 self.drawer_open = !self.drawer_open;
@@ -1023,7 +1354,7 @@ impl BindingsTab {
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(theme::ghost(RichText::new(if self.drawer_open { "Hide" } else { "Show" }).color(theme::MUTED))).clicked() {
+                        if ui.add(theme::ghost(RichText::new(if self.drawer_open { tr("Hide") } else { tr("Show") }).color(theme::MUTED))).clicked() {
                             self.drawer_open = !self.drawer_open;
                         }
                     });
@@ -1043,44 +1374,46 @@ impl BindingsTab {
     fn key_panel(&mut self, ui: &mut egui::Ui, shared: &mut Shared) {
         let Some(key) = self.selected.clone() else {
             ui.add_space(8.0);
-            ui.label(theme::muted("Click a key on the board to see and change what it does. Drag a key onto another to swap them."));
+            ui.label(theme::muted(tr("Click a key on the board to see and change what it does. Drag a key onto another to swap them.")));
             return;
         };
         let state = self.state;
         let Some(ed) = self.ed.as_mut() else { return };
-        let (view, def) = ed.views(state).clone();
-        let slot = view.keys.get(&key).cloned().unwrap_or_default();
-        let def_sig = model::slot_sig(def.keys.get(&key));
-        let changed = model::slot_sig(Some(&slot)) != def_sig;
+        // Editing always uses the manually selected layout, even when a
+        // live overlay was visible just before this key was selected.
+        let board = Arc::clone(ed.board(state));
+        let empty = model::Slot::default();
+        let slot = board.view.keys.get(&key).unwrap_or(&empty);
+        let changed = board.changed.contains(&key);
         ui.horizontal(|ui| {
             let name = key_label(&key);
             ui.label(RichText::new(if name.chars().count() == 1 && !name.chars().all(char::is_alphanumeric) { format!("{key} ({name})") } else { name }).size(18.0).strong().color(theme::TEXT));
-            ui.label(RichText::new(format!("in {}", state.label)).color(theme::MUTED));
+            ui.label(RichText::new(tr_format!("in {}", tr(state.label))).color(theme::MUTED));
             if changed {
-                theme::pill(ui, "Changed", theme::ACCENT);
+                theme::pill(ui, tr("Changed"), theme::ACCENT);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add_enabled(changed, egui::Button::new("Reset to default")).clicked() {
+                if ui.add_enabled(changed, egui::Button::new(tr("Reset to default"))).clicked() {
                     let default = Doc::parse(crate::editor::default_ini());
                     ed.edit(shared, |d| ops::reset_key(d, &default, state.id, &key));
                 }
                 let has = slot.controls.iter().any(|c| !c.blocked);
-                if ui.add_enabled(has, egui::Button::new("Unbind key")).clicked() {
+                if ui.add_enabled(has, egui::Button::new(tr("Unbind key"))).clicked() {
                     ed.edit(shared, |d| ops::clear_key(d, state.id, &key));
                 }
-                if ui.add_enabled(has, egui::Button::new("Move to another key…")).clicked() {
+                if ui.add_enabled(has, egui::Button::new(tr("Move to another key…"))).clicked() {
                     self.capture = Some(Capture::WholeKey { from: key.clone() });
                     self.capture_mods = egui::Modifiers::NONE;
                 }
-                if ui.add(theme::primary("Add action…")).on_hover_text("Give this key another action here").clicked() {
+                if ui.add(theme::primary(tr("Add action…"))).on_hover_text(tr("Give this key another action here")).clicked() {
                     self.picker = Some(Picker { key: key.clone(), query: String::new(), to: AddTo::Section, unnamed: false, focus: true });
                 }
             });
         });
         ui.add_space(6.0);
-        let rows = model::key_rows(&ed.model, &slot);
+        let rows = model::key_rows(&ed.model, slot);
         if rows.is_empty() {
-            ui.label(theme::muted("This key does nothing here. Add an action to give it one."));
+            ui.label(theme::muted(tr("This key does nothing here. Add an action to give it one.")));
             return;
         }
         // One list: a row per game action, its route and timing as small tags, its own buttons.
@@ -1109,7 +1442,7 @@ impl BindingsTab {
                     ui.add_space(6.0);
                     row_title(ui, row);
                     if let Some(m) = members {
-                        let t = if open { "Hide".to_string() } else { format!("{} action{}", m.len(), if m.len() == 1 { "" } else { "s" }) };
+                        let t = if open { tr("Hide").to_string() } else { tr_format!("{} action{}", m.len(), if m.len() == 1 { "" } else { "s" }) };
                         if ui.add(theme::ghost(RichText::new(t).size(12.0).color(theme::ACCENT))).clicked() {
                             if open {
                                 self.expanded.remove(&id);
@@ -1125,11 +1458,11 @@ impl BindingsTab {
                             ui.add_space(150.0); // where the buttons appear: the tags stay put
                         }
                         if editable && show_buttons {
-                            if ui.add(egui::Button::new(RichText::new("Remove").size(12.5))).on_hover_text(remove_hint(row)).clicked() {
+                            if ui.add(egui::Button::new(RichText::new(tr("Remove")).size(12.5))).on_hover_text(remove_hint(row)).clicked() {
                                 let (r2, k) = (row.clone(), key.clone());
                                 ed.edit(shared, |d| ops::remove_row(d, state.id, &k, &r2));
                             }
-                            if ui.add(egui::Button::new(RichText::new("Move…").size(12.5))).on_hover_text("Then press the key or mouse button it should go to").clicked() {
+                            if ui.add(egui::Button::new(RichText::new(tr("Move…")).size(12.5))).on_hover_text(tr("Then press the key or mouse button it should go to")).clicked() {
                                 self.capture = Some(Capture::Row { row: row.clone(), from: key.clone() });
                                 self.capture_mods = egui::Modifiers::NONE;
                             }
@@ -1160,11 +1493,11 @@ impl BindingsTab {
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     ui.add_space(6.0);
                                     let one = model::Row { kind: model::RowKind::Action(a.clone()), src: row.src.clone(), when: row.when.clone(), cat: row.cat };
-                                    if ui.add(egui::Button::new(RichText::new("Remove").size(12.0))).on_hover_text(remove_hint(&one)).clicked() {
+                                    if ui.add(egui::Button::new(RichText::new(tr("Remove")).size(12.0))).on_hover_text(remove_hint(&one)).clicked() {
                                         let k = key.clone();
                                         ed.edit(shared, |d| ops::remove_row(d, state.id, &k, &one));
                                     }
-                                    if ui.add(egui::Button::new(RichText::new("Move…").size(12.0))).on_hover_text("Then press the key or mouse button it should go to").clicked() {
+                                    if ui.add(egui::Button::new(RichText::new(tr("Move…")).size(12.0))).on_hover_text(tr("Then press the key or mouse button it should go to")).clicked() {
                                         self.capture = Some(Capture::Row { row: one.clone(), from: key.clone() });
                                         self.capture_mods = egui::Modifiers::NONE;
                                     }
@@ -1190,7 +1523,7 @@ impl BindingsTab {
         let Some(ed) = self.ed.as_ref() else { return };
         if ed.warnings.is_empty() {
             ui.add_space(8.0);
-            ui.label(RichText::new("No issues: every key and action is one truekeys understands, nothing clashes, and everything the game needs has a key.").color(theme::GOOD));
+            ui.label(RichText::new(tr("No issues: every key and action is one truekeys understands, nothing clashes, and everything the game needs has a key.")).color(theme::GOOD));
             return;
         }
         let warnings = ed.warnings.clone();
@@ -1204,9 +1537,10 @@ impl BindingsTab {
                 p.circle_filled(r.rect.center(), 3.5, color);
                 ui.label(RichText::new(&w.text).color(theme::TEXT));
                 if let Some(sid) = w.state {
-                    if ui.add(theme::ghost(RichText::new("Show").color(theme::ACCENT))).clicked() {
+                    if ui.add(theme::ghost(RichText::new(tr("Show")).color(theme::ACCENT))).clicked() {
                         if let Some(s) = model::state(sid) {
                             self.state = s;
+                            self.live.follow = false;
                         }
                         if let Some(k) = &w.key {
                             self.selected = Some(k.clone());
@@ -1219,16 +1553,19 @@ impl BindingsTab {
     }
 
     fn changes_panel(&mut self, ui: &mut egui::Ui) {
-        let Some(ed) = self.ed.as_ref() else { return };
+        let Some(ed) = self.ed.as_mut() else { return };
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.changes_vs_default, false, "Unsaved changes");
-            ui.selectable_value(&mut self.changes_vs_default, true, "Everything changed from the default");
+            ui.selectable_value(&mut self.changes_vs_default, false, tr("Unsaved changes"));
+            ui.selectable_value(&mut self.changes_vs_default, true, tr("Everything changed from the default"));
         });
         ui.add_space(6.0);
-        let (a, b) = if self.changes_vs_default { (crate::editor::default_ini(), ed.text.as_str()) } else { (ed.base.as_str(), ed.text.as_str()) };
-        let hunks = doc::diff_hunks(a, b, 1);
+        let hunks = if self.changes_vs_default {
+            self.default_diff.changes(crate::editor::default_ini(), &ed.text)
+        } else {
+            self.saved_diff.changes(&ed.base, &ed.text)
+        };
         if hunks.is_empty() {
-            ui.label(theme::muted(if self.changes_vs_default { "Your file is the default." } else { "Nothing unsaved." }));
+            ui.label(theme::muted(if self.changes_vs_default { tr("Your file is the default.") } else { tr("Nothing unsaved.") }));
             return;
         }
         egui::Frame::new().fill(theme::CAP_OFF).corner_radius(8).inner_margin(10).show(ui, |ui| {
@@ -1254,8 +1591,8 @@ impl BindingsTab {
     fn capture_overlay(&mut self, ctx: &egui::Context, shared: &mut Shared) {
         let Some(cap) = self.capture.clone() else { return };
         let what = match &cap {
-            Capture::Row { row, from } => format!("the new key for {} (now {})", row_label(row), key_label(from)),
-            Capture::WholeKey { from } => format!("the key that should do what {} does", key_label(from)),
+            Capture::Row { row, from } => tr_format!("the new key for {} (now {})", row_label(row), key_label(from)),
+            Capture::WholeKey { from } => tr_format!("the key that should do what {} does", key_label(from)),
         };
         let screen = ctx.screen_rect();
         egui::Area::new(egui::Id::new("capture")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
@@ -1263,9 +1600,9 @@ impl BindingsTab {
             ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(170));
             let card = Rect::from_center_size(rect.center(), Vec2::new(460.0, 150.0));
             ui.painter().rect(card, CornerRadius::same(14), theme::RAISED, Stroke::new(1.0_f32, theme::ACCENT), egui::StrokeKind::Inside);
-            ui.painter().text(card.center() - Vec2::new(0.0, 28.0), egui::Align2::CENTER_CENTER, "Press a key or mouse button", egui::FontId::proportional(20.0), theme::TEXT);
+            ui.painter().text(card.center() - Vec2::new(0.0, 28.0), egui::Align2::CENTER_CENTER, tr("Press a key or mouse button"), egui::FontId::proportional(20.0), theme::TEXT);
             ui.painter().text(card.center() + Vec2::new(0.0, 6.0), egui::Align2::CENTER_CENTER, &what, egui::FontId::proportional(13.5), theme::MUTED);
-            ui.painter().text(card.center() + Vec2::new(0.0, 40.0), egui::Align2::CENTER_CENTER, "Esc cancels", egui::FontId::proportional(12.0), theme::FAINT);
+            ui.painter().text(card.center() + Vec2::new(0.0, 40.0), egui::Align2::CENTER_CENTER, tr("Esc cancels"), egui::FontId::proportional(12.0), theme::FAINT);
             let _ = resp;
         });
         // What was pressed?
@@ -1328,22 +1665,22 @@ impl BindingsTab {
         let modal = egui::Modal::new(egui::Id::new("action-picker")).frame(egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0_f32, theme::LINE)).corner_radius(14).inner_margin(20)).show(ctx, |ui| {
             ui.set_width(640.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("Add an action to {}", key_label(&pk.key))).size(18.0).strong());
-                ui.label(theme::muted(format!("in {}", state.label)));
+                ui.label(RichText::new(tr_format!("Add an action to {}", key_label(&pk.key))).size(18.0).strong());
+                ui.label(theme::muted(tr_format!("in {}", tr(state.label))));
             });
             ui.add_space(8.0);
-            let edit = ui.add(egui::TextEdit::singleline(&mut pk.query).hint_text("Search: jump, reload, horn, map zoom…").desired_width(f32::INFINITY).margin(egui::vec2(10.0, 8.0)));
+            let edit = ui.add(egui::TextEdit::singleline(&mut pk.query).hint_text(tr("Search: jump, reload, horn, map zoom…")).desired_width(f32::INFINITY).margin(egui::vec2(10.0, 8.0)));
             if pk.focus {
                 edit.request_focus();
                 pk.focus = false;
             }
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.label(theme::muted("Add it as"));
-                ui.selectable_value(&mut pk.to, AddTo::Section, "This state, live").on_hover_text(format!("Goes in [{}]: works at once, also while the game runs.", state.sections[0]));
-                ui.selectable_value(&mut pk.to, AddTo::Native, "Native key").on_hover_text("The game's own binding: its prompts show this key. Applies when the game starts; each action has one native key.");
+                ui.label(theme::muted(tr("Add it as")));
+                ui.selectable_value(&mut pk.to, AddTo::Section, tr("This state, live")).on_hover_text(tr_format!("Goes in [{}]: works at once, also while the game runs.", self.ed.as_ref().map_or(state.sections[0], |ed| state.edit_section(&ed.model))));
+                ui.selectable_value(&mut pk.to, AddTo::Native, tr("Native key")).on_hover_text(tr("The game's own binding: its prompts show this key. Applies when the game starts; each action has one native key."));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.checkbox(&mut pk.unnamed, RichText::new("Show unnamed and unusable actions").color(theme::MUTED).size(12.0));
+                    ui.checkbox(&mut pk.unnamed, RichText::new(tr("Show unnamed and unusable actions")).color(theme::MUTED).size(12.0));
                 });
             });
             ui.add_space(6.0);
@@ -1351,14 +1688,14 @@ impl BindingsTab {
             contexts.extend(["any", state.id]);
             let hits: Vec<_> = actions::search(&pk.query, &contexts).into_iter().filter(|a| pk.unnamed || (a.named && a.control != actions::GameControl::None)).take(150).collect();
             // truekeys' own keys ([options]) that count in this state and match the search.
-            let words: Vec<String> = pk.query.split_whitespace().map(str::to_ascii_lowercase).collect();
+            let words: Vec<String> = pk.query.split_whitespace().map(str::to_lowercase).collect();
             let opts: Vec<&(&str, &str, &str)> = model::KEY_OPTIONS
                 .iter()
-                .filter(|(n, l, a)| model::key_option_in(n, state) && words.iter().all(|w| format!("{n} {l} {a} truekeys").to_ascii_lowercase().contains(w.as_str())))
+                .filter(|(n, l, a)| model::key_option_in(n, state) && words.iter().all(|w| format!("{n} {l} {a} {} {} truekeys", tr(l), tr(a)).to_lowercase().contains(w.as_str())))
                 .collect();
             egui::ScrollArea::vertical().max_height(400.0).auto_shrink([false, false]).show(ui, |ui| {
                 if hits.is_empty() && opts.is_empty() {
-                    ui.label(theme::muted("No action matches."));
+                    ui.label(theme::muted(tr("No action matches.")));
                 }
                 for (name, label, about) in opts {
                     let now = self_opts.get(*name).cloned().flatten();
@@ -1367,18 +1704,18 @@ impl BindingsTab {
                         ui.horizontal(|ui| {
                             let (r, p) = ui.allocate_painter(egui::vec2(4.0, 18.0), Sense::hover());
                             p.rect_filled(r.rect, CornerRadius::same(2), theme::ACCENT);
-                            ui.label(RichText::new(*label).color(theme::TEXT).size(14.5));
-                            ui.label(RichText::new("truekeys key").color(theme::FAINT).size(12.0));
+                            ui.label(RichText::new(tr(label)).color(theme::TEXT).size(14.5));
+                            ui.label(RichText::new(tr("truekeys key")).color(theme::FAINT).size(12.0));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.label(RichText::new(*name).monospace().size(11.5).color(theme::FAINT));
                             });
                         });
                         let where_now = match &now {
-                            Some(k) if crate::editor::keys::key_eq(k, &pk.key) => "Already on this key.".to_string(),
-                            Some(k) => format!("Moves here from {}: one key at a time.", key_label(k)),
-                            None => "Off now: this gives it a key.".to_string(),
+                            Some(k) if crate::editor::keys::key_eq(k, &pk.key) => tr("Already on this key.").to_string(),
+                            Some(k) => tr_format!("Moves here from {}: one key at a time.", key_label(k)),
+                            None => tr("Off now: this gives it a key.").to_string(),
                         };
-                        ui.label(RichText::new(format!("{about} {where_now}")).color(theme::MUTED).size(12.5));
+                        ui.label(RichText::new(format!("{} {where_now}", tr(about))).color(theme::MUTED).size(12.5));
                     });
                     let r = ui.interact(resp.response.rect, ui.id().with(("pick-opt", *name)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                     if r.hovered() {
@@ -1395,19 +1732,19 @@ impl BindingsTab {
                         ui.horizontal(|ui| {
                             let (r, p) = ui.allocate_painter(egui::vec2(4.0, 18.0), Sense::hover());
                             p.rect_filled(r.rect, CornerRadius::same(2), cat_color(a.cat));
-                            ui.label(RichText::new(&a.label).color(theme::TEXT).size(14.5));
+                            ui.label(RichText::new(a.display_label()).color(theme::TEXT).size(14.5));
                             if !a.context.is_empty() && a.context != "any" {
-                                ui.label(RichText::new(&a.context).color(theme::FAINT).size(12.0));
+                                ui.label(RichText::new(a.display_context()).color(theme::FAINT).size(12.0));
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.label(RichText::new(&a.name).monospace().size(11.5).color(theme::FAINT));
                             });
                         });
                         if a.control == actions::GameControl::None {
-                            ui.label(RichText::new("No control in this game: a key bound to it does nothing.").color(theme::WARN).size(12.0));
+                            ui.label(RichText::new(tr("No control in this game: a key bound to it does nothing.")).color(theme::WARN).size(12.0));
                         }
                         if !a.purpose.is_empty() {
-                            ui.label(RichText::new(&a.purpose).color(theme::MUTED).size(12.5));
+                            ui.label(RichText::new(a.display_purpose()).color(theme::MUTED).size(12.5));
                         }
                     });
                     let r = ui.interact(resp.response.rect, ui.id().with(("pick", a.index)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1421,7 +1758,7 @@ impl BindingsTab {
                 }
             });
             ui.add_space(8.0);
-            if ui.button("Cancel").clicked() {
+            if ui.button(tr("Cancel")).clicked() {
                 close = true;
             }
         });
@@ -1456,11 +1793,11 @@ impl BindingsTab {
         ui.columns(2, |cols| {
             theme::card().show(&mut cols[0], |ui| {
                 ui.set_width(ui.available_width());
-                theme::title(ui, "Mouse and timing", Some("From truekeys.ini; Save on the Bindings tab writes them."));
+                theme::title(ui, tr("Mouse and timing"), Some(tr("From truekeys.ini; Save on the Bindings tab writes them.")));
                 for (section, key, label, note, lo, hi, whole) in OPTION_ROWS {
                     let current = if *section == "mouse" { ed.model.mouse_option(key) } else { ed.model.option(key) }.unwrap_or("").to_string();
                     let mut set = None;
-                    theme::row(ui, label, Some(note), |ui| set = number_field(ui, key, &current, *lo, *hi, *whole));
+                    theme::row(ui, tr(label), Some(tr(note)), |ui| set = number_field(ui, key, &current, *lo, *hi, *whole));
                     if let Some(val) = set {
                         let (s, k) = (*section, *key);
                         ed.edit(shared, |d| ops::set_option(d, s, k, &val));
@@ -1468,33 +1805,43 @@ impl BindingsTab {
                 }
                 theme::divider(ui);
                 let mut log = ed.model.option("log").is_some_and(|v| v.eq_ignore_ascii_case("on"));
-                theme::row(ui, "Write a log while playing", Some("For reporting a problem. Off saves frame time and disk space."), |ui| {
+                theme::row(ui, tr("Write a log while playing"), Some(tr("For reporting a problem. Off saves frame time and disk space.")), |ui| {
                     if theme::toggle(ui, &mut log).changed() {
                         let val = if log { "on" } else { "off" };
                         ed.edit(shared, |d| ops::set_option(d, "options", "log", val));
                     }
                 });
+                #[cfg(not(windows))]
+                {
+                    let key = "pengvin_swap_yz_prompts";
+                    let mut swap = ed.model.option(key).is_some_and(|v| v.eq_ignore_ascii_case("on"));
+                    theme::row(ui, tr("Swap Y and Z in PengVIn prompts"), Some(tr("For QWERTZ if Y triggers Z. Only labels change.")), |ui| {
+                        if theme::toggle(ui, &mut swap).changed() {
+                            ed.edit(shared, |d| ops::set_option(d, "options", key, if swap { "on" } else { "off" }));
+                        }
+                    });
+                }
             });
             theme::card().show(&mut cols[1], |ui| {
                 ui.set_width(ui.available_width());
-                theme::title(ui, "Files", Some("Your bindings as a truekeys.ini file."));
-                theme::row(ui, "A truekeys.ini file", Some("Open one, or save yours elsewhere."), |ui| {
-                    if ui.button("Export…").clicked() {
+                theme::title(ui, tr("Files"), Some(tr("Your bindings as a truekeys.ini file.")));
+                theme::row(ui, tr("A truekeys.ini file"), Some(tr("Open one, or save yours elsewhere.")), |ui| {
+                    if ui.button(tr("Export…")).clicked() {
                         if let Some(path) = rfd::FileDialog::new().set_file_name("truekeys.ini").save_file() {
                             match std::fs::write(&path, &ed.text) {
-                                Ok(()) => shared.toast(format!("Exported to {}.", path.display()), true),
-                                Err(e) => shared.toast(format!("Couldn't export: {e}"), false),
+                                Ok(()) => shared.toast(tr_format!("Exported to {}.", path.display()), true),
+                                Err(e) => shared.toast(tr_format!("Couldn't export: {e}", e = e), false),
                             }
                         }
                     }
-                    if ui.button("Open…").clicked() {
+                    if ui.button(tr("Open…")).clicked() {
                         if let Some(path) = rfd::FileDialog::new().add_filter("truekeys.ini", &["ini", "txt"]).pick_file() {
-                            match crate::app::files::read_text(&path) {
+                            match crate::app::files::read_checked(&path).ok() {
                                 Some(t) => {
                                     ed.set_text(t);
-                                    shared.toast("Opened: review it on the Bindings tab, then Save.", true);
+                                    shared.toast(tr("Opened: review it on the Bindings tab, then Save."), true);
                                 }
-                                None => shared.toast("Couldn't read that file.", false),
+                                None => shared.toast(tr("Couldn't read that file."), false),
                             }
                         }
                     }
@@ -1508,10 +1855,10 @@ impl BindingsTab {
 pub fn export_dialog(shared: &mut Shared, name: &str, text: Option<&str>) {
     let Some(text) = text else { return };
     let file: String = name.chars().map(|c| if r#"\/:*?"<>|"#.contains(c) || c.is_control() { '_' } else { c }).collect();
-    if let Some(path) = rfd::FileDialog::new().add_filter("truekeys preset", &["ini"]).set_file_name(format!("{}.ini", file.trim())).save_file() {
+    if let Some(path) = rfd::FileDialog::new().add_filter(tr("truekeys preset"), &["ini"]).set_file_name(format!("{}.ini", file.trim())).save_file() {
         match std::fs::write(&path, share::export_text(name, text)) {
-            Ok(()) => shared.toast(format!("Saved {}: share it, and anyone can import it.", path.display()), true),
-            Err(e) => shared.toast(format!("Couldn't save: {e}"), false),
+            Ok(()) => shared.toast(tr_format!("Saved {}: share it, and anyone can import it.", path.display()), true),
+            Err(e) => shared.toast(tr_format!("Couldn't save: {e}", e = e), false),
         }
     }
 }
@@ -1519,12 +1866,12 @@ pub fn export_dialog(shared: &mut Shared, name: &str, text: Option<&str>) {
 /// A truekeys.ini section in plain words (the state it is, or its name).
 fn section_label(section: &str) -> String {
     match section {
-        "native" => "Native keys".into(),
-        "options" => "Options".into(),
-        "mouse" => "Mouse".into(),
-        "groups" => "Groups".into(),
-        "common" => "Every state".into(),
-        s => STATES.iter().find(|st| st.sections[0] == s).map_or_else(|| format!("[{s}]"), |st| st.label.to_string()),
+        "native" => tr("Native keys").into(),
+        "options" => tr("Options").into(),
+        "mouse" => tr("Mouse").into(),
+        "groups" => tr("Groups").into(),
+        "common" => tr("Every state").into(),
+        s => STATES.iter().find(|st| st.sections[0] == s).map_or_else(|| format!("[{s}]"), |st| tr(st.label).to_string()),
     }
 }
 
@@ -1567,7 +1914,7 @@ fn number_field(ui: &mut egui::Ui, key: &str, current: &str, lo: f64, hi: f64, w
         }
     }
     if r.hovered() || r.has_focus() {
-        r.on_hover_text(format!("{} to {}; Enter to set, arrow up / down to step", format(lo), format(hi)));
+        r.on_hover_text(tr_format!("{} to {}; Enter to set, arrow up / down to step", format(lo), format(hi)));
     }
     out
 }
@@ -1575,13 +1922,13 @@ fn number_field(ui: &mut egui::Ui, key: &str, current: &str, lo: f64, hi: f64, w
 /// One game action: the catalogue's label and its name; what truekeys knows of it on hover.
 fn action_name(ui: &mut egui::Ui, name: &str, size: f32) {
     let info = actions::find(name);
-    let label = info.map_or_else(|| crate::editor::labels::prettify(name), |i| i.label.clone());
+    let label = info.map_or_else(|| crate::editor::labels::prettify(name), |i| i.display_label().to_owned());
     let r = ui.label(RichText::new(label).size(size).color(theme::TEXT));
     ui.label(RichText::new(info.map_or(name, |i| i.name.as_str())).monospace().size(11.0).color(theme::FAINT));
     if info.is_some_and(|i| i.control == actions::GameControl::None) {
-        ui.label(RichText::new("no control in this game: does nothing").size(11.5).color(theme::WARN));
+        ui.label(RichText::new(tr("no control in this game: does nothing")).size(11.5).color(theme::WARN));
     }
-    if let Some(p) = info.map(|i| i.purpose.as_str()).filter(|p| !p.is_empty()) {
+    if let Some(p) = info.map(|i| i.display_purpose()).filter(|p| !p.is_empty()) {
         r.on_hover_text(p);
     }
 }
@@ -1591,9 +1938,9 @@ fn row_label(row: &model::Row) -> String {
     match &row.kind {
         model::RowKind::Action(a) => crate::editor::labels::prettify(a),
         model::RowKind::Group { label, .. } => label.clone(),
-        model::RowKind::Also(_) => "More game actions on this key".into(),
+        model::RowKind::Also(_) => tr("More game actions on this key").into(),
         model::RowKind::Note(n) => n.clone(),
-        model::RowKind::Blocked => "Nothing".into(),
+        model::RowKind::Blocked => tr("Nothing").into(),
     }
 }
 
@@ -1602,23 +1949,23 @@ fn row_title(ui: &mut egui::Ui, row: &model::Row) {
         model::RowKind::Action(a) => action_name(ui, a, 14.5),
         model::RowKind::Group { word, .. } => {
             ui.label(RichText::new(row_label(row)).size(14.5).color(theme::TEXT));
-            ui.label(RichText::new(word).monospace().size(11.0).color(theme::FAINT)).on_hover_text("A truekeys group: one key for several game actions that mean the same direction");
+            ui.label(RichText::new(word).monospace().size(11.0).color(theme::FAINT)).on_hover_text(tr("A truekeys group: one key for several game actions that mean the same direction"));
         }
         model::RowKind::Also(_) => {
-            ui.label(RichText::new("More game actions on this key").size(14.5).color(theme::TEXT))
-                .on_hover_text("The game had these on the same controller button as this key's main action, for other prompts and minigames. truekeys keeps them here so those prompts work from the keyboard. Open the list to move or remove any of them.");
+            ui.label(RichText::new(tr("More game actions on this key")).size(14.5).color(theme::TEXT))
+                .on_hover_text(tr("The game had these on the same controller button as this key's main action, for other prompts and minigames. truekeys keeps them here so those prompts work from the keyboard. Open the list to move or remove any of them."));
         }
         model::RowKind::Note(n) => {
             let r = ui.label(RichText::new(n).size(14.5).color(theme::TEXT));
             if let model::RowSrc::Option { name } = &row.src {
                 ui.label(RichText::new(name).monospace().size(11.0).color(theme::FAINT));
                 if let Some((_, _, about)) = model::KEY_OPTIONS.iter().find(|(n, _, _)| n == name) {
-                    r.on_hover_text(*about);
+                    r.on_hover_text(tr(about));
                 }
             }
         }
         model::RowKind::Blocked => {
-            ui.label(RichText::new("Nothing here").size(14.5).color(theme::MUTED)).on_hover_text("This state's line is empty on purpose, so the parent sections don't answer for this key.");
+            ui.label(RichText::new(tr("Nothing here")).size(14.5).color(theme::MUTED)).on_hover_text(tr("This state's line is empty on purpose, so the parent sections don't answer for this key."));
         }
     }
 }
@@ -1630,22 +1977,22 @@ fn row_tags(row: &model::Row) -> Vec<String> {
         t.push(row.when.clone());
     }
     match &row.src {
-        model::RowSrc::Native => t.push("native key".into()),
-        model::RowSrc::Hidden { key } => t.push(format!("via hidden key {key}")),
-        model::RowSrc::Line { section, inherited: true, .. } => t.push(format!("from [{section}]")),
+        model::RowSrc::Native => t.push(tr("native key").into()),
+        model::RowSrc::Hidden { key } => t.push(tr_format!("via hidden key {key}", key = key)),
+        model::RowSrc::Line { section, inherited: true, .. } => t.push(tr_format!("from [{section}]", section = section)),
         model::RowSrc::Line { .. } => {}
-        model::RowSrc::Option { .. } => t.push("truekeys key".into()),
+        model::RowSrc::Option { .. } => t.push(tr("truekeys key").into()),
     }
     t
 }
 
 fn remove_hint(row: &model::Row) -> String {
     match &row.src {
-        model::RowSrc::Native => "Takes it off this key's [native] line (the game reads that at start)".into(),
-        model::RowSrc::Hidden { key } => format!("Takes it off the hidden key {key}: every key that presses {key} loses it"),
-        model::RowSrc::Line { section, inherited: true, .. } => format!("Takes it off this key in this state only; [{section}] stays as it is"),
-        model::RowSrc::Line { .. } => "Takes it off this key in this state".into(),
-        model::RowSrc::Option { name } => format!("Turns the {} off: it has no key until you give it one (Add action on any key)", ops::option_label(name).to_lowercase()),
+        model::RowSrc::Native => tr("Takes it off this key's [native] line (the game reads that at start)").into(),
+        model::RowSrc::Hidden { key } => tr_format!("Takes it off the hidden key {key}: every key that presses {key} loses it", key = key),
+        model::RowSrc::Line { section, inherited: true, .. } => tr_format!("Takes it off this key in this state only; [{section}] stays as it is", section = section),
+        model::RowSrc::Line { .. } => tr("Takes it off this key in this state").into(),
+        model::RowSrc::Option { name } => tr_format!("Turns the {} off: it has no key until you give it one (Add action on any key)", ops::option_label(name).to_lowercase()),
     }
 }
 
@@ -1685,6 +2032,16 @@ fn cap_label(label: &str) -> String {
     if let Some(i) = s.find(" / ") {
         s.truncate(i);
     }
+    // Shorten the key faces only. Search, tooltips and the drawer keep the complete label.
+    if crate::i18n::current() == crate::i18n::Language::BrazilianPortuguese {
+        match s.as_str() {
+            "Câmera cinematográfica" => return "Modo cinema".into(),
+            "Resposta positiva ao alvo" => return "Resp. positiva".into(),
+            "Resposta negativa ao alvo" => return "Resp. negativa".into(),
+            "Selecionar modo do radar" => return "Modo do radar".into(),
+            _ => {}
+        }
+    }
     if let Some(rest) = s.strip_prefix("Weapon slot ") {
         return format!("Slot {rest}");
     }
@@ -1699,6 +2056,11 @@ fn cap_label(label: &str) -> String {
 fn fitted(ui: &egui::Ui, text: String, size: f32, color: Color32, width: f32, rows: usize) -> std::sync::Arc<egui::Galley> {
     // Each size measured (glyphs snap to pixels, so widths don't scale evenly at small sizes).
     let widest = |sz: f32| text.split_whitespace().map(|w| ui.fonts(|f| f.layout_no_wrap(w.to_string(), egui::FontId::proportional(sz), color).size().x)).fold(0.0_f32, f32::max);
+    // A Chinese phrase has no space between words. Let the text lay out by character
+    // rather than shrinking the whole phrase to the size of one key.
+    if text.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)) {
+        return one_line(ui, text, size, color, width, rows);
+    }
     let mut sz = size;
     while sz > 7.0 && widest(sz) > width - 1.0 {
         sz -= 0.5;
@@ -1737,4 +2099,616 @@ fn banner(ui: &mut egui::Ui, color: Color32, text: &str, buttons: Option<&mut dy
             }
         });
     });
+}
+
+
+#[cfg(test)]
+mod live_cache_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn changes_follow_edits_undo_redo_and_new_baselines() {
+        let first = "[foot]\nQ = COVER\n";
+        let second = "[foot]\nE = COVER\n";
+        let external = "[foot]\nF = COVER\n";
+        let mut ed = Editor::new(first.into(), None);
+        let mut cache = DiffCache::default();
+        assert!(cache.changes(&ed.base, &ed.text).is_empty());
+        ed.set_text(second.into());
+        let ptr = cache.changes(&ed.base, &ed.text).as_ptr();
+        assert_eq!(cache.changes(first, second), doc::diff_hunks(first, second, 1));
+        assert_eq!(cache.changes(&ed.base, &ed.text).as_ptr(), ptr);
+        ed.undo();
+        assert!(cache.changes(&ed.base, &ed.text).is_empty());
+        ed.redo();
+        ed.base = external.into();
+        assert_eq!(cache.changes(&ed.base, &ed.text), doc::diff_hunks(external, second, 1));
+        ed.base.clone_from(&ed.text);
+        assert!(cache.changes(&ed.base, &ed.text).is_empty());
+    }
+
+    #[test]
+    fn cached_codes_match_the_keyboard_and_mouse() {
+        let check = |key: &str| assert_eq!(LIVE_CODES.get(key).copied(), super::super::live::code(key), "{key}");
+        for block in layout::BLOCKS {
+            for row in block {
+                if let layout::Row::Keys(caps) = row {
+                    for cap in *caps {
+                        check(cap.key);
+                    }
+                }
+            }
+        }
+        for &(key, _) in layout::MOUSE {
+            check(key);
+        }
+    }
+
+    #[test]
+    fn live_repaints_never_delay_a_save_result_or_folder_switch() {
+        let dir = std::env::temp_dir().join(format!("truekeys-board-files-{}", std::process::id()));
+        let other = dir.join("other");
+        fs::create_dir_all(&other).unwrap();
+        let ini = dir.join(crate::core::INI);
+        fs::write(&ini, "first").unwrap();
+        fs::write(other.join(crate::core::INI), "second").unwrap();
+        let mut shared = super::super::test_shared(&egui::Context::default(), &dir);
+        shared.settings.game_folder = dir.display().to_string();
+        let mut tab = BindingsTab::new();
+        tab.sync(&mut shared);
+        let later = Instant::now() + Duration::from_secs(60);
+        tab.next_file_check = later;
+        fs::write(&ini, "saved").unwrap();
+        tab.sync(&mut shared);
+        assert_eq!(tab.ed.as_ref().unwrap().base, "first");
+        shared.ini_generation += 1;
+        tab.sync(&mut shared);
+        assert_eq!(tab.ed.as_ref().unwrap().base, "saved");
+        tab.next_file_check = later;
+        shared.settings.game_folder = other.display().to_string();
+        tab.sync(&mut shared);
+        assert_eq!(tab.ed.as_ref().unwrap().base, "second");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    use super::*;
+    use crate::i18n::{self, Language};
+    #[test]
+    fn cached_radio_views_distinguish_live_bases_and_manual_selection() {
+        let mut ed = Editor::new(crate::editor::default_ini().to_owned(), None);
+        let radio = model::state("radio").unwrap();
+        let boat = Arc::clone(ed.board_for(radio, Some("boat")));
+        let foot = Arc::clone(ed.board_for(radio, Some("foot")));
+        assert_ne!(boat.view.order, foot.view.order);
+        assert!(boat.changed.is_empty() && foot.changed.is_empty());
+        assert!(!Arc::ptr_eq(&foot, ed.board(radio)));
+        assert!(Arc::ptr_eq(&boat, ed.board_for(radio, Some("boat"))));
+    }
+
+    #[test]
+    fn board_cache_tracks_added_and_removed_keys_through_undo() {
+        let text = crate::editor::default_ini().to_owned();
+        let mut ed = Editor::new(text.clone(), None);
+        let state = model::state("foot").unwrap();
+        let original = Arc::clone(ed.board(state));
+        assert!(original.changed.is_empty());
+        assert!(Arc::ptr_eq(&original, ed.board(state)));
+        ed.set_text(text.replacen("M = MAP", "K = MAP", 1));
+        let changed = Arc::clone(ed.board(state));
+        assert!(!Arc::ptr_eq(&original, &changed));
+        assert!(changed.changed.contains("K") && changed.changed.contains("M"));
+        ed.undo();
+        assert!(ed.board(state).changed.is_empty());
+        ed.redo();
+        assert_eq!(ed.board(state).changed, changed.changed);
+    }
+
+    #[test]
+    fn keyboard_and_picker_agree_on_canonical_attack_names_in_all_languages() {
+        let id = actions::find("ATTACK").unwrap().index;
+        let model = Model::build(&Doc::parse(crate::editor::default_ini()));
+        for lang in [Language::English, Language::SimplifiedChinese, Language::BrazilianPortuguese, Language::English] {
+            i18n::set(lang);
+            let view = model::state_view(&model, model::state("foot").unwrap());
+            let attack = Some(&view.keys["Mouse1"]);
+            for query in [" INPUT_ATTACK ", "input_attack", &format!("ID_{id:X}")] {
+                let find = KeySearch::new(query);
+                assert!(find.matches("Mouse1", attack), "{query}");
+                assert!(!find.matches("W", view.keys.get("W")));
+            }
+            assert!(KeySearch::new("mous").matches("Mouse1", attack));
+            assert!(KeySearch::new(" ").matches("W", None));
+            assert!(!KeySearch::new("INPUT_UNKNOWN_F00").matches("Mouse1", attack));
+            if lang == Language::BrazilianPortuguese {
+                for query in ["câmera", "CÂMERA", "INPUT_CINEMATIC_CAM"] {
+                    assert!(KeySearch::new(query).matches("Esc", view.keys.get("Esc")), "{query}");
+                }
+            }
+            if lang == Language::SimplifiedChinese {
+                assert!(KeySearch::new("攻击").matches("Mouse1", attack));
+            }
+        }
+    }
+
+    #[test]
+    fn switching_display_preserves_unsaved_input_history_and_bindings_in_every_state() {
+        let mut tab = BindingsTab::new();
+        let original = crate::editor::default_ini().to_string();
+        let changed = format!("{original}\n# user edit: Settings / 跳跃\n");
+        let mut edit = Editor::new(original.clone(), None);
+        edit.set_text(changed.clone());
+        tab.ed = Some(edit);
+        let mut previous = None;
+        for lang in [Language::English, Language::SimplifiedChinese, Language::BrazilianPortuguese, Language::English] {
+            i18n::set(lang);
+            tab.refresh_display();
+            let e = tab.ed.as_mut().unwrap();
+            assert!(e.dirty());
+            assert_eq!((e.text.as_str(), e.base.as_str(), e.undo.as_slice()), (changed.as_str(), original.as_str(), std::slice::from_ref(&original)));
+            assert_eq!(e.doc.text(), changed);
+            let by_state: Vec<_> = STATES.iter().flat_map(|st| e.board(st).view.keys.iter()
+                .map(|(key, slot)| (st.id, key.clone(), model::slot_sig(Some(slot)))).collect::<Vec<_>>()).collect();
+            if let Some(last) = &previous { assert_eq!(last, &by_state); }
+            previous = Some(by_state);
+        }
+        let e = tab.ed.as_mut().unwrap();
+        e.undo();
+        assert_eq!(e.text, original);
+        e.redo();
+        assert_eq!(e.text, changed);
+    }
+}
+
+#[test]
+fn compact_portuguese_caps_keep_full_labels_for_search() {
+    use crate::i18n::{self, Language};
+    let before = i18n::current();
+    i18n::set(Language::BrazilianPortuguese);
+    let camera = tr("Cinematic camera");
+    assert_eq!(cap_label(camera), "Modo cinema");
+    assert_eq!(camera, "Câmera cinematográfica");
+    assert_eq!(cap_label(tr("Interact lock-on positive")), "Resp. positiva");
+    assert_eq!(cap_label(tr("Interact lock-on negative (alt)")), "Resp. negativa");
+    i18n::set(before);
+}
+
+#[cfg(test)]
+mod save_sync {
+    use super::*;
+    use crate::app::{data, game, profiles::Profiles};
+    use std::{fs, path::PathBuf, time::Duration};
+
+    const OLD: &str = "[native]\nSpace = JUMP\n[foot]\nW = MOVE_UD*-1\n";
+    const NEW: &str = "[native]\nLShift = JUMP\n[foot]\nS = MOVE_UD\n";
+    const LIVE: &str = "[native]\nSpace = JUMP\n[foot]\nS = MOVE_UD\n";
+
+    fn fixture(name: &str) -> (PathBuf, Shared, BindingsTab) {
+        let d = std::env::temp_dir().join(format!("truekeys-sync-{name}-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("truekeys.ini"), OLD).unwrap();
+        let settings = data::Settings { game_folder: d.display().to_string(), ..Default::default() };
+        let mut s = Shared { data_dir: d.clone(), settings, profiles: Profiles::load(&d), running: false,
+            last_poll: None, toasts: vec![], hotkeys: None, job: None, last_outcome: None, ini_generation: 0,
+            was_running: None, ctx: egui::Context::default(), show_install: false };
+        let mut b = BindingsTab::new();
+        b.sync(&mut s);
+        b.ed.as_mut().unwrap().stamp = None; // Observe the replacement even on a coarse clock.
+        b.open_text(NEW.into());
+        (d, s, b)
+    }
+
+    fn wait(mut done: impl FnMut() -> bool) {
+        let start = std::time::Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn finish(s: &mut Shared, b: &mut BindingsTab) {
+        wait(|| { s.finish_job(); !s.busy() });
+        b.sync(s);
+    }
+
+    #[test]
+    fn a_game_exit_can_start_a_second_write_before_the_editor_refreshes() {
+        for case in ["flush", "blocked", "external", "reverted"] {
+            let (d, mut s, mut b) = fixture(case);
+            s.running = true;
+            b.save(&mut s);
+            let path = d.join("truekeys.ini");
+            wait(|| fs::read_to_string(&path).ok().as_deref() == Some(LIVE));
+            let draft = if case == "reverted" { LIVE } else { "# next draft" };
+            b.open_text(draft.into());
+            fs::write(d.join(game::STATUS_FILE), "loads 1\nproblems 0\n").unwrap();
+            wait(|| { s.finish_job(); !s.busy() });
+            assert_eq!(s.pending().as_deref(), Some(NEW));
+            // tick can launch flush_pending immediately after finish_job, before the Bindings view runs.
+            fs::remove_file(d.join(game::STATUS_FILE)).unwrap();
+            s.running = false;
+            if case == "blocked" {
+                fs::rename(s.backups_dir(), d.join("existing")).unwrap();
+                fs::write(s.backups_dir(), "blocked").unwrap();
+            }
+            s.flush_pending();
+            if case != "blocked" {
+                wait(|| fs::read_to_string(&path).ok().as_deref() == Some(NEW));
+            }
+            b.sync(&mut s);
+            let early = b.outside_change;
+            if case == "external" {
+                fs::write(&path, "# other writer").unwrap();
+            }
+            finish(&mut s, &mut b);
+            assert_eq!(b.ed.as_ref().unwrap().text, draft);
+            assert_eq!(b.ed.as_ref().unwrap().base, fs::read_to_string(&path).unwrap());
+            assert!(b.dirty());
+            assert_eq!(s.pending().is_some(), case == "blocked");
+            assert!(!early, "{case}");
+            assert_eq!(b.outside_change, case == "external", "{case}");
+            fs::remove_dir_all(d).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_editor_opened_before_another_window_saved_keeps_both_drafts() {
+        let (d, mut s, mut b) = fixture("stale-window");
+        let (other, mut writer, _) = fixture("second-window");
+        fs::write(d.join(game::STATUS_FILE), "loads 0\n").unwrap();
+        s.tick(&s.ctx.clone());
+        writer.data_dir = s.data_dir.clone();
+        writer.settings.game_folder = s.settings.game_folder.clone();
+        writer.tick(&writer.ctx.clone());
+        let queued = OLD.replace("Space", "LShift");
+        writer.apply(queued.clone(), "Bindings", None);
+        wait(|| { writer.finish_job(); !writer.busy() });
+        assert_eq!(s.pending(), Some(queued.clone()));
+        // This tab never loaded the other editor's queued native edit.
+        b.open_text(LIVE.into());
+        b.save(&mut s);
+        assert!(!s.busy() && b.dirty());
+        assert_eq!(b.ed.as_ref().unwrap().text, LIVE);
+        assert_eq!(s.pending(), Some(queued));
+        assert_eq!(fs::read_to_string(d.join("truekeys.ini")).unwrap(), OLD);
+        fs::remove_dir_all(d).unwrap();
+        fs::remove_dir_all(other).unwrap();
+    }
+
+    #[test]
+    fn movement_edits_keep_the_active_presets_waiting_native_key() {
+        let (d, mut s, mut b) = fixture("active-preset");
+        b.open_text(OLD.into());
+        let status = d.join(game::STATUS_FILE);
+        fs::write(&status, "loads 0\n").unwrap();
+        let ctx = s.ctx.clone();
+        s.tick(&ctx);
+        let jump = OLD.replace("Space", "LShift");
+        let id = s.profiles.create("Jump", &jump).unwrap().id;
+        s.apply_profile(&id);
+        wait(|| { s.tick(&ctx); !s.busy() });
+        b.sync(&mut s);
+        assert!(!b.dirty() && !b.outside_change);
+        let visible = b.ed.as_ref().unwrap().text.clone();
+        b.open_text(visible.replace("W = MOVE_UD*-1", "S = MOVE_UD"));
+        b.save(&mut s);
+        let ini = d.join("truekeys.ini");
+        wait(|| fs::read_to_string(&ini).ok().as_deref() == Some(LIVE));
+        fs::write(&status, "loads 1\n").unwrap();
+        wait(|| { s.tick(&ctx); !s.busy() });
+        b.sync(&mut s);
+        assert_eq!((s.pending(), s.profiles.text(&id)), (Some(NEW.into()), Some(NEW.into())));
+        assert!(!b.dirty() && !b.outside_change);
+        // Explicitly restoring the live key cancels the pending edit with no live write.
+        b.open_text(LIVE.into());
+        assert!(b.dirty());
+        b.ed.as_mut().unwrap().undo();
+        assert!(!b.dirty());
+        b.ed.as_mut().unwrap().redo();
+        b.save(&mut s);
+        wait(|| { s.tick(&ctx); !s.busy() });
+        b.sync(&mut s);
+        assert!(s.pending().is_none() && !b.dirty() && !b.outside_change);
+        assert_eq!(s.profiles.text(&id).as_deref(), Some(LIVE));
+        assert_eq!(fs::read_to_string(ini).unwrap(), LIVE);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_switch_during_editing_does_not_authorize_overwriting_an_unseen_preset() {
+        let (d, mut s, mut b) = fixture("switch-hotkey");
+        let jump = OLD.replace("Space", "H");
+        let id = s.profiles.create("Jump", &jump).unwrap().id;
+        fs::write(d.join(game::STATUS_FILE), "loads 0\n").unwrap();
+        s.tick(&s.ctx.clone());
+        s.apply_profile(&id); // e.g. the profile hotkey, with a draft already in the editor
+        finish(&mut s, &mut b);
+        assert!(b.dirty() && !b.outside_change);
+        assert_eq!(b.ed.as_ref().unwrap().text, NEW);
+        b.save(&mut s);
+        assert!(!s.busy());
+        assert_eq!(s.pending().as_ref(), Some(&jump));
+        assert_eq!(s.profiles.text(&id), Some(jump));
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_failed_live_save_cannot_replace_the_active_profile() {
+        for mode in ["backup", "rollback", "queue-race", "other-editor"] {
+            let (d, mut s, mut b) = fixture(&format!("profile-{mode}"));
+            let status = d.join(game::STATUS_FILE);
+            fs::write(&status, "loads 0\n").unwrap();
+            let ctx = s.ctx.clone();
+            s.tick(&ctx);
+            let id = s.profiles.create("Mine", OLD).unwrap().id;
+            s.settings.active_profile = id.clone();
+            if mode == "backup" {
+                fs::write(s.backups_dir(), "not a directory").unwrap();
+            }
+            b.save(&mut s);
+            let other = OLD.replace("Space", "H");
+            if mode != "backup" {
+                wait(|| fs::read_to_string(d.join("truekeys.ini")).ok().as_deref() == Some(LIVE));
+                if mode == "queue-race" {
+                    fs::write(d.join("pending.ini"), "another draft").unwrap();
+                }
+                if mode == "other-editor" {
+                    fs::write(d.join("profiles").join(format!("{id}.ini")), &other).unwrap();
+                }
+                let problems = usize::from(mode == "rollback");
+                fs::write(&status, format!("loads 1\nproblems {problems}\n")).unwrap();
+            }
+            wait(|| { s.tick(&ctx); !s.busy() });
+            b.sync(&mut s);
+            let out = s.last_outcome.as_ref().unwrap();
+            assert!(out.error.is_some() || out.rolled_back || mode == "other-editor", "{mode}");
+            assert_eq!(s.profiles.text(&id).as_deref(), Some(if mode == "other-editor" { &other[..] } else { OLD }), "{mode}");
+            assert_eq!(b.ed.as_ref().unwrap().text, NEW);
+            if mode == "queue-race" {
+                assert_eq!(fs::read_to_string(d.join("pending.ini")).unwrap(), "another draft");
+            }
+            if mode == "other-editor" {
+                assert!(out.preset_warning.is_some());
+                assert_eq!(s.pending().as_deref(), Some(NEW));
+            }
+            assert!(!b.saved_for_close(&s));
+            fs::remove_dir_all(d).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_newer_file_before_the_next_poll_still_needs_a_choice() {
+        let (d, mut s, mut b) = fixture("before-poll");
+        let path = d.join("truekeys.ini");
+        let latest = OLD.replace("Space", "H");
+        fs::write(&path, &latest).unwrap();
+        b.save(&mut s);
+        b.save(&mut s);
+        assert!(b.dirty() && b.outside_change && !s.busy());
+        assert_eq!(fs::read_to_string(&path).unwrap(), latest);
+        b.outside_change = false; // Keep mine
+        b.save(&mut s);
+        finish(&mut s, &mut b);
+        assert_eq!(fs::read_to_string(path).unwrap(), NEW);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn tracking_requires_the_previous_profile_with_the_installed_host() {
+        for host in [false, true] {
+            let (d, mut s, _) = fixture(if host { "installed-host" } else { "old-profile" });
+            let path = d.join("truekeys.ini");
+            let preset = if host { OLD.to_owned() } else { OLD.replace("Space", "H") };
+            let id = s.profiles.create("Personal", &preset).unwrap().id;
+            s.settings.active_profile = id.clone();
+            s.save_settings();
+            let original = if host { crate::vodka::set_ini(OLD, true) } else { OLD.into() };
+            let next = if host { crate::vodka::set_ini(NEW, true) } else { NEW.into() };
+            fs::write(&path, &original).unwrap();
+            let mut b = BindingsTab::new();
+            b.sync(&mut s);
+            b.open_text(next.clone());
+            b.save(&mut s);
+            if !host {
+                assert!(!s.busy() && b.dirty() && s.settings.active_profile.is_empty());
+                assert_eq!(fs::read_to_string(&path).unwrap(), original);
+                assert!(data::Settings::load(&d).active_profile.is_empty());
+                b.save(&mut s); // after review, save only to the game
+            }
+            finish(&mut s, &mut b);
+            assert_eq!(fs::read_to_string(path).unwrap(), next);
+            assert_eq!(s.profiles.text(&id), Some(if host { next } else { preset }));
+            fs::remove_dir_all(d).unwrap();
+        }
+    }
+
+    #[test]
+    fn reopening_a_live_game_keeps_its_saved_native_edit_on_the_next_save() {
+        let (d, mut s, mut b) = fixture("reopen");
+        let queued = OLD.replace("Space", "LShift");
+        let status = d.join(game::STATUS_FILE);
+        fs::write(&status, "loads 0\n").unwrap();
+        s.running = true;
+        b.open_text(queued.clone());
+        b.save(&mut s);
+        finish(&mut s, &mut b);
+        s.tick(&s.ctx.clone());
+        let mut b = BindingsTab::new();
+        b.sync(&mut s);
+        let ed = b.ed.as_ref().unwrap();
+        assert_eq!((&*ed.text, &*ed.base), (&*queued, OLD));
+        assert!(!b.dirty() && !b.outside_change);
+        b.open_text(ed.text.replace("W = MOVE_UD*-1", "S = MOVE_UD"));
+        b.save(&mut s);
+        wait(|| fs::read_to_string(d.join("truekeys.ini")).ok().as_deref() == Some(LIVE));
+        fs::write(&status, "loads 1\n").unwrap();
+        finish(&mut s, &mut b);
+        assert_eq!(s.pending().as_deref(), Some(NEW));
+        assert!(!b.outside_change);
+        assert_eq!(b.ed.as_ref().unwrap().text, NEW);
+        let next = NEW.replace("LShift", "H");
+        b.open_text(next.clone());
+        b.save(&mut s);
+        finish(&mut s, &mut b);
+        assert_eq!(s.pending(), Some(next));
+        assert!(!b.outside_change);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn save_before_the_next_tick_is_not_an_external_edit() {
+        let (d, mut s, mut b) = fixture("save");
+        b.save(&mut s);
+        wait(|| fs::read_to_string(d.join("truekeys.ini")).ok().as_deref() == Some(NEW));
+        b.sync(&mut s); // The worker has written but tick hasn't collected the result.
+        let warned = b.outside_change;
+        finish(&mut s, &mut b);
+        assert!(!warned && !b.outside_change && !b.dirty());
+        b.ed.as_mut().unwrap().undo();
+        assert_eq!(b.ed.as_ref().unwrap().text, OLD);
+        assert!(b.dirty());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn external_edit_between_write_and_completion_preserves_the_draft_and_warns() {
+        let (d, mut s, mut b) = fixture("conflict");
+        let path = d.join("truekeys.ini");
+        b.save(&mut s);
+        wait(|| fs::read_to_string(&path).ok().as_deref() == Some(NEW));
+        b.open_text("# newer draft".into());
+        fs::write(&path, "# external").unwrap();
+        finish(&mut s, &mut b);
+        assert!(b.outside_change && b.dirty());
+        let ed = b.ed.as_ref().unwrap();
+        assert_eq!((&*ed.text, &*ed.base), ("# newer draft", "# external"));
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn live_save_and_flush_keep_new_edits_without_a_false_conflict() {
+        let (d, mut s, mut b) = fixture("staged");
+        s.running = true;
+        b.save(&mut s);
+        let path = d.join("truekeys.ini");
+        wait(|| fs::read_to_string(&path).ok().as_deref() == Some(LIVE));
+        b.sync(&mut s);
+        fs::write(d.join(game::STATUS_FILE), "loads 1\nproblems 0\n").unwrap();
+        finish(&mut s, &mut b);
+        assert_eq!(s.pending().as_deref(), Some(NEW));
+        assert_eq!(b.ed.as_ref().unwrap().base, LIVE);
+        assert!(!b.outside_change);
+        fs::remove_file(d.join(game::STATUS_FILE)).unwrap();
+        s.running = false;
+        s.flush_pending();
+        b.open_text("# later draft".into());
+        wait(|| fs::read_to_string(&path).ok().as_deref() == Some(NEW));
+        b.sync(&mut s);
+        finish(&mut s, &mut b);
+        assert!(s.pending().is_none() && !b.outside_change && b.dirty());
+        let ed = b.ed.as_ref().unwrap();
+        assert_eq!((&*ed.text, &*ed.base), ("# later draft", NEW));
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    fn saving(s: Shared, b: BindingsTab) -> crate::ui::App {
+        use crate::ui::{install, settings, App, CloseState, Tab};
+        App { tab: Tab::Bindings, shared: s, bindings: b, install: install::InstallTab::new(),
+            settings: settings::SettingsTab::default(), close: CloseState::Saving, #[cfg(debug_assertions)] snapshot: None }
+    }
+
+    fn wants_close(s: Shared, b: BindingsTab) -> bool {
+        let mut app = saving(s, b);
+        let out = egui::Context::default().run(Default::default(), |ctx| app.close_guard(ctx));
+        out.viewport_output.values().flat_map(|v| &v.commands).any(|cmd| matches!(cmd, egui::ViewportCommand::Close))
+    }
+
+    #[test]
+    fn another_close_request_must_wait_for_save_and_close() {
+        let (d, mut s, mut b) = fixture("close-again");
+        b.save(&mut s);
+        b.ed.as_mut().unwrap().undo();
+        let mut app = saving(s, b);
+        let mut input = egui::RawInput::default();
+        input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().events.push(egui::ViewportEvent::Close);
+        let out = egui::Context::default().run(input, |ctx| app.close_guard(ctx));
+        assert!(out.viewport_output[&egui::ViewportId::ROOT].commands.contains(&egui::ViewportCommand::CancelClose));
+        finish(&mut app.shared, &mut app.bindings);
+        assert!(app.bindings.dirty());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_failed_save_keeps_the_draft_and_the_window() {
+        let (d, mut s, mut b) = fixture("failure");
+        fs::write(s.backups_dir(), "blocked").unwrap();
+        b.save(&mut s);
+        finish(&mut s, &mut b);
+        assert!(s.last_outcome.as_ref().unwrap().error.is_some());
+        assert!(b.dirty() && !b.outside_change);
+        assert_eq!(fs::read_to_string(d.join("truekeys.ini")).unwrap(), OLD);
+        assert!(!wants_close(s, b));
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn unreadable_original_keeps_the_draft_for_retry() {
+        let (d, mut s, mut b) = fixture("retry");
+        let path = d.join("truekeys.ini");
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        b.save(&mut s);
+        finish(&mut s, &mut b);
+        assert!(s.last_outcome.as_ref().unwrap().error.is_some());
+        assert!(b.dirty());
+        fs::remove_dir(&path).unwrap();
+        fs::write(&path, OLD).unwrap();
+        b.save(&mut s);
+        finish(&mut s, &mut b);
+        assert_eq!(fs::read_to_string(&path).unwrap(), NEW);
+        assert!(wants_close(s, b));
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn save_and_close_does_not_discard_an_undo_during_the_save() {
+        let (d, mut s, mut b) = fixture("undo");
+        b.save(&mut s);
+        b.ed.as_mut().unwrap().undo();
+        finish(&mut s, &mut b);
+        assert_eq!(fs::read_to_string(d.join("truekeys.ini")).unwrap(), NEW);
+        assert_eq!(b.ed.as_ref().unwrap().text, OLD);
+        assert!(b.dirty() && !b.outside_change);
+        assert!(!wants_close(s, b));
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn save_and_close_checks_the_persisted_queue_and_external_conflicts() {
+        for mode in ["saved", "rejected", "lost", "outside", "edited"] {
+            let (d, mut s, mut b) = fixture(mode);
+            s.running = true;
+            b.save(&mut s);
+            let path = d.join("truekeys.ini");
+            wait(|| fs::read_to_string(&path).ok().as_deref() == Some(LIVE));
+            b.sync(&mut s);
+            if mode == "outside" { fs::write(&path, "# outside").unwrap(); }
+            if mode == "edited" { b.open_text("# newer draft".into()); }
+            let status = if mode == "rejected" { "loads 1\nproblems 1\n" } else { "loads 1\nproblems 0\n" };
+            fs::write(d.join(game::STATUS_FILE), status).unwrap();
+            finish(&mut s, &mut b);
+            if mode == "lost" { fs::remove_file(d.join("pending.ini")).unwrap(); }
+            if mode == "rejected" {
+                assert!(s.last_outcome.as_ref().unwrap().rolled_back);
+                assert_eq!(fs::read_to_string(&path).unwrap(), OLD);
+                assert!(s.pending().is_none());
+            }
+            assert_eq!(b.outside_change, mode == "outside");
+            assert_eq!(wants_close(s, b), mode == "saved", "{mode}");
+            fs::remove_dir_all(d).unwrap();
+        }
+    }
 }

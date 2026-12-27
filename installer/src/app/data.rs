@@ -24,6 +24,10 @@ pub fn data_dir() -> PathBuf {
 pub struct Settings {
     /// The game folder (the one with the game's exe and truekeys.ini). Shared by every tab.
     pub game_folder: String,
+    /// Installer/editor display only (never written to truekeys.ini).
+    pub language: crate::i18n::Language,
+    /// Show US Dvorak key positions in Bindings without changing the bindings.
+    pub dvorak_diagram: bool,
     /// After a save while the game runs, wait for truekeys to read the file and report.
     pub verify_swap: bool,
     /// Put the old file back when truekeys reports problem lines in the new one.
@@ -35,8 +39,8 @@ pub struct Settings {
     pub panic_hotkey: String,
     /// The profile applied last (its id), for the profile menu and cycling.
     pub active_profile: String,
-    /// [native] changes waiting for the game to close: what they came from, and since when (unix
-    /// seconds). The text waits in `pending.ini`.
+    /// Older editors stored these beside an unowned pending.ini. They cannot identify
+    /// the game folder. New waiting bindings carry their own label and destination.
     pub pending_label: String,
     pub pending_since: u64,
 }
@@ -45,6 +49,8 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             game_folder: String::new(),
+            language: crate::i18n::Language::English,
+            dvorak_diagram: false,
             verify_swap: true,
             auto_rollback: true,
             backups_keep: 60,
@@ -77,7 +83,9 @@ impl Settings {
             let Some((k, v)) = line.split_once('=') else { continue };
             let (k, v) = (k.trim(), v.trim());
             match k {
+                "language" => s.language = crate::i18n::Language::from_tag(v),
                 "game_folder" => s.game_folder = v.to_string(),
+                "dvorak_diagram" => s.dvorak_diagram = on(v).unwrap_or(s.dvorak_diagram),
                 "verify_swap" => s.verify_swap = on(v).unwrap_or(s.verify_swap),
                 "auto_rollback" => s.auto_rollback = on(v).unwrap_or(s.auto_rollback),
                 "backups_keep" => s.backups_keep = v.parse::<usize>().map(|n| n.clamp(5, 500)).unwrap_or(s.backups_keep),
@@ -96,9 +104,11 @@ impl Settings {
         let b = |v: bool| if v { "on" } else { "off" };
         format!(
             "# truekeys app settings (the app rewrites this file)\n\
-             game_folder = {}\nverify_swap = {}\nauto_rollback = {}\nbackups_keep = {}\n\
+             game_folder = {}\nlanguage = {}\ndvorak_diagram = {}\nverify_swap = {}\nauto_rollback = {}\nbackups_keep = {}\n\
              cycle_hotkey = {}\npanic_hotkey = {}\nactive_profile = {}\npending_label = {}\npending_since = {}\n",
             self.game_folder,
+            self.language.tag(),
+            b(self.dvorak_diagram),
             b(self.verify_swap),
             b(self.auto_rollback),
             self.backups_keep,
@@ -117,6 +127,30 @@ impl Settings {
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
         atomic_write(&dir.join("settings.ini"), self.text().as_bytes())
+    }
+
+    /// A background preset switch must not put back another window's old
+    /// folder, profile or preferences. Only change the selection we observed.
+    pub fn save_selection(&self, dir: &Path, previous: &Self) -> std::io::Result<()> {
+        let path = dir.join("settings.ini");
+        let before = match super::files::read_checked(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return self.save(dir),
+            Err(e) => return Err(e),
+        };
+        let changed = || std::io::Error::other(crate::i18n::tr("Another window changed the app settings."));
+        let mut current = Self::parse(&before);
+        if current.game_folder != previous.game_folder
+            || (self.game_folder == previous.game_folder && current.active_profile != previous.active_profile)
+        {
+            return Err(changed());
+        }
+        current.game_folder.clone_from(&self.game_folder);
+        current.active_profile.clone_from(&self.active_profile);
+        super::files::atomic_write_if(&path, current.text().as_bytes(), || {
+            if super::files::read_checked(&path)? != before { return Err(changed()); }
+            Ok(())
+        })
     }
 
     /// truekeys.ini in the game folder (None without a folder).
@@ -141,6 +175,50 @@ mod tests {
             let exe = std::env::current_exe().unwrap();
             assert_eq!(data_dir(), exe.parent().unwrap().join("truekeys-data"));
         }
+    }
+
+    #[test]
+    fn dvorak_is_only_a_display_preference() {
+        assert!(!Settings::parse("").dvorak_diagram);
+        assert!(!Settings::parse("dvorak_diagram = invalid").dvorak_diagram);
+        let s = Settings::parse("dvorak_diagram = on");
+        assert!(s.dvorak_diagram);
+        assert_eq!(Settings::parse(&s.text()), s);
+        assert!(!crate::editor::default_ini().contains("dvorak_diagram"));
+    }
+
+    #[test]
+    fn language_is_an_app_preference_with_an_english_fallback() {
+        use crate::i18n::Language::*;
+        assert_eq!(Settings::default().language, English);
+        assert_eq!(Settings::parse("language = unknown").language, English);
+        let s = Settings::parse("language = zh-CN");
+        assert_eq!(s.language, SimplifiedChinese);
+        assert_eq!(Settings::parse(&s.text()), s);
+        let pt = Settings::parse("language = pt-br");
+        assert_eq!(pt.language, BrazilianPortuguese);
+        assert_eq!(Settings::parse(&pt.text()), pt);
+        assert!(!crate::editor::default_ini().contains("language ="));
+    }
+
+    #[test]
+    fn changing_the_active_preset_keeps_other_windows_preferences_and_newer_selection() {
+        let dir = std::env::temp_dir().join(format!("truekeys-selection-{}", std::process::id()));
+        let previous = Settings { game_folder: "A".into(), ..Default::default() };
+        let next = Settings { active_profile: "new".into(), ..previous.clone() };
+        let mut current = Settings { dvorak_diagram: true, ..previous.clone() };
+        current.save(&dir).unwrap();
+        next.save_selection(&dir, &previous).unwrap();
+        current.active_profile = "new".into();
+        assert_eq!(Settings::load(&dir), current);
+        for folder in ["A", "B"] {
+            current.game_folder = folder.into();
+            current.active_profile = "other".into();
+            current.save(&dir).unwrap();
+            assert!(next.save_selection(&dir, &previous).is_err());
+            assert_eq!(Settings::load(&dir), current);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

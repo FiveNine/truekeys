@@ -76,10 +76,21 @@ jobs:
         env:
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: link.exe
         run: cargo build --release --target x86_64-pc-windows-msvc
+      # Package the exact stand-in used to build the Windows installer above.
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer-linux
+          path: installer/target/x86_64-unknown-linux-gnu/release
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Package both installers
+        run: python tools/package_release.py
       - uses: actions/upload-artifact@v4
         with:
-          name: installer-windows
-          path: installer/target/x86_64-pc-windows-msvc/release/truekeys.exe
+          name: installers
+          path: out/release
+          if-no-files-found: error
 
   release:
     # A version tag (v0.2.0 ...) publishes both installers as a release.
@@ -91,11 +102,15 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
+          name: installers
           path: artifacts
       - name: Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            artifacts/installer-windows/truekeys.exe
-            artifacts/installer-linux/truekeys
+            artifacts/truekeys-*-windows.zip
+            artifacts/truekeys
+            artifacts/LICENSE.txt
+            artifacts/THIRD-PARTY.txt
+          fail_on_unmatched_files: true
           generate_release_notes: true

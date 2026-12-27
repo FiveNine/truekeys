@@ -8,6 +8,7 @@
 //! the current default truekeys.ini.
 
 /// What a binding is for; it picks the keycap's colour.
+use crate::i18n::tr;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Category {
     Move,
@@ -24,13 +25,13 @@ impl Category {
 
     pub fn name(self) -> &'static str {
         match self {
-            Category::Move => "Movement",
-            Category::Action => "Actions",
-            Category::Combat => "Combat",
-            Category::Vehicle => "Vehicle",
-            Category::Camera => "Camera and HUD",
-            Category::Menu => "Menus and UI",
-            Category::Other => "Other",
+            Category::Move => tr("Movement"),
+            Category::Action => tr("Actions"),
+            Category::Combat => tr("Combat"),
+            Category::Vehicle => tr("Vehicle"),
+            Category::Camera => tr("Camera and HUD"),
+            Category::Menu => tr("Menus and UI"),
+            Category::Other => tr("Other"),
         }
     }
 
@@ -68,6 +69,11 @@ impl ControlDef {
     pub fn label(&self) -> String {
         prettify(self.words[0])
     }
+
+    /// Enter and exit share an editable control, but the active action decides the label.
+    pub(super) fn label_for(&self, action: &str) -> String {
+        if action == "VEH_EXIT" { prettify(action) } else { self.label() }
+    }
 }
 
 use Category::*;
@@ -77,12 +83,15 @@ pub static CONTROLS: &[ControlDef] = &[
     c("jump", Move, &["JUMP"], Some("foot")),
     c("crouch", Move, &["DUCK", "DIVE"], None),
     c("rest", Action, &["DYNAMIC_REST_SCENARIO"], None),
-    c("sprint", Move, &["SPRINT", "VEH_PUSHBIKE_SPRINT_ALT"], None),
+    // They share a default key, but each page can reset only its own sprint.
+    c("sprint", Move, &["SPRINT"], None),
+    c("pushbike_sprint", Move, &["VEH_PUSHBIKE_SPRINT_ALT"], None),
     c("enter_exit", Vehicle, &["ENTER", "QUICK_SWAP_WEAPON", "PARACHUTE_DETACH", "VEH_EXIT"], Some("foot")),
     c("interact", Action, &["CONTEXT", "CONTEXT_Y", "LOOT", "TALK", "INTERACT_LOCKON_Y", "DYNAMIC_SCENARIO"], Some("foot")),
     c("pickup", Action, &["PICKUP"], None),
     c("cover", Action, &["COVER"], None),
-    c("reload", Combat, &["RELOAD", "MELEE_FIRE", "MELEE_FIRE_HOLD_ON", "MELEE_GRAPPLE", "MELEE_GRAPPLE_HOLD_ON", "MELEE_GRAPPLE_AUTO_GRAB", "MELEE_GRAPPLE_RELEASE"], None),
+    c("reload", Combat, &["RELOAD", "MELEE_FIRE", "MELEE_FIRE_HOLD_ON", "MELEE_GRAPPLE", "MELEE_GRAPPLE_HOLD_ON", "MELEE_GRAPPLE_AUTO_GRAB"], None),
+    c("grapple_release", Combat, &["MELEE_GRAPPLE_RELEASE"], None),
     c("wheel", Combat, &["OPEN_WHEEL_MENU", "ID_34B"], None),
     c("throw", Combat, &["QUICK_THROW", "QUICK_THROW_AIM"], None),
     c("detonate", Combat, &["DETONATE"], None),
@@ -151,20 +160,20 @@ pub fn control_by_id(id: &str) -> Option<&'static ControlDef> {
 /// The readable name and category of a `@GROUP` used in a section.
 pub fn group_label(word: &str) -> Option<(&'static str, Category)> {
     Some(match word.to_ascii_uppercase().as_str() {
-        "@LS_UP" => ("Move forward", Move),
-        "@LS_DOWN" => ("Move backward", Move),
-        "@LS_LEFT" => ("Move left", Move),
-        "@LS_RIGHT" => ("Move right", Move),
-        "@STEER_LEFT" => ("Steer left", Vehicle),
-        "@STEER_RIGHT" => ("Steer right", Vehicle),
-        "@PITCH_DOWN" => ("Aircraft pitch down", Vehicle),
-        "@PITCH_UP" => ("Aircraft pitch up", Vehicle),
-        "@ROLL_LEFT" => ("Aircraft roll left", Vehicle),
-        "@ROLL_RIGHT" => ("Aircraft roll right", Vehicle),
-        "@LEAN_FORWARD" => ("Lean forward", Vehicle),
-        "@LEAN_BACK" => ("Lean back", Vehicle),
-        "@ACCEPT" => ("Accept", Menu),
-        "@BACK" => ("Back", Menu),
+        "@LS_UP" => (tr("Move forward"), Move),
+        "@LS_DOWN" => (tr("Move backward"), Move),
+        "@LS_LEFT" => (tr("Move left"), Move),
+        "@LS_RIGHT" => (tr("Move right"), Move),
+        "@STEER_LEFT" => (tr("Steer left"), Vehicle),
+        "@STEER_RIGHT" => (tr("Steer right"), Vehicle),
+        "@PITCH_DOWN" => (tr("Aircraft pitch down"), Vehicle),
+        "@PITCH_UP" => (tr("Aircraft pitch up"), Vehicle),
+        "@ROLL_LEFT" => (tr("Aircraft roll left"), Vehicle),
+        "@ROLL_RIGHT" => (tr("Aircraft roll right"), Vehicle),
+        "@LEAN_FORWARD" => (tr("Lean forward"), Vehicle),
+        "@LEAN_BACK" => (tr("Lean back"), Vehicle),
+        "@ACCEPT" => (tr("Accept"), Menu),
+        "@BACK" => (tr("Back"), Menu),
         _ => return None,
     })
 }
@@ -191,7 +200,7 @@ pub fn prettify_raw(word: &str) -> String {
         }
     }
     if let Some(hex) = w.strip_prefix("ID_").filter(|h| !h.is_empty() && h.bytes().all(|c| c.is_ascii_hexdigit())) {
-        return format!("Unnamed action {}", hex.to_ascii_uppercase());
+        return tr_format!("Unnamed action {}", hex.to_ascii_uppercase());
     }
     let s = w.to_ascii_lowercase().replace('_', " ");
     let s = s.trim();

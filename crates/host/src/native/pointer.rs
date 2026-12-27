@@ -21,6 +21,7 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicUsiz
 use super::os::{self, Library, WRITE};
 
 static FOCUS: AtomicBool = AtomicBool::new(false);
+static FOCUS_LOST: AtomicBool = AtomicBool::new(false);
 /// Held buttons: bit 0 left, 1 right, 2 middle, 3 back, 4 forward.
 static BUTTONS: AtomicU32 = AtomicU32::new(0);
 /// Wheel units (120 a notch, + away from the user), as WM_MOUSEWHEEL counts them.
@@ -98,7 +99,19 @@ fn wheel(units: i32) {
 fn set_focus(on: bool) {
     if FOCUS.swap(on, Relaxed) && !on {
         BUTTONS.store(0, Relaxed);
+        crate::os::take_presses();
+        WHEEL.store(0, Relaxed);
+        for axis in &MOVED {
+            axis.store(0, Relaxed);
+        }
+        FOCUS_LOST.store(true, Relaxed);
     }
+}
+
+/// A single poll can deliver both leave and enter. The controls still need
+/// to break the previous frame's mouse wake interval before adding new input.
+pub fn take_focus_loss() -> bool {
+    FOCUS_LOST.swap(false, Relaxed)
 }
 
 enum Source {
@@ -801,13 +814,30 @@ mod tests {
             m.on_pointer(5, &[]);
         }
         assert_eq!(take_wheel(), -120);
-        // Losing the focus lets the buttons go.
+        // A compositor can report blur and refocus in one poll. Drop clicks,
+        // detents and fractional movement that were still waiting for a frame.
+        moved(41 * 256 + 128, -32 * 256 - 128);
+        m.on_pointer(9, &[0, 120]);
+        m.on_pointer(5, &[]);
         set_focus(false);
         set_focus(true);
         assert_eq!(button_down(6), Some(false));
+        assert!(take_focus_loss());
+        assert!(!take_focus_loss());
+        moved(128, -128);
+        assert_eq!((crate::os::take_presses(), take_wheel(), take_motion()), (0, 0, (0, 0)));
+
+        // Keep events following the new focus, even within that same poll.
+        m.on_pointer(3, &[0, 0, 0x110, 1]);
+        m.on_pointer(9, &[0, neg(120)]);
+        m.on_pointer(5, &[]);
+        moved(256, -256);
+        assert_eq!((crate::os::take_presses(), take_wheel(), take_motion()), (1 << 1, 120, (1, -1)));
         set_focus(false);
     }
 
+    // This test calls os::read_memory, which issues Linux system calls directly.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_display_is_known_by_its_own_fields() {
         #[repr(C)]

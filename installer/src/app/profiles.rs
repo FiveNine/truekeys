@@ -2,6 +2,7 @@
 //! optional global hotkey. `profiles/index.txt` lists them in order (one per line: id, colour,
 //! hotkey, name, separated by tabs); each one's text is `profiles/<id>.ini`.
 
+use crate::i18n::tr;
 use std::path::{Path, PathBuf};
 
 use super::files::{atomic_write, read_text};
@@ -53,6 +54,32 @@ fn new_id(taken: &[Profile]) -> String {
     }
 }
 
+/// The personal preset as it was before the editor started saving.
+pub struct Update {
+    path: PathBuf,
+    before: String,
+}
+
+impl Update {
+    /// Applying a preset can adjust just the installation's VODKA flag.
+    pub fn matches(&self, saved: &str) -> bool {
+        if self.before == saved {
+            return true;
+        }
+        let on = crate::vodka::ini_on(saved);
+        on != crate::vodka::ini_on(&self.before) && crate::vodka::set_ini(&self.before, on) == saved
+    }
+
+    pub fn write(&self, text: &str) -> std::io::Result<()> {
+        super::files::atomic_write_if(&self.path, text.as_bytes(), || {
+            if super::files::read_checked(&self.path)? != self.before {
+                return Err(std::io::Error::other(tr("The preset changed outside the app.")));
+            }
+            Ok(())
+        })
+    }
+}
+
 impl Profiles {
     pub fn load(data_dir: &Path) -> Profiles {
         let dir = data_dir.join("profiles");
@@ -84,14 +111,14 @@ impl Profiles {
 
     pub fn text(&self, id: &str) -> Option<String> {
         self.get(id)?;
-        read_text(&self.file_of(id))
+        super::files::read_checked(&self.file_of(id)).ok()
     }
 
     /// A new profile at the end of the list.
     pub fn create(&mut self, name: &str, text: &str) -> std::io::Result<Profile> {
         let p = Profile {
             id: new_id(&self.list),
-            name: Some(clean(name, 60)).filter(|n| !n.is_empty()).unwrap_or_else(|| "Untitled".into()),
+            name: Some(clean(name, 60)).filter(|n| !n.is_empty()).unwrap_or_else(|| tr("Untitled").into()),
             color: COLORS[self.list.len() % COLORS.len()],
             hotkey: String::new(),
         };
@@ -102,11 +129,8 @@ impl Profiles {
         Ok(p)
     }
 
-    pub fn write_text(&mut self, id: &str, text: &str) -> std::io::Result<()> {
-        if self.get(id).is_none() {
-            return Err(std::io::Error::other("no such profile"));
-        }
-        atomic_write(&self.file_of(id), text.as_bytes())
+    pub fn update(&self, id: &str) -> Option<Update> {
+        Some(Update { path: self.file_of(id), before: self.text(id)? })
     }
 
     pub fn rename(&mut self, id: &str, name: &str) -> std::io::Result<()> {
@@ -183,5 +207,15 @@ mod tests {
         again.remove(&b.id).unwrap();
         assert_eq!(Profiles::load(&d).list.len(), 1);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_malformed_preset_cannot_be_applied_as_replacement_characters() {
+        let d = std::env::temp_dir().join(format!("truekeys-invalid-preset-{}", std::process::id()));
+        let mut profiles = Profiles::load(&d);
+        let p = profiles.create("Driving", "[foot]\nW = MOVE_UD\n").unwrap();
+        std::fs::write(profiles.file_of(&p.id), b"[foot]\nW = \xff\n").unwrap();
+        assert!(profiles.text(&p.id).is_none());
+        let _ = std::fs::remove_dir_all(d);
     }
 }

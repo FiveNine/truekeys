@@ -19,6 +19,7 @@ take what it looks icons up by: the class names (`platform_xbsx.input_icons.Main
     it (Kenney's PlayStation Series set);
   - `Main_Button_<5000 + N>`: the left-stick pictures with Z Q S D on them instead of W A S D,
     for a player who walks with those (AZERTY), which the runtime swaps the game's numbers for;
+  - `Main_Button_<6000 + N>` for US Dvorak multi-direction prompts (comma, A, O, E).
   - extra pictures, `Main_Button_2000`...: a prompt standing for more than one key (the scroll
     wheel);
   - the keycaps, `Main_Button_<1000 + i>` for keycap i of assets/keycaps/glyphs.bin (Kenney keyboard &
@@ -95,6 +96,10 @@ ZQSD_BASE = 5000
 WALK_LETTERS = {12: ['W'], 13: ['S'], 14: ['A'], 15: ['D'], 17: ['W', 'ASD'], 18: ['W', 'S'], 19: ['A', 'D'],
                 20: ['W', 'ASD'], 58: ['W', 'ASD']}
 ZQSD = {'W': 'Z', 'A': 'Q'}
+# Single directions already use the player's ordinary keycaps.
+DVORAK_BASE = 6000
+DVORAK = {'W': 'Comma', 'S': 'O', 'D': 'E'}
+DVORAK_STICKS = [n for n, rows in WALK_LETTERS.items() if len(''.join(rows)) > 1]
 # Every icon number the game's library has (Main's statics), in order.
 GAME_ICONS = sorted(list(PAD) + STICKS)
 
@@ -292,6 +297,10 @@ def relabel(im, n, swaps, keycaps_dir):
                         px[x, y] = (255, 255, 255, 255)
             m = letter_mask(Image.open(os.path.join(keycaps_dir, swaps[name] + '.png')))
             h = y1 - y0
+            if swaps[name] == 'Comma':
+                # The comma sits below the centre and is smaller than an upper-case letter.
+                y0 += round(h * 0.65)
+                h = max(1, round(h * 0.6))
             w = max(1, round(m.width * h / m.height))
             m = m.resize((w, h), Image.LANCZOS)
             cx = (x0 + x1) // 2
@@ -353,6 +362,9 @@ def pictures(glyphs, pack):
         out.append((n, fit(bigger(solid(img))), f'Kenney Keyboard & Mouse {name}'))
     for i, name in enumerate(glyph_order(glyphs)):
         out.append((KEYCAP_BASE + i, fit(Image.open(os.path.join(glyphs, f'{name}.png'))), f'keycap {name}'))
+    for n in DVORAK_STICKS:
+        img = relabel(Image.open(os.path.join(glyphs, 'sticks', f'{n}.png')), n, DVORAK, glyphs)
+        out.append((DVORAK_BASE + n, fit(img), f'stick (keyboard & mouse) sticks/{n}.png, Dvorak'))
     return sorted(out, key=lambda e: e[0])
 
 
@@ -690,9 +702,9 @@ def main():
         sheet.alpha_composite(img, ((i % 16) * 68 + 2, (i // 16) * 68 + 2))
     sheet.save(os.path.join(a.out, 'input_icons_truekeys.png'))
     print(f'{path}: {len(data)} bytes, {len(pics)} icon classes ({len(PAD)} pad, {len(STICKS)} stick, '
-          f'{len(pics) - len(PAD) - 3 * len(STICKS) - len(PLAYSTATION) - len(EXTRA) - len(WALK_LETTERS)} keycaps, '
+          f'{len(pics) - len(PAD) - 3 * len(STICKS) - len(PLAYSTATION) - len(EXTRA) - len(WALK_LETTERS) - len(DVORAK_STICKS)} keycaps, '
           f'{len(EXTRA)} extra, {2 * len(PAD_STICKS) + len(PLAYSTATION)} for a controller in use, '
-          f'{len(WALK_LETTERS)} Z Q S D sticks)')
+          f'{len(WALK_LETTERS)} Z Q S D sticks, {len(DVORAK_STICKS)} Dvorak sticks)')
 
 
 if __name__ == '__main__':

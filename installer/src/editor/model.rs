@@ -4,6 +4,8 @@
 //! Ported from ClearW0lf's truekeys editor (GPL-3.0-or-later, used here under GPL-3.0), updated for
 //! the current default truekeys.ini and the parser's full word syntax (short:, hold:).
 
+use crate::i18n::tr;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::doc::{Doc, Info, Parent};
@@ -17,7 +19,7 @@ pub struct State {
     pub label: &'static str,
     /// The sidebar group: "On foot", "Vehicles" or "Menus".
     pub group: &'static str,
-    /// The sections asked first to last (each followed by its parents).
+    /// Active overlays in priority order, then the base section (only its parents apply).
     pub sections: &'static [&'static str],
     /// Which kinds of [native] actions count as this state.
     pub classes: &'static [&'static str],
@@ -44,7 +46,7 @@ pub static STATES: &[State] = &[
     st("foot", "On foot", "On foot", &["foot"], &["foot"], Some("The base layer for aiming and parachuting too."), false),
     st("aim", "Aiming", "On foot", &["aim", "foot"], &["foot"], Some("While the aim key (right mouse) is held on foot. Keys not set here act as on foot."), false),
     st("melee", "No gun in hand", "On foot", &["melee", "foot"], &["foot"], Some("On foot while no firearm is in hand (unarmed, a melee weapon, a throwable): left click punches or swings. With a gun out it only shoots. Keys not set here act as on foot."), false),
-    st("wheel", "Weapon wheel", "On foot", &["wheel"], &["wheel"], Some("While the weapon wheel key is held."), false),
+    st("wheel", "Weapon wheel", "On foot", &["wheel", "foot"], &["wheel"], Some("While the weapon wheel key is held."), false),
     st("parachute", "Parachute", "On foot", &["foot"], &["parachute"], Some("Movement comes from the on-foot section; the parachute actions are native keys."), false),
     st("lockpick", "Lockpicking", "On foot", &["foot"], &["lockpick"], Some("Minigames: W A S D is the left stick and the mouse the right one."), false),
     st("pool_cue", "Pool: aiming the cue", "On foot", &["pool_cue", "foot"], &["foot"], Some("At the pool table while adjusting the cue: the mouse moves the point it hits."), false),
@@ -56,16 +58,59 @@ pub static STATES: &[State] = &[
     st("heli", "Helicopter", "Vehicles", &["heli"], &["vehicle", "air"], None, false),
     st("plane", "Plane", "Vehicles", &["plane"], &["vehicle", "air"], None, false),
     st("passenger", "Passenger", "Vehicles", &["passenger"], &["vehicle"], None, false),
-    st("radio", "Radio menu", "Vehicles", &["radio"], &["wheel"], Some("While the vehicle / radio menu is open; keys not set here keep driving."), false),
-    st("radio_tabs", "Radio rail", "Vehicles", &["radio_tabs", "radio"], &["wheel"], Some("In the radio menu with right mouse held: the wheel moves the left rail."), false),
-    st("radio_episodes", "Radio episodes", "Vehicles", &["radio_episodes", "radio"], &["wheel"], Some("The radio's On Demand episode list."), false),
+    st("radio", "Radio menu", "Vehicles", &["radio", "vehicle"], &["wheel"], Some("While the vehicle / radio menu is open; keys not set here keep driving."), false),
+    st("radio_tabs", "Radio rail", "Vehicles", &["radio_tabs", "radio", "vehicle"], &["wheel"], Some("In the radio menu with right mouse held: the wheel moves the left rail."), false),
+    st("radio_episodes", "Radio episodes", "Vehicles", &["radio_episodes", "radio", "vehicle"], &["wheel"], Some("The radio's On Demand episode list."), false),
     st("talk", "Talking", "Vehicles", &["talk", "car"], &["vehicle"], Some("While E is held in a vehicle next to someone: greet or taunt them."), false),
     st("menu", "Menus", "Menus", &["menu"], &["menu"], Some("Pause menu, cutscenes, shops. These keep the usual PC extras (Esc, Backspace, right click = back)."), true),
+    st("photo", "Photo Studio", "Menus", &["photo", "menu"], &["menu"], Some("Rotate the subject or adjust the lamp with the look keys. The secondary menu tab keys control zoom."), true),
     st("map", "Map", "Menus", &["map", "menu"], &["menu"], Some("While the world map is open; keys not set here fall through to the menus."), true),
 ];
 
 pub fn state(id: &str) -> Option<&'static State> {
     STATES.iter().find(|s| s.id == id)
+}
+
+impl State {
+    // The runtime inserts a real [minigame] layer in front of the base chain when lockpicking.
+    // The shipped file has no such layer; in that case edits belong in [foot].
+    pub fn edit_section(&self, m: &Model) -> &'static str {
+        if self.id == "lockpick" && m.section("minigame").is_some() { "minigame" } else { self.sections[0] }
+    }
+    pub fn section_order(&self, m: &Model) -> Vec<String> {
+        self.order_with_base(m, self).0
+    }
+
+    /// Only the base walks its parent chain. Return the order and where that chain starts.
+    fn order_with_base(&self, m: &Model, base_state: &State) -> (Vec<String>, usize) {
+        let (_, layers) = self.sections.split_last().unwrap();
+        let &base = base_state.sections.last().unwrap();
+        let mut order = Vec::new();
+        if self.id == "lockpick" && m.section("minigame").is_some() {
+            order.push("minigame".to_owned());
+        }
+        order.extend(layers.iter().filter(|s| m.section(s).is_some()).map(|s| (*s).to_owned()));
+        let layer_count = order.len();
+        let base = m.section(base)
+            .or_else(|| if base_state.group == "Vehicles" { m.section("vehicle") } else { None })
+            .or_else(|| if base != "menu" { m.section("common") } else { None });
+        if let Some(base) = base {
+            for name in m.chain_of(&base.name) {
+                if m.section(&name).is_some() && !order.contains(&name) {
+                    order.push(name);
+                }
+            }
+        }
+        (order, layer_count)
+    }
+
+    /// Lookup before filtering the editor display. Even an empty binding masks its parent.
+    pub fn effective_bind<'a>(&self, m: &'a Model, key: &str) -> Option<&'a SectionBind> {
+        self.section_order(m).iter().find_map(|name| {
+            m.section(name)?.binds.iter().rev().find(|b| b.key == key)
+        })
+    }
+
 }
 
 /// The kind a section's own lines count as, when their actions don't say.
@@ -74,7 +119,7 @@ fn section_default_class(name: &str, chain: &[String]) -> &'static str {
         "*"
     } else if chain.iter().any(|c| c == "vehicle") || name == "vehicle" {
         "vehicle"
-    } else if name == "menu" || name == "map" {
+    } else if matches!(name, "menu" | "map" | "photo") {
         "menu"
     } else if matches!(name, "wheel" | "radio" | "radio_episodes" | "radio_tabs" | "talk") {
         "wheel"
@@ -128,24 +173,24 @@ pub fn check_word(word: &str, groups: &BTreeMap<String, Group>) -> Option<String
     let combines = |w: &str| w.starts_with("tap") || w.starts_with("short") || w.starts_with("hold:") || w.starts_with("toggle:");
     if let Some(w) = word.strip_prefix("toggle:") {
         if combines(w) {
-            return Some(format!("toggle: does not combine with tap:/short:/hold: ({word})"));
+            return Some(tr_format!("toggle: does not combine with tap:/short:/hold: ({word})", word = word));
         }
         return check_word(w, groups);
     }
     if let Some(step) = word.strip_prefix("level:") {
         let ok = step.trim_start_matches('+').parse::<f32>().ok().is_some_and(|d| d.is_finite() && d != 0.0 && d.abs() <= 1.0);
-        return (!ok).then(|| format!("bad level step in {word} (level:+0.05 or level:-0.05)"));
+        return (!ok).then(|| tr_format!("bad level step in {word} (level:+0.05 or level:-0.05)", word = word));
     }
     if let Some(w) = word.strip_prefix("weapon:") {
         let ok = matches!(w.to_ascii_lowercase().as_str(), "next" | "prev") || w.parse::<u8>().is_ok_and(|n| (1..=9).contains(&n));
-        return (!ok).then(|| format!("bad weapon target {word} (weapon:1 to weapon:9, weapon:next, weapon:prev)"));
+        return (!ok).then(|| tr_format!("bad weapon target {word} (weapon:1 to weapon:9, weapon:next, weapon:prev)", word = word));
     }
     if let Some(name) = word.strip_prefix("layer:") {
         let ok = !name.is_empty() && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-');
-        return (!ok).then(|| format!("bad layer name in {word}"));
+        return (!ok).then(|| tr_format!("bad layer name in {word}", word = word));
     }
     let window = |times: &str, kind: &str| -> Option<String> {
-        let bad = || Some(format!("bad {kind} times in {word} ({kind}(from-to): in ms, from < to)"));
+        let bad = || Some(tr_format!("bad {kind} times in {word} ({kind}(from-to): in ms, from < to)", kind = kind, word = word));
         let Some((a, b)) = times.split_once('-') else { return bad() };
         match (a.trim().parse::<u32>(), b.trim().parse::<u32>()) {
             (Ok(a), Ok(b)) if a < b => None,
@@ -166,26 +211,26 @@ pub fn check_word(word: &str, groups: &BTreeMap<String, Group>) -> Option<String
         w
     } else if let Some(w) = word.strip_prefix("hold:") {
         if combines(w) {
-            return Some(format!("hold: does not combine with tap:/short:/toggle: ({word})"));
+            return Some(tr_format!("hold: does not combine with tap:/short:/toggle: ({word})", word = word));
         }
         w
     } else {
         word
     };
     if let Some(g) = w.strip_prefix('@') {
-        return (!groups.contains_key(&g.to_ascii_uppercase())).then(|| format!("unknown group @{g}"));
+        return (!groups.contains_key(&g.to_ascii_uppercase())).then(|| tr_format!("unknown group @{g}", g = g));
     }
     if let Some(k) = w.strip_prefix("key:") {
-        return canon_key(k).is_none().then(|| format!("unknown key {k}"));
+        return canon_key(k).is_none().then(|| tr_format!("unknown key {k}", k = k));
     }
     if let Some(p) = w.strip_prefix("pad:") {
-        return (!PAD.iter().any(|x| x.eq_ignore_ascii_case(p))).then(|| format!("unknown pad input {p}"));
+        return (!PAD.iter().any(|x| x.eq_ignore_ascii_case(p))).then(|| tr_format!("unknown pad input {p}", p = p));
     }
     let name = match w.split_once('*') {
         Some((n, "level")) => n,
         Some((n, v)) => {
             if v.parse::<f32>().is_err() {
-                return Some(format!("bad value in {word}"));
+                return Some(tr_format!("bad value in {word}", word = word));
             }
             n
         }
@@ -193,9 +238,9 @@ pub fn check_word(word: &str, groups: &BTreeMap<String, Group>) -> Option<String
     };
     let name = name.strip_prefix("INPUT_").unwrap_or(name);
     if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
-        return Some(format!("bad action name {word}"));
+        return Some(tr_format!("bad action name {word}", word = word));
     }
-    unknown_action(name).then(|| format!("unknown action {name}"))
+    unknown_action(name).then(|| tr_format!("unknown action {name}", name = name))
 }
 
 /// A name the game's action table doesn't have (`ID_<hex>` is any index).
@@ -303,7 +348,7 @@ impl Model {
         let first = secs.first().map_or(doc.lines.len(), |s| s.header);
         for (i, l) in doc.lines[..first].iter().enumerate() {
             if matches!(l.info, Info::Bind(_) | Info::Other(_)) {
-                m.issues.push((i, format!("line {}: binding outside a section (the game skips this line)", i + 1)));
+                m.issues.push((i, tr_format!("line {}: binding outside a section (the game skips this line)", i + 1)));
             }
         }
         let mut generated = false;
@@ -313,7 +358,7 @@ impl Model {
                     if let Info::Bind(b) = &doc.lines[i].info {
                         for w in &b.words {
                             if let Some(e) = check_word(w, &m.groups) {
-                                m.issues.push((i, format!("line {}: {e} (the game skips this word)", i + 1)));
+                                m.issues.push((i, tr_format!("line {}: {e} (the game skips this word)", i + 1, e = e)));
                             }
                         }
                     }
@@ -344,7 +389,7 @@ impl Model {
                 prev_comment = false;
                 let b = match info {
                     Info::Other(_) => {
-                        m.issues.push((i, format!("line {}: expected \"key = targets\" (the game skips this line)", i + 1)));
+                        m.issues.push((i, tr_format!("line {}: expected \"key = targets\" (the game skips this line)", i + 1)));
                         continue;
                     }
                     Info::Bind(b) => b,
@@ -359,7 +404,7 @@ impl Model {
                     continue;
                 }
                 let Some(key) = canon_key(&b.key) else {
-                    m.issues.push((i, format!("line {}: unknown key \"{}\" (the game skips this line)", i + 1, b.key)));
+                    m.issues.push((i, tr_format!("line {}: unknown key \"{}\" (the game skips this line)", i + 1, b.key)));
                     continue;
                 };
                 m.keys_seen.insert(key.clone());
@@ -367,7 +412,7 @@ impl Model {
                     // the parser takes any word here; an unknown one just isn't in the game's table
                     for w in &b.words {
                         if unknown_action(w) {
-                            m.issues.push((i, format!("line {}: unknown action {w} (the game skips this word)", i + 1)));
+                            m.issues.push((i, tr_format!("line {}: unknown action {w} (the game skips this word)", i + 1, w = w)));
                         }
                     }
                     m.native.push(NativeBind { idx: i, key, words: b.words.clone(), ctx, generated, comment: b.comment.clone() });
@@ -375,7 +420,7 @@ impl Model {
                 }
                 for w in &b.words {
                     if let Some(e) = check_word(w, &m.groups) {
-                        m.issues.push((i, format!("line {}: {e} (the game skips this word)", i + 1)));
+                        m.issues.push((i, tr_format!("line {}: {e} (the game skips this word)", i + 1, e = e)));
                     }
                 }
                 let sec = m.section_mut_or_new(&s.name, &s.parent, s.header);
@@ -389,7 +434,7 @@ impl Model {
         for s in &m.sections {
             if let Parent::Named(p) = &s.parent {
                 if !m.sections.iter().any(|o| &o.name == p) {
-                    m.issues.push((s.header, format!("line {}: [{}]: parent [{p}] does not exist", s.header + 1, s.name)));
+                    m.issues.push((s.header, tr_format!("line {}: [{}]: parent [{p}] does not exist", s.header + 1, s.name, p = p)));
                 }
             }
         }
@@ -546,7 +591,10 @@ fn native_parts(nb: &NativeBind, classes: &[&str]) -> Vec<(String, Option<&'stat
     let mut out: Vec<(String, Option<&'static super::labels::ControlDef>, Vec<String>)> = Vec::new();
     for w in &nb.words {
         let Some(name) = action_of(w) else { continue };
-        if !classes.contains(&class_in(&name, nb.ctx)) {
+        // MAP is listed under on-foot actions but also opens the map in
+        // vehicles. Follow the user's binding and keep vehicle reset visible.
+        let vehicle_map = name == "MAP" && classes.contains(&"vehicle");
+        if !vehicle_map && !classes.contains(&class_in(&name, nb.ctx)) {
             continue;
         }
         let def = control_of_word(&name);
@@ -577,15 +625,25 @@ pub fn category_of_word(a: &str) -> Category {
     }
 }
 
-/// The named control a key's [native] lines carry in a state (for an alias's label), if any.
-fn native_control_on(model: &Model, key: &str, classes: &[&str]) -> Option<&'static super::labels::ControlDef> {
-    model.native.iter().filter(|n| n.key == key && !n.generated).flat_map(|n| native_parts(n, classes)).find_map(|p| p.1)
+/// Resolve an alias from the same state-filtered actions used on the target key.
+fn native_control_on(model: &Model, key: &str, classes: &[&str]) -> Option<(String, Category)> {
+    model.native.iter().filter(|n| n.key == key && !n.generated).flat_map(|n| native_parts(n, classes))
+        .find_map(|(_, def, words)| {
+            let d = def?;
+            let first = action_of(words.first()?)?;
+            Some((d.label_for(&first), d.cat))
+        })
 }
 
 /// A short readable label and category for a section line.
 pub fn describe_section(model: &Model, words: &[String], state: Option<&State>) -> (String, Category) {
+    let classes: &[&str] = state.map_or(&["foot", "vehicle", "menu", "wheel"], |s| s.classes);
+    describe_section_for(model, words, classes)
+}
+
+fn describe_section_for(model: &Model, words: &[String], classes: &[&str]) -> (String, Category) {
     if words.is_empty() {
-        return ("Unbound here".into(), Category::Other);
+        return (tr("Unbound here").into(), Category::Other);
     }
     let first = strip_timing(&words[0]);
     if let Some((l, c)) = group_label(first) {
@@ -594,25 +652,25 @@ pub fn describe_section(model: &Model, words: &[String], state: Option<&State>) 
     // layers
     if let Some(layer) = words.iter().find_map(|w| strip_timing(w).strip_prefix("layer:")) {
         let label = match layer.to_ascii_lowercase().as_str() {
-            "radio" => "Radio menu".to_string(),
-            "talk" => "Talk to the person (hold)".to_string(),
-            "radio_tabs" => "Radio rail (hold)".to_string(),
-            "radio_episodes" => "Radio episodes".to_string(),
-            l => format!("{} layer", prettify(l)),
+            "radio" => tr("Radio menu").to_string(),
+            "talk" => tr("Talk to the person (hold)").to_string(),
+            "radio_tabs" => tr("Radio rail (hold)").to_string(),
+            "radio_episodes" => tr("Radio episodes").to_string(),
+            l => tr_format!("{} layer", prettify(l)),
         };
         return (label, Category::Vehicle);
     }
     // aliases: what the keys they press do
     let targets: Vec<String> = words.iter().filter_map(|w| alias_target(w)).collect();
     if first.starts_with("key:") && !targets.is_empty() {
-        let classes: &[&str] = state.map_or(&["foot", "vehicle", "menu", "wheel"], |s| s.classes);
         let mut labels: Vec<String> = Vec::new();
         let mut cat = Category::Other;
         for t in &targets {
-            let mut def = native_control_on(model, t, classes);
-            if def.is_none() && is_internal_key(t) {
+            let mut target = native_control_on(model, t, classes);
+            let internal = is_internal_key(t);
+            if target.is_none() && internal {
                 // A hidden key (F13-F24) is only a slot: say what it does, whatever kind it is.
-                def = native_control_on(model, t, &["foot", "vehicle", "boat", "air", "bicycle", "menu", "wheel", "parachute", "lockpick"]);
+                target = native_control_on(model, t, &["foot", "vehicle", "boat", "air", "bicycle", "menu", "wheel", "parachute", "lockpick"]);
             }
             let first_action = || {
                 model
@@ -623,15 +681,15 @@ pub fn describe_section(model: &Model, words: &[String], state: Option<&State>) 
                     // A hidden key with no [native] line holds a layer: the line's own actions say more.
                     .or_else(|| words.iter().find_map(|w| action_of(w)))
             };
-            let label = match (def, is_internal_key(t)) {
-                (Some(d), true) => d.label(),
-                (Some(d), false) => format!("Acts as {} ({})", key_label(t), d.label()),
-                (None, true) => first_action().map_or_else(|| format!("Acts as {}", key_label(t)), |a| prettify(&a)),
-                (None, false) => format!("Acts as {}", key_label(t)),
-            };
-            if let (Some(d), Category::Other) = (def, cat) {
-                cat = d.cat;
+            if let (Some((_, category)), Category::Other) = (&target, cat) {
+                cat = *category;
             }
+            let label = match (target, internal) {
+                (Some((label, _)), true) => label,
+                (Some((label, _)), false) => tr_format!("Acts as {} ({})", key_label(t), label),
+                (None, true) => first_action().map_or_else(|| tr_format!("Acts as {}", key_label(t)), |a| prettify(&a)),
+                (None, false) => tr_format!("Acts as {}", key_label(t)),
+            };
             if !labels.contains(&label) {
                 labels.push(label);
             }
@@ -640,19 +698,19 @@ pub fn describe_section(model: &Model, words: &[String], state: Option<&State>) 
     }
     if let Some(p) = first.strip_prefix("pad:") {
         let l = match p.to_ascii_uppercase().as_str() {
-            "LS_UP" => "Lean forward (stick up)".to_string(),
-            "LS_DOWN" => "Lean back (stick down)".to_string(),
-            "LS_LEFT" => "Stick left".to_string(),
-            "LS_RIGHT" => "Stick right".to_string(),
-            _ => format!("Pad {p}"),
+            "LS_UP" => tr("Lean forward (stick up)").to_string(),
+            "LS_DOWN" => tr("Lean back (stick down)").to_string(),
+            "LS_LEFT" => tr("Stick left").to_string(),
+            "LS_RIGHT" => tr("Stick right").to_string(),
+            _ => tr_format!("Pad {p}", p = p),
         };
         return (l, Category::Vehicle);
     }
     if let Some(wp) = first.strip_prefix("weapon:") {
         let l = match wp {
-            "next" => "Next weapon".to_string(),
-            "prev" => "Previous weapon".to_string(),
-            n => format!("Weapon slot {n}"),
+            "next" => tr("Next weapon").to_string(),
+            "prev" => tr("Previous weapon").to_string(),
+            n => tr_format!("Weapon slot {n}", n = n),
         };
         return (l, Category::Combat);
     }
@@ -662,7 +720,7 @@ pub fn describe_section(model: &Model, words: &[String], state: Option<&State>) 
         .find(|a| !["LOCKPICK_", "MINIGAME_", "SCRIPT_", "ID_"].iter().any(|p| a.starts_with(p)))
         .or_else(|| acts.first())
         .cloned();
-    let Some(act) = act else { return ("Binding".into(), Category::Other) };
+    let Some(act) = act else { return (tr("Binding").into(), Category::Other) };
     let cat = category_of_word(&act);
     let cat = control_of_word(&act).map_or(cat, |d| d.cat);
     (prettify(&act), cat)
@@ -711,14 +769,14 @@ fn timing_of(word: &str) -> String {
     let mut w = word;
     loop {
         let (name, rest) = if let Some(r) = w.strip_prefix("toggle:") {
-            ("toggle".to_string(), r)
+            (tr("toggle").to_string(), r)
         } else if let Some(r) = w.strip_prefix("tap:") {
-            ("tap".to_string(), r)
+            (tr("tap").to_string(), r)
         } else if let Some(r) = w.strip_prefix("short:") {
-            ("short press".to_string(), r)
+            (tr("short press").to_string(), r)
         } else if let Some(r) = w.strip_prefix("hold:") {
-            ("hold".to_string(), r)
-        } else if let Some((kind, r)) = w.strip_prefix("tap(").map(|r| ("tap", r)).or_else(|| w.strip_prefix("short(").map(|r| ("short press", r))) {
+            (tr("hold").to_string(), r)
+        } else if let Some((kind, r)) = w.strip_prefix("tap(").map(|r| (tr("tap"), r)).or_else(|| w.strip_prefix("short(").map(|r| (tr("short press"), r))) {
             match r.split_once("):") {
                 Some((ms, rest)) => (format!("{kind} ({ms} ms)"), rest),
                 None => break,
@@ -736,20 +794,20 @@ fn timing_of(word: &str) -> String {
 fn note_of(word: &str) -> Option<String> {
     let w = strip_timing(word);
     if let Some(l) = w.strip_prefix("layer:") {
-        return Some(format!("{} keys in front (truekeys layer [{l}])", prettify(l)));
+        return Some(tr_format!("{} keys in front (truekeys layer [{l}])", prettify(l), l = l));
     }
     if let Some(p) = w.strip_prefix("weapon:") {
         return Some(match p {
-            "next" => "Next weapon".to_string(),
-            "prev" => "Previous weapon".to_string(),
-            n => format!("Weapon slot {n}"),
+            "next" => tr("Next weapon").to_string(),
+            "prev" => tr("Previous weapon").to_string(),
+            n => tr_format!("Weapon slot {n}", n = n),
         });
     }
     if let Some(p) = w.strip_prefix("pad:") {
-        return Some(format!("Controller input {p}"));
+        return Some(tr_format!("Controller input {p}", p = p));
     }
     if let Some(l) = w.strip_prefix("level:") {
-        return Some(format!("Pressure level {l}"));
+        return Some(tr_format!("Pressure level {l}", l = l));
     }
     None
 }
@@ -762,8 +820,8 @@ pub fn key_rows(model: &Model, slot: &Slot) -> Vec<Row> {
     // The same action by the same route twice (a short press and a hold of F22): one row.
     fn push(out: &mut Vec<Row>, r: Row) {
         if let Some(o) = out.iter_mut().find(|o| o.kind == r.kind && std::mem::discriminant(&o.src) == std::mem::discriminant(&r.src) && same_route(&o.src, &r.src)) {
-            if !r.when.is_empty() && !o.when.split(" or ").any(|w| w == r.when) {
-                o.when = if o.when.is_empty() { r.when } else { format!("{} or {}", o.when, r.when) };
+            if !r.when.is_empty() && !o.when.split(tr(" or ")).any(|w| w == r.when) {
+                o.when = if o.when.is_empty() { r.when } else { tr_format!("{} or {}", o.when, r.when) };
             }
             if let (RowSrc::Line { words: a, .. }, RowSrc::Line { words: b, .. }) = (&mut o.src, r.src) {
                 a.extend(b);
@@ -814,7 +872,7 @@ pub fn key_rows(model: &Model, slot: &Slot) -> Vec<Row> {
             let bare = strip_timing(w);
             if let Some(k) = alias_target(w) {
                 if !is_internal_key(&k) {
-                    push(&mut out, Row { kind: RowKind::Note(format!("Acts as {}", key_label(&k))), src: line(w), when, cat: Category::Other });
+                    push(&mut out, Row { kind: RowKind::Note(tr_format!("Acts as {}", key_label(&k))), src: line(w), when, cat: Category::Other });
                     continue;
                 }
                 let lines: Vec<&NativeBind> = model.native.iter().filter(|n| n.key == k).collect();
@@ -835,9 +893,9 @@ pub fn key_rows(model: &Model, slot: &Slot) -> Vec<Row> {
                 if !any {
                     let text = if k == "F15" {
                         // crates/controls/src/lib.rs: the D-pad-left-only hidden mappings go to F15.
-                        "Radio menu: the game's D-pad left mappings that have no action name".to_string()
+                        tr("Radio menu: the game's D-pad left mappings that have no action name").to_string()
                     } else {
-                        format!("Presses {}, which does nothing", key_label(&k))
+                        tr_format!("Presses {}, which does nothing", key_label(&k))
                     };
                     push(&mut out, Row { kind: RowKind::Note(text), src: line(w), when, cat: Category::Vehicle });
                 }
@@ -858,10 +916,44 @@ pub fn key_rows(model: &Model, slot: &Slot) -> Vec<Row> {
 
 /// What every key does in `state`.
 pub fn state_view(model: &Model, state: &'static State) -> View {
+    live_view(model, state, None)
+}
+
+/// These overlays claim mouse buttons in the runtime. Aiming only changes
+/// the lookup chain, and melee decides whether to suppress each attack separately.
+pub fn live_mouse_layer(id: &str) -> bool {
+    matches!(id, "wheel" | "lockpick" | "pool_ball" | "pool_cue" | "map" | "photo"
+        | "radio" | "radio_tabs" | "radio_episodes" | "talk")
+}
+
+/// In the live display the same overlay can sit on several different base
+/// layouts. Keep manual views and their editing targets independent of the game.
+pub fn live_view(model: &Model, state: &'static State, base_id: Option<&str>) -> View {
+    let live_base = base_id.and_then(self::state).filter(|s| {
+        matches!(state.id, "radio" | "radio_tabs" | "radio_episodes" | "talk")
+            && matches!(s.id, "foot" | "car" | "motorbike" | "bicycle" | "boat" | "heli" | "plane" | "passenger")
+    });
+    let base = live_base.unwrap_or(state);
+    let (order, layer_count) = state.order_with_base(model, base);
+    // Radio adds wheel actions. Talking has no native actions of its own.
+    let native_classes = if live_base.is_some() && state.id != "talk" {
+        Cow::Owned([state.classes, base.classes].concat())
+    } else {
+        Cow::Borrowed(base.classes)
+    };
+    // The runtime withholds physical mouse buttons claimed by a layer, even
+    // for empty bindings. Keyboard input and explicit key: routes still work.
+    let mut claimed_buttons: BTreeSet<&str> = BTreeSet::new();
+    if base_id.is_some() && live_mouse_layer(state.id) {
+        for layer in order[..layer_count].iter().filter_map(|name| model.section(name)) {
+            claimed_buttons.extend(layer.binds.iter().map(|b| b.key.as_str()).filter(|k| k.starts_with("Mouse")));
+        }
+    }
     let mut keys: BTreeMap<String, Slot> = BTreeMap::new();
     // [native]
     for nb in &model.native {
-        for (id, def, words) in native_parts(nb, state.classes) {
+        if claimed_buttons.contains(nb.key.as_str()) { continue; }
+        for (id, def, words) in native_parts(nb, &native_classes) {
             let slot = keys.entry(nb.key.clone()).or_default();
             if let Some(hit) = slot.controls.iter_mut().find(|c| c.id == id && c.src == Src::Native) {
                 hit.words.extend(words);
@@ -872,7 +964,7 @@ pub fn state_view(model: &Model, state: &'static State) -> View {
             let first = action_of(&words[0]).unwrap_or_default();
             slot.controls.push(Control {
                 id,
-                label: def.map_or_else(|| prettify(&first), |d| d.label()),
+                label: def.map_or_else(|| prettify(&first), |d| d.label_for(&first)),
                 cat: def.map_or_else(|| category_of_word(&first), |d| d.cat),
                 src: Src::Native,
                 words,
@@ -890,13 +982,13 @@ pub fn state_view(model: &Model, state: &'static State) -> View {
     }
     // [options] keys
     for (name, label, about) in KEY_OPTIONS {
-        if !key_option_in(name, state) {
+        if !key_option_in(name, base) {
             continue;
         }
         let Some((key, o)) = model.options.get(*name).and_then(|o| canon_key(&o.value).map(|k| (k, o))) else { continue };
         keys.entry(key).or_default().controls.push(Control {
             id: format!("o:{name}"),
-            label: label.to_string(),
+            label: tr(label).to_string(),
             cat: if *name == "aim_key" { Category::Combat } else { Category::Action },
             src: Src::Option,
             words: vec![name.to_string()],
@@ -912,17 +1004,12 @@ pub fn state_view(model: &Model, state: &'static State) -> View {
         });
     }
     // sections, front to back
-    let mut order: Vec<String> = Vec::new();
-    for name in state.sections {
-        for n in model.chain_of(name) {
-            if !order.contains(&n) {
-                order.push(n);
-            }
-        }
-    }
-    let own = state.sections[0];
-    let mut seen: BTreeSet<String> = BTreeSet::new();
-    for name in &order {
+    let own = state.edit_section(model);
+    let shared_foot = own == "foot" && state.id != "foot";
+    let mut seen = BTreeSet::new();
+    for (idx, name) in order.iter().enumerate() {
+        let context = if idx < layer_count { state } else { base };
+        let is_own = name == context.edit_section(model);
         let Some(sec) = model.section(name) else { continue };
         // the last line for a key wins
         let mut last: Vec<&SectionBind> = Vec::new();
@@ -935,25 +1022,31 @@ pub fn state_view(model: &Model, state: &'static State) -> View {
         let chain = model.chain_of(name);
         let def = section_default_class(name, &chain);
         for b in last {
+            // Config::lookup picks the first physical-key entry, even when it is empty.
+            // Whether an action belongs in a specialised editor view cannot unmask a parent.
+            if !seen.insert(b.key.as_str()) {
+                if let Some(slot) = keys.get_mut(&b.key) {
+                    slot.overrides.push(Override { section: name.clone(), line: b.idx, words: b.words.clone() });
+                }
+                continue;
+            }
             let expanded = model.expand_words(&b.words);
             let mut classes: BTreeSet<&str> = expanded.iter().filter_map(|w| action_of(w)).filter_map(|a| class_of_word(&a)).collect();
             let has_plain = expanded.iter().any(|w| action_of(w).is_none_or(|a| class_of_word(&a).is_none()));
             if b.words.is_empty() || has_plain || classes.is_empty() {
                 classes.insert(def);
             }
-            let applies = classes.contains("*") || def == "*" || state.classes.iter().any(|c| classes.contains(c));
-            if !applies {
-                continue;
-            }
+            let generic_route = b.words.is_empty() || expanded.iter().any(|w| action_of(w).is_none());
+            // Keep explicit cross-class edits (e.g. menu actions on Enter) visible.
+            // Parachute and lockpicking share [foot] for editing, but ordinary
+            // on-foot interactions still belong only on the on-foot page.
+            let explicit = is_own && !(shared_foot && classes.contains("foot"));
+            let applies = explicit || generic_route || classes.contains("*") || def == "*" || context.classes.iter().any(|c| classes.contains(c));
+            if !applies { continue; }
             let slot = keys.entry(b.key.clone()).or_default();
-            if seen.contains(&b.key) {
-                slot.overrides.push(Override { section: name.clone(), line: b.idx, words: b.words.clone() });
-                continue;
-            }
-            seen.insert(b.key.clone());
             let alias = !b.words.is_empty() && b.words.iter().all(|w| alias_target(w).is_some());
             let internal = alias && b.words.iter().all(|w| alias_target(w).is_some_and(|k| is_internal_key(&k)));
-            let (label, cat) = describe_section(model, &b.words, Some(state));
+            let (label, cat) = describe_section_for(model, &b.words, &native_classes);
             slot.controls.insert(
                 0,
                 Control {
@@ -973,6 +1066,27 @@ pub fn state_view(model: &Model, state: &'static State) -> View {
                     comment: b.comment.clone(),
                 },
             );
+        }
+    }
+    // Some native actions use two simultaneous sources: the physical key, plus a
+    // key:Fn route to the same action. Keep the physical half editable next to the
+    // hidden half even when its generic native class isn't shown on this page.
+    for (physical, slot) in &mut keys {
+        if claimed_buttons.contains(physical.as_str()) { continue; }
+        let paired: BTreeSet<String> = slot.controls.iter().filter(|c| c.src == Src::Section)
+            .flat_map(|c| c.words.iter().filter_map(|w| alias_target(w))).filter(|k| is_internal_key(k))
+            .flat_map(|k| model.native.iter().filter(move |n| !n.generated && n.key == k).flat_map(|n| n.words.iter().filter_map(|w| action_of(w))))
+            .collect();
+        if paired.is_empty() { continue; }
+        for n in model.native.iter().filter(|n| !n.generated && &n.key == physical) {
+            for w in &n.words {
+                let Some(a) = action_of(w) else { continue };
+                if !paired.contains(&a) || slot.controls.iter().any(|c| c.src == Src::Native && c.words.iter().any(|w| action_of(w).as_ref()==Some(&a))) { continue; }
+                slot.controls.push(Control { id: format!("paired:{a}"), label: prettify(&a),
+                    cat: category_of_word(&a), src: Src::Native, words: vec![w.clone()], lines: vec![n.idx],
+                    section: None, inherited: false, blocked: false, generated: false, alias: false,
+                    internal_alias: false, curated: true, comment: n.comment.clone() });
+            }
         }
     }
     View { state, keys, order }
@@ -995,7 +1109,12 @@ pub fn extra_count(slot: &Slot) -> usize {
 /// A key's bindings in a state, to compare with the default ("changed" dot).
 pub fn slot_sig(slot: Option<&Slot>) -> String {
     let Some(s) = slot else { return String::new() };
-    s.controls.iter().map(|c| format!("{}|{}|{}", c.section.as_deref().unwrap_or("native"), c.label, c.words.join(" "))).collect::<Vec<_>>().join("\n")
+    s.controls.iter().map(|c| {
+        // A native row's line number identifies where to edit it. Inserting
+        // comments above that row should not mark it as a new binding.
+        let id = if c.id.starts_with("n:line:") { "n:line" } else { &c.id };
+        format!("{}|{}|{}", c.section.as_deref().unwrap_or("native"), id, c.words.join(" "))
+    }).collect::<Vec<_>>().join("\n")
 }
 
 // ---------- warnings ----------
@@ -1079,23 +1198,23 @@ pub fn missing_requirements(model: &Model) -> Vec<Missing> {
         }
     }
     let foot = view("foot");
-    for (g, label) in [("@LS_UP", "Move forward"), ("@LS_DOWN", "Move backward"), ("@LS_LEFT", "Move left"), ("@LS_RIGHT", "Move right")] {
+    for (g, label) in [("@LS_UP", tr("Move forward")), ("@LS_DOWN", tr("Move backward")), ("@LS_LEFT", tr("Move left")), ("@LS_RIGHT", tr("Move right"))] {
         if !has(&foot, &|x| x.src == Src::Section && x.words.iter().any(|w| w.to_ascii_uppercase().contains(g))) {
             out.push(Missing { id: g.into(), label: label.into(), state: "foot" });
         }
     }
     let car = view("car");
-    for (g, label) in [("@STEER_LEFT", "Steer left"), ("@STEER_RIGHT", "Steer right")] {
+    for (g, label) in [("@STEER_LEFT", tr("Steer left")), ("@STEER_RIGHT", tr("Steer right"))] {
         if !has(&car, &|x| x.src == Src::Section && x.words.iter().any(|w| w.to_ascii_uppercase().contains(g))) {
             out.push(Missing { id: g.into(), label: label.into(), state: "car" });
         }
     }
     let acts = |x: &Control, f: &dyn Fn(&str) -> bool| x.words.iter().any(|w| action_of(w).is_some_and(|a| f(&a)));
     if !has(&car, &|x| acts(x, &|a| a.starts_with("VEH_ACCELERATE"))) {
-        out.push(Missing { id: "accelerate".into(), label: "Accelerate".into(), state: "car" });
+        out.push(Missing { id: "accelerate".into(), label: tr("Accelerate").into(), state: "car" });
     }
     if !has(&car, &|x| acts(x, &|a| a == "VEH_BRAKE" || a == "VEH_CAR_BRAKE")) {
-        out.push(Missing { id: "brake".into(), label: "Brake".into(), state: "car" });
+        out.push(Missing { id: "brake".into(), label: tr("Brake").into(), state: "car" });
     }
     out
 }
@@ -1125,17 +1244,17 @@ pub fn warnings(model: &Model) -> Vec<Warning> {
     for s in STATES {
         for c in conflicts_of(&state_view(model, s)) {
             let (key, text) = match c {
-                Conflict::TwoFunctions { key, labels } => (Some(key.clone()), format!("{}: {} carries {}", s.label, key_label(&key), labels.join(" and "))),
+                Conflict::TwoFunctions { key, labels } => (Some(key.clone()), tr_format!("{}: {} carries {}", tr(s.label), key_label(&key), labels.join(tr(" and ")))),
                 Conflict::TwoKeys { keys, label } => {
-                    (None, format!("{}: {label} is on {}", s.label, keys.iter().map(|k| key_label(k)).collect::<Vec<_>>().join(" and ")))
+                    (None, tr_format!("{}: {label} is on {}", tr(s.label), keys.iter().map(|k| key_label(k)).collect::<Vec<_>>().join(tr(" and ")), label = label))
                 }
             };
             out.push(Warning { kind: WarnKind::Conflict, state: Some(s.id), key, line: None, text });
         }
     }
     for m in missing_requirements(model) {
-        let label = state(m.state).map_or(m.state, |s| s.label);
-        out.push(Warning { kind: WarnKind::Missing, state: Some(m.state), key: None, line: None, text: format!("{label}: nothing is bound to {}", m.label) });
+        let label = state(m.state).map_or(m.state, |s| tr(s.label));
+        out.push(Warning { kind: WarnKind::Missing, state: Some(m.state), key: None, line: None, text: tr_format!("{label}: nothing is bound to {}", m.label, label = label) });
     }
     out
 }
@@ -1159,6 +1278,26 @@ mod tests {
     }
 
     #[test]
+    fn comments_do_not_mark_unrelated_keys_as_changed() {
+        let original = Doc::parse(crate::editor::default_ini());
+        let annotated = Doc::parse(&format!("# my keys\n{}", original.text()));
+        let (normal, edited) = (Model::build(&original), Model::build(&annotated));
+        let mut changed = Vec::new();
+        for state in STATES {
+            let (a, b) = (state_view(&normal, state), state_view(&edited, state));
+            for key in a.keys.keys() {
+                if slot_sig(a.keys.get(key)) != slot_sig(b.keys.get(key)) {
+                    changed.push((state.id, key.clone()));
+                }
+            }
+        }
+        assert!(changed.is_empty(), "{} false changes, first: {:?}", changed.len(), changed.first());
+        let moved = crate::editor::ops::swap_keys(&annotated, "foot", "R", "F11").unwrap().0;
+        assert!(crate::editor::ops::key_changed(&moved, &original, "foot", "R"));
+        assert!(crate::editor::ops::key_changed(&moved, &original, "foot", "F11"));
+    }
+
+    #[test]
     fn the_default_is_clean() {
         let m = default_model();
         let w = warnings(&m);
@@ -1167,11 +1306,146 @@ mod tests {
     }
 
     #[test]
+    fn live_overlays_inherit_the_actual_base_and_keep_layer_priority() {
+        let model = default_model();
+        for overlay in ["radio", "radio_tabs", "radio_episodes", "talk"] {
+            let page = state(overlay).unwrap();
+            let manual = state_view(&model, page);
+            for id in ["foot", "car", "boat", "heli", "passenger", "bicycle"] {
+                let underlying = state_view(&model, state(id).unwrap());
+                let live = live_view(&model, page, Some(id));
+                assert!(live.order.ends_with(&underlying.order));
+                for key in ["W", "A", "F"] {
+                    let main = |view: &View| view.keys.get(key).and_then(primary).map(|c| c.label.clone());
+                    assert_eq!(main(&live), main(&underlying), "{overlay} over {id}: {key}");
+                }
+                let key = if overlay == "talk" { "Mouse1" } else { "WheelUp" };
+                let first = |view: &View| primary(&view.keys[key]).unwrap().id.clone();
+                assert_eq!(first(&live), first(&manual), "{overlay} over {id}: {key}");
+            }
+        }
+    }
+
+    #[test]
+    fn live_radio_alias_uses_the_underlying_native_action() {
+        let text = crate::editor::default_ini().replacen("[radio : -]", "[radio : -]\nJ = key:F", 1);
+        let model = Model::build(&Doc::parse(&text));
+        for (base, expected) in [("foot", "Enter"), ("car", "Vehicle exit")] {
+            let view = live_view(&model, state("radio").unwrap(), Some(base));
+            let label = &primary(&view.keys["J"]).unwrap().label;
+            assert!(label.contains(expected), "{base}: {label}");
+        }
+    }
+
+    #[test]
+    fn live_layers_claim_mouse_buttons_but_leave_native_keyboard_input_alone() {
+        let text = crate::editor::default_ini().replacen("[radio : -]", "[radio : -]\nF =", 1)
+            .replacen("[radio_tabs : -]", "[radio_tabs : -]\nMouse1 =", 1);
+        let model = Model::build(&Doc::parse(&text));
+        let radio = state("radio").unwrap();
+        let has_native = |slot: &Slot| slot.controls.iter().any(|c| c.src == Src::Native);
+        assert!(has_native(&state_view(&model, radio).keys["Mouse1"]));
+        for overlay in ["radio", "radio_tabs", "radio_episodes", "talk"] {
+            let live = live_view(&model, state(overlay).unwrap(), Some("car"));
+            for key in ["Mouse1", "Mouse2"] {
+                assert!(!has_native(&live.keys[key]), "{overlay}: {key}");
+            }
+            assert_eq!(primary(&live.keys["F"]).unwrap().label, "Vehicle exit");
+            if overlay == "radio_tabs" {
+                assert!(primary(&live.keys["Mouse1"]).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn live_weapon_wheel_keeps_only_the_layer_actions_on_its_mouse_buttons() {
+        let model = default_model();
+        let wheel = state("wheel").unwrap();
+        let manual = state_view(&model, wheel);
+        let live = live_view(&model, wheel, Some("foot"));
+        for key in ["Mouse1", "Mouse2"] {
+            assert!(manual.keys[key].controls.iter().any(|c| c.src == Src::Native));
+            assert!(!live.keys[key].controls.iter().any(|c| c.src == Src::Native));
+            assert_eq!(primary(&live.keys[key]).unwrap().section.as_deref(), Some("wheel"));
+        }
+    }
+
+    #[test]
+    fn only_explicit_layer_bindings_claim_the_mouse_even_when_empty() {
+        let text = "[native]\nMouse1 = ATTACK FRONTEND_ACCEPT LOCKPICK_LEFT_LR\nMouse2 = AIM FRONTEND_CANCEL LOCKPICK_LEFT_UD\n\
+            [foot]\nMouse2 =\n[menu : -]\nMouse2 =\n[map : -]\nMouse1 =\n[photo : -]\nMouse1 =\n\
+            [pool_ball : -]\nMouse1 =\n[pool_cue : -]\nMouse1 =\n[minigame : -]\nMouse1 =\n[melee : -]\nMouse1 =\n[aim : -]\nMouse1 =\n";
+        let model = Model::build(&Doc::parse(text));
+        for id in ["map", "photo", "pool_ball", "pool_cue", "lockpick", "melee", "aim"] {
+            let base = if matches!(id, "map" | "photo") { "menu" } else { "foot" };
+            let view = live_view(&model, state(id).unwrap(), Some(base));
+            let native = |key: &str| view.keys[key].controls.iter().any(|c| c.src == Src::Native);
+            assert_eq!(native("Mouse1"), matches!(id, "melee" | "aim"), "{id}");
+            assert!(native("Mouse2"), "{id} must not claim an inherited binding");
+        }
+    }
+
+    #[test]
+    fn vehicle_exit_label_follows_the_action_without_splitting_the_control() {
+        let default = crate::editor::default_ini();
+        let remapped = default.replacen("F = VEH_EXIT", "K = INPUT_VEH_EXIT", 1);
+        for (text, exit_key) in [(default, "F"), (remapped.as_str(), "K")] {
+            let model = Model::build(&Doc::parse(text));
+            let foot = state_view(&model, state("foot").unwrap());
+            let enter = primary(&foot.keys["F"]).unwrap();
+            assert_eq!(enter.label, "Enter");
+            for id in ["car", "motorbike", "bicycle", "boat", "heli", "plane", "passenger"] {
+                let vehicle = state_view(&model, state(id).unwrap());
+                let exit = primary(&vehicle.keys[exit_key]).unwrap();
+                assert_eq!(exit.label, "Vehicle exit", "{id}");
+                assert_eq!(exit.id, enter.id);
+            }
+        }
+    }
+
+    #[test]
+    fn hidden_vehicle_exit_alias_uses_the_localized_action() {
+        use crate::i18n::{self, Language};
+        let text = crate::editor::default_ini().replacen("F = VEH_EXIT", "F24 = VEH_EXIT", 1);
+        let model = Model::build(&Doc::parse(&text));
+        let previous = i18n::current();
+        for (language, expected) in [
+            (Language::English, "Vehicle exit"),
+            (Language::BrazilianPortuguese, "Sair do veículo"),
+            (Language::SimplifiedChinese, "离开载具"),
+        ] {
+            i18n::set(language);
+            let (label, cat) = describe_section(&model, &["key:F24".into()], state("car"));
+            assert_eq!(label, expected);
+            assert_eq!(cat, Category::Vehicle);
+        }
+        i18n::set(previous);
+    }
+
+    #[test]
+    fn vehicle_map_follows_the_configured_key() {
+        let default = crate::editor::default_ini();
+        let bike = state("motorbike").unwrap();
+        let view = state_view(&default_model(), bike);
+        assert_eq!(primary(&view.keys["M"]).unwrap().id, "n:map");
+        assert!(view.keys["M"].controls.iter().any(|c| c.words.iter().any(|w| w == "VEHICLE_RESET")));
+        let changed = default.replacen("M = MAP", "K = MAP", 1);
+        let model = Model::build(&Doc::parse(&changed));
+        for id in ["foot", "motorbike", "car", "boat"] {
+            let view = state_view(&model, state(id).unwrap());
+            assert!(view.keys["K"].controls.iter().any(|c| c.id == "n:map"));
+            assert!(!view.keys.get("M").is_some_and(|s| s.controls.iter().any(|c| c.id == "n:map")));
+        }
+    }
+
+    #[test]
     fn the_default_reads_well() {
         let m = default_model();
         let foot = state_view(&m, state("foot").unwrap());
         let label = |v: &View, k: &str| primary(&v.keys[k]).map(|c| c.label.clone()).unwrap();
         assert_eq!(label(&foot, "Space"), "Jump");
+        assert_eq!(label(&foot, "R"), "Reload");
+        assert_eq!(label(&foot, "J"), "Melee grapple release");
         assert_eq!(label(&foot, "W"), "Move forward");
         assert_eq!(label(&foot, "E"), "Pickup / Context");
         assert_eq!(label(&foot, "CapsLock"), "Special ability");
@@ -1184,11 +1458,16 @@ mod tests {
         let car = state_view(&m, state("car").unwrap());
         assert_eq!(label(&car, "A"), "Steer left");
         assert_eq!(label(&car, "Q"), "Radio menu");
-        assert_eq!(label(&car, "G"), "Vehicle horn");
+        assert_eq!(label(&car, "G"), "Acts as G (Vehicle horn)");
         let radio = state_view(&m, state("radio").unwrap());
         assert_eq!(label(&radio, "Mouse2"), "Radio rail (hold)");
         let menu = state_view(&m, state("menu").unwrap());
         assert_eq!(label(&menu, "Space"), "Menu accept");
+        let photo = state_view(&m, state("photo").unwrap());
+        for k in ["I", "J", "K", "L"] {
+            assert!(photo.keys[k].controls.iter().any(|c| c.section.as_deref() == Some("photo")));
+            assert!(!menu.keys.get(k).is_some_and(|s| s.controls.iter().any(|c| c.section.as_deref() == Some("photo"))));
+        }
         // the F-keys the plug-in uses itself are internal, never on the board
         assert!(foot.keys.get("F22").is_some_and(|s| s.controls.iter().any(|c| c.label == "Context")));
         // what E really sends: one row per game action, with how it gets there

@@ -12,6 +12,30 @@ pub struct Cap {
     pub width: f32,
 }
 
+impl Cap {
+    /// US Dvorak changes where a key is drawn and clicked. The INI and captured
+    /// keys already use logical names, so never translate them a second time.
+    pub fn dvorak(self) -> Cap {
+        let key = match self.key {
+            "Minus" => "LBracket", "Equals" => "RBracket",
+            "Q" => "Quote", "W" => "Comma", "E" => "Period", "R" => "P", "T" => "Y",
+            "Y" => "F", "U" => "G", "I" => "C", "O" => "R", "P" => "L",
+            "LBracket" => "Slash", "RBracket" => "Equals",
+            "S" => "O", "D" => "E", "F" => "U", "G" => "I", "H" => "D",
+            "J" => "H", "K" => "T", "L" => "N", "Semicolon" => "S", "Quote" => "Minus",
+            "Z" => "Semicolon", "X" => "Q", "C" => "J", "V" => "K", "B" => "X",
+            "N" => "B", "Comma" => "W", "Period" => "V", "Slash" => "Z",
+            _ => return self,
+        };
+        let cap = match key {
+            "LBracket" => "[", "RBracket" => "]", "Quote" => "'", "Comma" => ",",
+            "Period" => ".", "Slash" => "/", "Equals" => "=", "Minus" => "-", "Semicolon" => ";",
+            letter => letter,
+        };
+        Cap { key, cap, ..self }
+    }
+}
+
 /// A row of caps, or a gap between rows.
 #[derive(Clone, Copy, Debug)]
 pub enum Row {
@@ -98,6 +122,30 @@ pub fn bindable(key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dvorak_preserves_every_key_and_moves_the_labels_with_it() {
+        let mut original = Vec::new();
+        let mut mapped = Vec::new();
+        for row in BLOCKS.into_iter().flatten() {
+            if let Row::Keys(keys) = row {
+                for &c in *keys {
+                    let d = c.dvorak();
+                    original.push((c.key, c.cap));
+                    mapped.push((d.key, d.cap));
+                    assert_eq!(c.width, d.width);
+                    if !bindable(c.key) {
+                        assert_eq!(c.key, d.key);
+                    }
+                }
+            }
+        }
+        original.sort_unstable();
+        mapped.sort_unstable();
+        assert_eq!(original, mapped);
+        let cluster = ["W", "A", "S", "D", "F", "E", "Q"].map(|name| k(name, name, 1.0).dvorak().key);
+        assert_eq!(cluster, ["Comma", "A", "O", "E", "U", "Period", "Quote"]);
+    }
 
     #[test]
     fn caps_name_real_keys() {
