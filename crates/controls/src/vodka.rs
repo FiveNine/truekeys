@@ -14,7 +14,8 @@
 //!
 //! The edit: the last `Enabled` line (VODKA takes the last) becomes `Enabled = 0`, with a comment
 //! holding the line that was there (`# truekeys; before: Enabled = 1`), or a new first line when
-//! there was none (`before: not set`). VODKA drops everything after a `#`. Putting back restores
+//! there was none. The comment distinguishes an existing empty file from a missing file.
+//! VODKA drops everything after a `#`. Putting back restores
 //! the old line exactly; with `vodka = off` again the plug-in does that itself. The installer
 //! (installer/src/vodka.rs) writes and undoes the same lines.
 
@@ -23,7 +24,9 @@ use alloc::vec::Vec;
 
 #[path = "vodka_ini.rs"]
 mod bindings;
-use bindings::{flag, flat_profile, mode_on, switch_back, switch_off, MAX_BINDINGS};
+use bindings::{flag, flat_profile, mode_on, switch_back, MAX_BINDINGS};
+#[cfg(test)]
+use bindings::switch_off;
 
 // read_file can return None on error or a short buffer after a partial read.
 // Never round-trip a lossy decoding through a player's settings file.
@@ -194,7 +197,7 @@ pub fn check(vodka: bool) -> (Found, String) {
             ),
         );
     }
-    let Some(new) = switch_off(text).filter(|s| fits(s)) else {
+    let Some(new) = bindings::switch_off_file(bytes.as_deref().map(|_| text)).filter(|s| fits(s)) else {
         return skipped();
     };
     if save(&new) {

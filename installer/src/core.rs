@@ -391,6 +391,27 @@ fn check_settings(dir: &Path, vodka_on: Option<bool>) -> Result<(), String> {
     Ok(())
 }
 
+/// Leave the host option enabled until a pending restore succeeds. Otherwise
+/// the next update sees vodka = off and silently skips the restore.
+fn configure_vodka(dir: &Path, on: bool, log: &mut Vec<String>) -> Result<(), String> {
+    let path = dir.join(INI);
+    let user = read_checked(&path).map_err(|e| format!("{}: {e}", tr("reading truekeys.ini")))?;
+    if !on {
+        vodka::switch_back_in(dir, log)?;
+    }
+    if vodka::ini_on(&user) != on {
+        let set = vodka::set_ini(&user, on);
+        write_file(&path, set.as_bytes()).map_err(|e| format!("{}: {e}", tr("writing truekeys.ini")))?;
+    }
+    if on {
+        vodka::switch_off_in(dir, log)?;
+        log.push(tr_format!("VODKA: set up ({INI}: vodka = on)", INI = INI));
+    } else {
+        log.push(tr_format!("VODKA: no longer set up ({INI}: vodka = off)", INI = INI));
+    }
+    Ok(())
+}
+
 /// Installs (or updates) truekeys into `dir`; `on_pengvin`: for PengVIn too (`config`: its
 /// settings file), or not, and then that part is taken out if it was there; `None` leaves it as the
 /// folder has it. `on_vodka`: the same for VODKA. `log` gets a line per step.
@@ -449,18 +470,10 @@ pub fn install(dir: &Path, on_pengvin: Option<bool>, on_vodka: Option<bool>, con
     }
     // VODKA: after the bindings file is there and upgraded (the option is one of its lines).
     if vodka_on || st.vodka {
-        let user = read_checked(&ini_path).map_err(|e| err(tr("reading truekeys.ini"), e))?;
-        let set = vodka::set_ini(&user, vodka_on);
-        if set != user {
-            write_file(&ini_path, set.as_bytes()).map_err(|e| err(tr("writing truekeys.ini"), e))?;
-        }
-    }
-    if vodka_on {
-        vodka::switch_off_in(dir, log)?;
-        log.push(tr_format!("VODKA: set up ({INI}: vodka = on)", INI = INI));
-    } else if st.vodka {
-        vodka::switch_back_in(dir, log)?;
-        log.push(tr_format!("VODKA: no longer set up ({INI}: vodka = off)", INI = INI));
+        configure_vodka(dir, vodka_on, log)?;
+    } else if on_vodka == Some(false) {
+        // Older versions could clear the option before restoring the profile.
+        vodka::retry_restore_in(dir, log)?;
     }
     #[cfg(not(windows))]
     if on_pengvin.unwrap_or(st.pengvin()) {
@@ -476,10 +489,15 @@ pub fn install(dir: &Path, on_pengvin: Option<bool>, on_vodka: Option<bool>, con
 
 /// Removes truekeys from `dir`: the game's DLLs back (and PengVIn's settings), and every file
 /// truekeys made gone: the icon library, truekeys.ini and its backups, the logs, dumps and older
-/// patched copies. Each step is tried even when one before it failed; the first failure is returned.
+/// patched copies. For an active VODKA installation, restore its profile before removing the
+/// installation. Then try each cleanup step and return the first failure.
 pub fn uninstall(dir: &Path, config: Option<&Path>, log: &mut Vec<String>) -> Result<(), String> {
     let err = |what: &str, e: std::io::Error| format!("{what}: {e}");
     let st = inspect(dir).map_err(|e| err(tr("reading the folder"), e))?;
+    // Keep the installation available for a retry if its profile is busy.
+    if st.vodka {
+        vodka::switch_back_in(dir, log)?;
+    }
     let mut first: Option<String> = None;
     let mut fail = |e: String, log: &mut Vec<String>| {
         log.push(tr_format!("failed: {e}", e = e));
@@ -505,9 +523,11 @@ pub fn uninstall(dir: &Path, config: Option<&Path>, log: &mut Vec<String>) -> Re
     if let Err(e) = uninstall_pengvin(dir, &st, config, log) {
         fail(e, log);
     }
-    // VODKA's bindings file: put back whether or not truekeys.ini still says so (it may be gone).
-    if let Err(e) = vodka::switch_back_in(dir, log) {
-        fail(e, log);
+    // A previous installation may have lost truekeys.ini or its host setting.
+    if !st.vodka {
+        if let Err(e) = vodka::switch_back_in(dir, log) {
+            fail(e, log);
+        }
     }
     for p in st.patched_copies.iter().chain(&st.files) {
         match fs::remove_file(p) {
@@ -775,6 +795,43 @@ mod tests {
         assert_eq!(fs::read(&slot).unwrap(), b"game");
         assert_eq!(fs::read(&kept).unwrap(), b"other file");
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn busy_vodka_restore_can_be_retried_from_update_or_uninstall() {
+        for remove in [false, true] {
+            let d = folder("vodka-retry");
+            let ini = d.join(INI);
+            let profile = d.join(vodka::FILE);
+            let stage = d.join("bindings.ini.truekeys-tmp");
+            let original = "Enabled = 1 # custom\r\nMoveUp = Z";
+            let settings = "[options]\n  vodka = ON  # my host\r\n[foot]\nZ = JUMP";
+            fs::write(&ini, settings).unwrap();
+            fs::write(d.join(LIBRARY), b"icons").unwrap();
+            fs::write(&profile, original).unwrap();
+            configure_vodka(&d, true, &mut vec![]).unwrap();
+            assert_eq!(fs::read_to_string(&ini).unwrap(), settings);
+            let off = fs::read_to_string(&profile).unwrap();
+            assert_ne!(off, original);
+            fs::write(&stage, b"another writer").unwrap();
+            let undo = || if remove {
+                uninstall(&d, None, &mut vec![])
+            } else {
+                configure_vodka(&d, false, &mut vec![])
+            };
+            assert!(undo().is_err());
+            assert_eq!(fs::read_to_string(&ini).unwrap(), settings);
+            assert_eq!(fs::read_to_string(&profile).unwrap(), off);
+            assert_eq!(fs::read(&stage).unwrap(), b"another writer");
+            let st = inspect(&d).unwrap();
+            assert!(st.anything() && st.vodka);
+            fs::remove_file(&stage).unwrap();
+            undo().unwrap();
+            assert_eq!(fs::read_to_string(&profile).unwrap(), original);
+            assert_eq!(ini.exists(), !remove);
+            assert!(!inspect(&d).unwrap().vodka);
+            fs::remove_dir_all(&d).unwrap();
+        }
     }
 
     #[test]

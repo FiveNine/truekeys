@@ -105,7 +105,7 @@ controller from your keys, mouse look, its own key prompts). It changes the same
 as truekeys, so the two fight. Tick **I use VODKA** in the installer (without a window:
 `--install <game folder> --vodka`) to switch VODKA's mode off. It is off unless you pick it, and
 an update keeps your choice; untick it (`--no-vodka`) to take it out again. That does two things,
-and **Uninstall** takes both back:
+and **Uninstall** reverts the changes in the game folder.
 
 - `Enabled = 0` in `bindings.ini` in the game folder, which is where VODKA keeps its bindings. Only
   that one line changes, with a comment holding the line that was there.
@@ -117,6 +117,13 @@ and **Uninstall** takes both back:
   If you picked another bindings file
   in VODKA's launcher, or switched VODKA's mode back on in its menu, truekeys switches it off there
   and shows a note in the game asking you to restart once.
+
+**If truekeys changed a bindings file outside the game folder**, restore it before uninstalling.
+Untick **I use VODKA** and reinstall (`--install <game folder> --no-vodka`). Once that succeeds
+and the game's `truekeys.ini` says `vodka = off`, start the game once with the same launcher
+and profile. The plug-in must load and find its restore comment in that same file. It skips this
+check when the launcher sets `LARP_MNK=0` or uses Mousse keys or pad mode. Confirm that the
+original setting is back in the external file, then close the game and uninstall.
 
 Your keys stay in `truekeys.ini`. Don't point VODKA's bindings file setting at `truekeys.ini`: the
 two files look alike but mean different things, and VODKA stops with an error such as
