@@ -356,6 +356,8 @@ pub(super) fn text(en: &str) -> &str {
         "While the world map is open; keys not set here fall through to the menus." => "打开世界地图时生效。未设置的按键沿用菜单操作。",
         "Windows wouldn't let the app write truekeys.ini (a game in Program Files may need the app run as administrator)" => "Windows 拒绝写入 truekeys.ini（Program Files 中的文件可能需要额外的写入权限）",
         "Working…" => "正在处理…",
+        "Swap Y and Z in PengVIn prompts" => "互换 PengVIn 提示中的 Y 和 Z",
+        "For QWERTZ if Y triggers Z. Only labels change." => "QWERTZ 按 Y 却触发 Z 时启用。仅改变提示。",
         "Write a log while playing" => "游玩时记录日志",
         "Write truekeys.ini (Ctrl+S). A backup is taken first." => "写入 truekeys.ini（Ctrl+S）。写入前会自动备份。",
         "YOUR PRESETS" => "我的预设",

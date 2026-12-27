@@ -1008,7 +1008,7 @@ mod game {
             };
             // A short-lived read failure should retry the same file on the next check.
             self.cfg_stamp = stamp;
-            let (mut cfg, notes) = Config::parse(&text);
+            let (mut cfg, notes) = Config::parse_for_host(&text, host::native::on());
             self.log.set_enabled(cfg.log || cfg.log_reads);
             for n in &notes {
                 let l = alloc::format!("CONFIG {INI} {n}");
@@ -2015,7 +2015,7 @@ mod game {
             k.overlay.publish();
             k.log.line(if on { "OVERLAY mode on: the cursor is free, the game gets no keys or clicks" } else { "OVERLAY mode off" });
             if on {
-                let key = k.cfg.overlay_key.map(config::key_name).unwrap_or_default();
+                let key = k.cfg.prompt_label(k.cfg.overlay_key).unwrap_or_default();
                 // SAFETY: the supported image is mapped at `base`; this is the per-frame step.
                 if let Err(e) = unsafe { crate::toast::post(base, &alloc::format!("Overlay mode: press {key} to go back to the game.")) } {
                     k.log.line(&alloc::format!("TOAST not shown: {e}"));
@@ -2217,8 +2217,8 @@ mod game {
             }
         }
         if now >= k.note_until && k.pressure_note.due(world, state != "menu", now) && k.cfg.pressure_note {
-            if let Some(key) = k.cfg.pressure_key {
-                let text = crate::toast::text(&config::key_name(key));
+            if let Some(label) = k.cfg.prompt_label(k.cfg.pressure_key) {
+                let text = crate::toast::text(&label);
                 // SAFETY: the supported image is mapped at `base`; this is the per-frame step.
                 match unsafe { crate::toast::post(base, &text) } {
                     Ok(true) => {
@@ -3329,7 +3329,7 @@ mod game {
 
         // The pressure meter: on screen while it is open; its level for the action reads.
         {
-            let (level, key) = (k.throttle, k.cfg.pressure_key.map(config::key_name).unwrap_or_default());
+            let (level, key) = (k.throttle, k.cfg.prompt_label(k.cfg.pressure_key).unwrap_or_default());
             let mut lines: Vec<String> = Vec::new();
             let both = triggers_held == [true; 2];
             let picture = |w: f32, h: f32| match split {

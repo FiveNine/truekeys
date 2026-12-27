@@ -385,14 +385,20 @@ pub fn key_for_action_anywhere(cfg: &Config, action: &str) -> Option<u16> {
         .find_map(|state| key_for_action(cfg, state, action))
 }
 
+/// Look up a resolved host key in the library's fixed order.
+pub fn keycap(cfg: &Config, keycaps: &[u16], key: u16) -> Option<u32> {
+    let label = cfg.prompt_key(key);
+    keycaps.iter().position(|&c| c == label).map(|i| KEYCAP_BASE + i as u32)
+}
+
 /// (Xbox icon number, keycap icon number) for every button with a key in `state`.
 /// `keycaps` lists the key code of keycap i (glyphs.bin order).
 pub fn icon_map(cfg: &Config, state: &str, keycaps: &[u16]) -> Vec<(u32, u32)> {
     let mut out = Vec::new();
     for &(n, pad, name) in BUTTONS {
         if let Some(k) = key_for(cfg, state, pad, name) {
-            if let Some(i) = keycaps.iter().position(|&c| c == k) {
-                out.push((n, KEYCAP_BASE + i as u32));
+            if let Some(icon) = keycap(cfg, keycaps, k) {
+                out.push((n, icon));
             }
         }
     }

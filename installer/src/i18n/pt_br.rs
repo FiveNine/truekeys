@@ -629,6 +629,8 @@ pub(super) fn text(en: &str) -> &str {
         "While the world map is open; keys not set here fall through to the menus." => "Enquanto o mapa estiver aberto, as demais teclas seguem as atribuições dos menus.",
         "Windows wouldn't let the app write truekeys.ini (a game in Program Files may need the app run as administrator)" => "O Windows impediu a gravação de truekeys.ini. Verifique as permissões da pasta do jogo, sobretudo em Arquivos de Programas.",
         "Working…" => "Processando…",
+        "Swap Y and Z in PengVIn prompts" => "Trocar Y e Z nos avisos do PengVIn",
+        "For QWERTZ if Y triggers Z. Only labels change." => "Se Y aciona Z no QWERTZ. Só muda as letras.",
         "Write a log while playing" => "Gravar um registro durante o jogo",
         "Write truekeys.ini (Ctrl+S). A backup is taken first." => "Gravar truekeys.ini (Ctrl+S). Um backup será feito antes.",
         "YOUR PRESETS" => "SUAS PREDEFINIÇÕES",
