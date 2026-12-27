@@ -289,6 +289,10 @@ impl MapPointer {
             }
             if down && !self.down && from != (x, y) {
                 self.fast_from = Some(from);
+            } else if self.down && from == (x, y) {
+                // A fresh absolute event can repeat the same endpoint. It
+                // does not invalidate the pending press or prove a drag.
+                self.fast_from = start;
             }
             self.client = Some(from);
         }
@@ -771,6 +775,33 @@ mod tests {
                 assert!((f32::from_bits(DRAG_FROM_X.load(Acquire)) - a).abs() < 1e-5);
                 assert!((f32::from_bits(DRAG_TO_X.load(Acquire)) - b).abs() < 1e-5);
             }
+        }
+        super::clear();
+    }
+
+    #[test]
+    fn repeated_absolute_endpoint_keeps_the_first_confirmed_move() {
+        use super::{MapButtons, MapPointer, Ordering::Acquire, DRAG_ON};
+        let _guard = CURSOR_TEST.lock().unwrap();
+        for press in [Some(25), None, Some(75)] {
+            super::clear();
+            let mut p = MapPointer::default();
+            let mut m = MapButtons::Idle;
+            let mut step = |down, seq, x, edges| {
+                let sample = p.sample_client(down, Some((x, 0.5, false)), seq, false, || Some([0, 0, 100, 100]));
+                p.map_button(down, sample, edges, 30)
+            };
+            assert!(!step(false, 1, 0.25, m.sample(true, false)));
+            if let Some(x) = press {
+                m.edge(false, (50 << 16) | x, Some([100, 100]));
+            }
+            for sequence in [2, 3] {
+                assert!(!step(true, sequence, 0.75, m.sample(true, true)));
+                assert_eq!(DRAG_ON.load(Acquire), 0);
+            }
+            m.edge(true, (50 << 16) | 75, Some([100, 100]));
+            assert_eq!(step(false, 4, 0.75, m.sample(true, false)), press != Some(25));
+            assert_eq!(DRAG_ON.swap(0, Acquire) != 0, press == Some(25));
         }
         super::clear();
     }
