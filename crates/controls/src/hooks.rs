@@ -67,7 +67,7 @@ const LEFT_STICK_CALL: u32 = 0x007A_4671;
 const RIGHT_STICK_CALL: u32 = 0x007A_4689;
 
 /// Actions in the game's table (ids index the counters).
-pub const ACTIONS: usize = 0x35a;
+pub const ACTIONS: usize = crate::config::ACTION_COUNT;
 pub const SLOTS: usize = 64;
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
@@ -471,6 +471,7 @@ pub mod learn {
     pub const GRATE_READS: u32 = 512;
     pub const PAUSE_READS: u32 = 2048;
     pub const PHOTO_READS: u32 = 4096;
+    pub const SHOP_LOOK_READS: u32 = 1 << 16;
 
     pub fn set_tracking(mask: u32, enabled: bool) {
         let current = READ_TRACKING.load(Ordering::Relaxed) & mask != 0;
@@ -497,6 +498,7 @@ pub mod learn {
     pub fn read(state: usize, tracking: u32) {
         if let Some(id) = id_of(state) {
             if (tracking & DOOR_READS != 0 && crate::door::watches(id))
+                || (tracking & SHOP_LOOK_READS != 0 && crate::picker::watches_preview(id))
                 || (tracking & VIEWFINDER_READS != 0 && crate::viewfinder::watches(id))
                 || (tracking & NAV_READS != 0 && crate::quick_nav::watches(id))
             {

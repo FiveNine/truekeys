@@ -6,6 +6,7 @@ pub(super) fn text(en: &str) -> &str {
         "The preset no longer matches and was deselected. Review your bindings before saving again." => "A predefinição não corresponde mais ao arquivo e foi desmarcada. Confira os controles antes de salvar novamente.",
         "Another window changed the app settings." => "Outra janela alterou as configurações do aplicativo.",
         "The preset changed outside the app." => "A predefinição foi alterada fora do aplicativo.",
+        "truekeys.ini changed while waiting for the game. Review the new file before saving again." => "O arquivo truekeys.ini mudou enquanto o aplicativo aguardava o jogo. Confira o novo arquivo antes de salvar novamente.",
         "The waiting bindings changed outside the app." => "As atribuições pendentes foram alteradas fora do aplicativo.",
         "The game restarted or truekeys.ini changed. The waiting bindings have been kept for review." => "O jogo reiniciou ou o truekeys.ini foi alterado. As atribuições pendentes foram mantidas para revisão.",
         "Open for review" => "Abrir para revisar",
@@ -629,6 +630,8 @@ pub(super) fn text(en: &str) -> &str {
         "While the world map is open; keys not set here fall through to the menus." => "Enquanto o mapa estiver aberto, as demais teclas seguem as atribuições dos menus.",
         "Windows wouldn't let the app write truekeys.ini (a game in Program Files may need the app run as administrator)" => "O Windows impediu a gravação de truekeys.ini. Verifique as permissões da pasta do jogo, sobretudo em Arquivos de Programas.",
         "Working…" => "Processando…",
+        "Swap Y and Z in PengVIn prompts" => "Trocar Y e Z nos avisos do PengVIn",
+        "For QWERTZ if Y triggers Z. Only labels change." => "Se Y aciona Z no QWERTZ. Só muda as letras.",
         "Write a log while playing" => "Gravar um registro durante o jogo",
         "Write truekeys.ini (Ctrl+S). A backup is taken first." => "Gravar truekeys.ini (Ctrl+S). Um backup será feito antes.",
         "YOUR PRESETS" => "SUAS PREDEFINIÇÕES",
@@ -712,6 +715,7 @@ pub(super) fn text(en: &str) -> &str {
 // before it has a translation, in which case it stays readable in English.
 macro_rules! pt_format {
     ("Couldn't read the waiting bindings ({e}).") => { "Falha ao ler as atribuições pendentes ({e})." };
+    ("Couldn't restore the previous bindings ({e}).") => { "Não foi possível restaurar as atribuições anteriores ({e})." };
     ("Couldn't save the waiting bindings ({e}).") => { "Falha ao salvar as atribuições pendentes ({e})." };
     (" Not a truekeys preset: {}.") => { " Arquivo de predefinição inválido para o truekeys. {}." };
     (" truekeys reported {} problem line{}.") => { " O truekeys encontrou {} linha{} com problemas." };
@@ -834,6 +838,9 @@ macro_rules! pt_format {
     ("unknown pad input {p}") => { "entrada de controle desconhecida {p}" };
     ("via hidden key {key}") => { "pela tecla oculta {key}" };
     ("keeping the game's FidelityFX loader as {}: {e}") => { "guardar o carregador FidelityFX do jogo como {}. {e}" };
+    ("creating temporary file {} for {LOADER}: {e}") => { "falha ao criar o arquivo temporário {} para {LOADER}. {e}" };
+    ("writing temporary file {} for {LOADER}: {e}") => { "falha ao gravar o arquivo temporário {} para {LOADER}. {e}" };
+    ("moving the temporary file to {}: {e}") => { "falha ao mover o arquivo temporário para {}. {e}" };
     ("writing truekeys to {}: {e}") => { "gravar o truekeys em {}. {e}" };
     ("writing truekeys for PengVIn: {e}") => { "erro ao gravar o truekeys para PengVIn. {e}" };
     ("writing {}: {e}") => { "erro ao gravar {}. {e}" };
