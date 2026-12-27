@@ -1834,8 +1834,19 @@ mod game {
         let window = host::os::focused_window();
         // Overlay mode (overlay.rs): for the rest of the step the game's window isn't in front, so
         // no key, click or mouse movement is taken; the cursor is let out below.
-        let overlay_key = k.cfg.overlay_key.map(|c| window.is_some() && host::os::async_key_down(i32::from(c)));
-        if let Some(on) = k.overlay.step(overlay_key) {
+        // Sample buffered clicks and the game's keyboard table before switching.
+        // Either can outlast the OS down bit by a frame.
+        let presses = host::os::take_presses();
+        let mut table = host::keys::read_game_keyboard();
+        let overlay_down = |code| {
+            if config::is_mouse_button(code) {
+                crate::confine::key_down_or(code, presses >> code & 1 != 0)
+            } else {
+                code < config::WHEEL_UP && (table.0[usize::from(code)] & KEY_DOWN != 0
+                    || host::os::async_key_down(i32::from(code)))
+            }
+        };
+        if let Some(on) = k.overlay.step(k.cfg.overlay_key, window.is_some(), overlay_down) {
             k.overlay.publish();
             k.log.line(if on { "OVERLAY mode on: the cursor is free, the game gets no keys or clicks" } else { "OVERLAY mode off" });
             if on {
@@ -1877,7 +1888,6 @@ mod game {
                 crate::menu::wheel_moved();
             }
         }
-        let mut table = host::keys::read_game_keyboard();
         if host::native::on() {
             for (code, down) in table.0.iter_mut().enumerate() {
                 if crate::native_host::mouse_key(code as u32) {
@@ -1886,9 +1896,12 @@ mod game {
             }
         }
         // Clicks shorter than the time between two steps: down for this step all the same.
-        let presses = host::os::take_presses();
         let mut held: Vec<u16> = Vec::new();
         for &code in &k.keys {
+            // Avoid a second asynchronous read of the switch between sampling and dispatch.
+            if code < config::WHEEL_UP && k.cfg.overlay_key == Some(code) {
+                continue;
+            }
             let down = match code {
                 config::WHEEL_UP => now < k.wheel_until[0],
                 config::WHEEL_DOWN => now < k.wheel_until[1],

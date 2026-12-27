@@ -13,53 +13,95 @@ pub fn on() -> bool {
     ON.load(Relaxed)
 }
 
-/// The mode's switch: a press of the key turns it on, the next one off.
+/// Own the complete toggle press, including a hold that crosses a settings reload.
 #[derive(Default)]
 pub struct Switch {
-    down: bool,
+    pressed: Option<u16>,
     on: bool,
 }
 
 impl Switch {
-    /// One tick. `key`: whether the key is down, None with no key set (the mode is off then).
-    /// Returns the new state when it changed.
-    pub fn step(&mut self, key: Option<bool>) -> Option<bool> {
-        let was = self.on;
-        let down = key.unwrap_or(false);
+    // On the closing edge the same button could otherwise reach both its
+    // gameplay alias and the game's own native action on every held frame.
+    fn active(&self) -> bool {
+        self.on || self.pressed.is_some()
+    }
+
+    /// Losing focus is not a release. Wait for a sample of the original key.
+    pub fn step(&mut self, key: Option<u16>, focused: bool, down: impl Fn(u16) -> bool) -> Option<bool> {
+        let was = self.active();
         if key.is_none() {
             self.on = false;
-        } else if down && !self.down {
-            self.on = !self.on;
         }
-        self.down = down;
-        (self.on != was).then_some(self.on)
+        if focused {
+            if let Some(code) = self.pressed {
+                if !down(code) {
+                    self.pressed = None;
+                }
+            } else if let Some(code) = key.filter(|&code| down(code)) {
+                self.on = !self.on;
+                self.pressed = Some(code);
+            }
+        }
+        let active = self.active();
+        (active != was).then_some(active)
     }
 
     /// Makes the state what the hooks see.
     pub fn publish(&self) {
-        ON.store(self.on, Relaxed);
+        ON.store(self.active(), Relaxed);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::key_code;
 
     #[test]
     fn one_change_per_press() {
-        let mut s = Switch::default();
-        assert_eq!(s.step(Some(false)), None);
-        assert_eq!(s.step(Some(true)), Some(true));
-        assert_eq!(s.step(Some(true)), None); // held
-        assert_eq!(s.step(Some(false)), None);
-        assert_eq!(s.step(Some(true)), Some(false));
+        for name in ["Mouse1", "Mouse5", "F6", "PageDown"] {
+            let mut s = Switch::default();
+            let key = key_code(name);
+            for _ in 0..3 {
+                assert_eq!(s.step(key, true, |_| false), None);
+                assert_eq!(s.step(key, true, |_| true), Some(true));
+                assert_eq!(s.step(key, true, |_| true), None);
+                assert_eq!(s.step(key, true, |_| false), None);
+                for _ in 0..10 {
+                    assert_eq!(s.step(key, true, |_| true), None);
+                    assert!(s.active());
+                }
+                assert_eq!(s.step(key, true, |_| false), Some(false));
+                assert!(!s.active());
+            }
+        }
     }
 
     #[test]
     fn taking_the_key_away_turns_it_off() {
         let mut s = Switch::default();
-        s.step(Some(true));
-        assert_eq!(s.step(None), Some(false));
-        assert_eq!(s.step(None), None);
+        s.step(key_code("F6"), true, |_| true);
+        assert_eq!(s.step(None, true, |_| false), Some(false));
+        assert_eq!(s.step(None, true, |_| panic!("no key to poll")), None);
+    }
+
+    #[test]
+    fn closing_press_survives_focus_loss_and_live_remapping() {
+        let click = key_code("Mouse1").unwrap();
+        for next in [None, key_code("F6"), Some(click)] {
+            let mut s = Switch::default();
+            for down in [true, false, true] {
+                s.step(Some(click), true, |_| down);
+            }
+            assert_eq!(s.step(next, false, |_| panic!("unfocused")), None);
+            assert_eq!(s.step(next, true, |code| code == click), None);
+            assert!(s.active());
+            assert_eq!(s.step(next, true, |_| false), Some(false));
+            if next != Some(click) {
+                assert_eq!(s.step(next, true, |code| code == click), None);
+                assert!(!s.active());
+            }
+        }
     }
 }
