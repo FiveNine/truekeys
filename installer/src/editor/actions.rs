@@ -244,6 +244,10 @@ mod tests {
         assert_eq!(find("ID_132").unwrap().name, "VEH_ARTICULATED_ARM_MOVE_UD");
         // A label is the name in plain words: no invented names.
         assert_eq!(find("PICKUP").unwrap().label, "Pickup");
+        let secondary = find("ID_06C").unwrap();
+        assert_eq!(secondary.label, "Weapon secondary action");
+        assert_eq!(secondary.zh().unwrap().0, "武器次要动作");
+        assert_eq!(find("VEH_SUB_ASCEND").unwrap().label, "Submarine ascend");
         assert_eq!(find("VEH_CAR_ACCELERATE").unwrap().label, "Car accelerate");
         assert_eq!(find("LOOK_UP_ONLY").unwrap().label, "Look up");
         assert_eq!(find("ID_34B").unwrap().label, "Unnamed 34B");

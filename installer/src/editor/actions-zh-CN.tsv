@@ -102,7 +102,7 @@ index	name	label	purpose
 0x069	DIVE	潜水	游泳时潜入水下。
 0x06a	DROP_WEAPON	丢弃武器
 0x06b	DROP_AMMO	丢弃弹药
-0x06c	WEAPON_SUB_ACTION	水下武器动作
+0x06c	WEAPON_SUB_ACTION	武器次要动作
 0x06d	QUICK_THROW	快速投掷	投出当前装备的投掷物。
 0x06e	QUICK_THROW_AIM	瞄准快速投掷	瞄准快速投掷（RB）。
 0x06f	THROW_CANCEL	取消投掷
