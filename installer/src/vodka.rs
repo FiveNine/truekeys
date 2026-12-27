@@ -12,68 +12,16 @@ use crate::i18n::tr;
 use std::path::Path;
 
 pub const FILE: &str = "bindings.ini";
-const NOTE: &str = "# truekeys; before: ";
-const UNSET: &str = "not set";
-
-/// VODKA's on / off words.
-fn flag(value: &str) -> Option<bool> {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "1" | "on" | "true" | "yes" => Some(true),
-        "0" | "off" | "false" | "no" => Some(false),
-        _ => None,
-    }
-}
-
-/// The last `Enabled` line (VODKA takes the last): its index and value without a comment.
-fn enabled_line(lines: &[&str]) -> Option<(usize, String)> {
-    lines.iter().enumerate().rev().find_map(|(i, l)| {
-        let code = l.split('#').next().unwrap_or("").trim();
-        let (k, v) = code.split_once('=')?;
-        k.trim().eq_ignore_ascii_case("Enabled").then(|| (i, v.trim().to_string()))
-    })
-}
-
-fn mode_on(text: &str) -> bool {
-    let lines: Vec<&str> = text.trim_start_matches('\u{FEFF}').lines().collect();
-    enabled_line(&lines).is_none_or(|(_, v)| flag(&v) != Some(false))
-}
+#[path = "../../crates/controls/src/vodka_ini.rs"]
+mod bindings;
+use bindings::{switch_back, switch_off};
+#[cfg(test)]
+use bindings::mode_on;
 
 fn split(text: &str) -> (&str, &str, &str) {
     let bom = if text.starts_with('\u{FEFF}') { "\u{FEFF}" } else { "" };
     let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
     (bom, eol, &text[bom.len()..])
-}
-
-/// The file with VODKA's own keyboard mode off; `None` when it is off already.
-pub fn switch_off(text: &str) -> Option<String> {
-    if !mode_on(text) {
-        return None;
-    }
-    let (bom, eol, body) = split(text);
-    let mut lines: Vec<String> = body.lines().map(String::from).collect();
-    let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-    match enabled_line(&refs) {
-        Some((i, _)) => lines[i] = format!("Enabled = 0  {NOTE}{}", lines[i].trim_end()),
-        None => lines.insert(0, format!("Enabled = 0  {NOTE}{UNSET}")),
-    }
-    Some(lines.into_iter().fold(bom.to_string(), |acc, l| acc + &l + eol))
-}
-
-/// The file with truekeys' line put back as it was; `None`: none of ours in it.
-pub fn switch_back(text: &str) -> Option<String> {
-    if !text.contains(NOTE) {
-        return None;
-    }
-    let (bom, eol, body) = split(text);
-    let mut out = bom.to_string();
-    for l in body.lines() {
-        match l.split_once(NOTE) {
-            Some((_, before)) if before.trim() == UNSET => {}
-            Some((_, before)) => out = out + before + eol,
-            None => out = out + l + eol,
-        }
-    }
-    Some(out)
 }
 
 /// Like Config::parse, a header must have both brackets. A malformed line
@@ -167,9 +115,9 @@ pub fn switch_off_in(dir: &Path, log: &mut Vec<String>) -> Result<(), String> {
 /// Puts the game folder's bindings file back (a file truekeys made goes, when nothing else is in it).
 pub fn switch_back_in(dir: &Path, log: &mut Vec<String>) -> Result<(), String> {
     let path = dir.join(FILE);
-    let Some(old) = read(&path)?.into() else { return Ok(()) };
+    let old = read(&path)?;
     let Some(new) = switch_back(&old) else { return Ok(()) };
-    if new.trim_start_matches('\u{FEFF}').trim().is_empty() {
+    if new.is_empty() {
         std::fs::remove_file(&path).map_err(|e| tr_format!("removing {}: {e}", path.display(), e = e))?;
     } else {
         write(&path, &new).map_err(|e| tr_format!("writing {}: {e}", path.display(), e = e))?;
@@ -245,6 +193,16 @@ mod tests {
         switch_off_in(&d, &mut log).unwrap();
         switch_back_in(&d, &mut log).unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "Enabled = 1\r\nMoveUp = W\r\n");
+        // Americas Launcher stores the previous value rather than the entire line.
+        std::fs::write(&p, "Enabled = 0  # truekeys; before: 1\r\nMoveUp = Z").unwrap();
+        switch_back_in(&d, &mut log).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "Enabled = 1\r\nMoveUp = Z");
+        for original in ["  \r\n\n", "\u{feff}", "Enabled = 1  # mine  \r\nMoveUp = W"] {
+            std::fs::write(&p, original).unwrap();
+            switch_off_in(&d, &mut log).unwrap();
+            switch_back_in(&d, &mut log).unwrap();
+            assert_eq!(std::fs::read_to_string(&p).unwrap(), original);
+        }
         std::fs::remove_dir_all(&d).unwrap();
     }
 }
