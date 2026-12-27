@@ -166,16 +166,25 @@ pub fn switch_flight_keys(doc: &Doc, state: &'static super::model::State) -> sup
         // The normal editor move preserves comments and masks inherited Num8/Num5.
         d = super::ops::move_control(&d, name, c, from, to)?.0;
     }
+    set_vehicle_hint(&mut d, name, restore);
+    Ok((d, Vec::new()))
+}
+
+pub(super) fn set_vehicle_hint(d: &mut Doc, name: &str, restore: bool) {
     // Update only the shipped hint in this section, leaving personal notes intact.
-    let numpad = "# Pitch and roll are on the numpad only (NumLock on): the arrows keep their D-pad jobs.";
-    let letters = "# The optional IJKL layout uses I/K for pitch and J/L for roll.";
+    let (numpad, letters) = if name == "car" {
+        ("# The claw / articulated arm vehicle counts as a car (kind 0). Num8 / Num5 move its arm up / down",
+         "# The claw / articulated arm vehicle counts as a car (kind 0). I / K move its arm up / down")
+    } else {
+        ("# Pitch and roll are on the numpad only (NumLock on): the arrows keep their D-pad jobs.",
+         "# The optional IJKL layout uses I/K for pitch and J/L for roll.")
+    };
     let (old, new) = if restore { (letters, numpad) } else { (numpad, letters) };
     for section in d.sections().into_iter().filter(|s| s.name == name) {
         for i in section.start..section.end {
             if d.lines[i].raw == old { d.set_line(i, new.into()); }
         }
     }
-    Ok((d, Vec::new()))
 }
 
 fn apply_gta(doc: &Doc) -> Applied {

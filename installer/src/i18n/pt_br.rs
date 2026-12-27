@@ -6,6 +6,7 @@ pub(super) fn text(en: &str) -> &str {
         "The preset no longer matches and was deselected. Review your bindings before saving again." => "A predefinição não corresponde mais ao arquivo e foi desmarcada. Confira os controles antes de salvar novamente.",
         "Another window changed the app settings." => "Outra janela alterou as configurações do aplicativo.",
         "The preset changed outside the app." => "A predefinição foi alterada fora do aplicativo.",
+        "truekeys.ini changed while waiting for the game. Review the new file before saving again." => "O arquivo truekeys.ini mudou enquanto o aplicativo aguardava o jogo. Confira o novo arquivo antes de salvar novamente.",
         "The waiting bindings changed outside the app." => "As atribuições pendentes foram alteradas fora do aplicativo.",
         "The game restarted or truekeys.ini changed. The waiting bindings have been kept for review." => "O jogo reiniciou ou o truekeys.ini foi alterado. As atribuições pendentes foram mantidas para revisão.",
         "Open for review" => "Abrir para revisar",
@@ -54,6 +55,11 @@ pub(super) fn text(en: &str) -> &str {
         "Aims down the sight (L3 while aiming)." => "Usa a mira da arma (L3 ao mirar).",
         "Aims the weapon (LT)." => "Mira com a arma.",
         "Use the numpad" => "Usar teclado numérico",
+        "No numpad for vehicles" => "Veículos sem numérico",
+        "Restore vehicle keys" => "Restaurar teclas de veículos",
+        "I/K for lean and the arm, IJKL for flight, [ and ] for targets. Keeps GTA flight and motorbike controls." => "I/K para inclinar e mover o braço, IJKL para voar e [ e ] para os alvos. Mantém o voo e a moto do GTA.",
+        "Restore the numpad for vehicles. Keeps any aircraft already set to IJKL before the change." => "Restaura o teclado numérico dos veículos. Mantém as aeronaves que já usavam IJKL antes da mudança.",
+        "Check the vehicle keys before saving. Changes to target selection take effect on the next game start." => "Confira as teclas dos veículos antes de salvar. A troca de alvos muda na próxima vez que iniciar o jogo.",
         "Use IJKL" => "Usar IJKL",
         "Only this aircraft. I/K for pitch, J/L for roll." => "Só para esta aeronave. I/K para arfagem e J/L para rolagem.",
         "Aircraft pitch down" => "Baixar o nariz da aeronave",
@@ -624,6 +630,8 @@ pub(super) fn text(en: &str) -> &str {
         "While the world map is open; keys not set here fall through to the menus." => "Enquanto o mapa estiver aberto, as demais teclas seguem as atribuições dos menus.",
         "Windows wouldn't let the app write truekeys.ini (a game in Program Files may need the app run as administrator)" => "O Windows impediu a gravação de truekeys.ini. Verifique as permissões da pasta do jogo, sobretudo em Arquivos de Programas.",
         "Working…" => "Processando…",
+        "Swap Y and Z in PengVIn prompts" => "Trocar Y e Z nos avisos do PengVIn",
+        "For QWERTZ if Y triggers Z. Only labels change." => "Se Y aciona Z no QWERTZ. Só muda as letras.",
         "Write a log while playing" => "Gravar um registro durante o jogo",
         "Write truekeys.ini (Ctrl+S). A backup is taken first." => "Gravar truekeys.ini (Ctrl+S). Um backup será feito antes.",
         "YOUR PRESETS" => "SUAS PREDEFINIÇÕES",
@@ -707,6 +715,7 @@ pub(super) fn text(en: &str) -> &str {
 // before it has a translation, in which case it stays readable in English.
 macro_rules! pt_format {
     ("Couldn't read the waiting bindings ({e}).") => { "Falha ao ler as atribuições pendentes ({e})." };
+    ("Couldn't restore the previous bindings ({e}).") => { "Não foi possível restaurar as atribuições anteriores ({e})." };
     ("Couldn't save the waiting bindings ({e}).") => { "Falha ao salvar as atribuições pendentes ({e})." };
     (" Not a truekeys preset: {}.") => { " Arquivo de predefinição inválido para o truekeys. {}." };
     (" truekeys reported {} problem line{}.") => { " O truekeys encontrou {} linha{} com problemas." };
@@ -801,6 +810,7 @@ macro_rules! pt_format {
     ("line {}: unknown key \"{}\" (the game skips this line)") => { "linha {} com tecla desconhecida \"{}\". O jogo ignora essa linha" };
     ("line {}: {e} (the game skips this word)") => { "linha {} com erro {e}. O jogo ignora esse termo" };
     ("making {}: {e}") => { "erro ao criar {}. {e}" };
+    ("Check {key} in [{section}]. A vehicle key is in use or customized. Nothing changed.") => { "Confira {key} em [{section}]. Uma tecla de veículo está em uso ou foi alterada. Nada mudou." };
     ("Check {num} and {letter}. A key is in use or the flight controls were customized. Nothing changed.") => { "Confira {num} e {letter}. Uma tecla está em uso ou os controles de voo foram personalizados. Nada foi alterado." };
     ("no [{name}] section") => { "seção [{name}] ausente" };
     ("no [{section}] section in this file") => { "a seção [{section}] não existe neste arquivo" };
@@ -828,6 +838,9 @@ macro_rules! pt_format {
     ("unknown pad input {p}") => { "entrada de controle desconhecida {p}" };
     ("via hidden key {key}") => { "pela tecla oculta {key}" };
     ("keeping the game's FidelityFX loader as {}: {e}") => { "guardar o carregador FidelityFX do jogo como {}. {e}" };
+    ("creating temporary file {} for {LOADER}: {e}") => { "falha ao criar o arquivo temporário {} para {LOADER}. {e}" };
+    ("writing temporary file {} for {LOADER}: {e}") => { "falha ao gravar o arquivo temporário {} para {LOADER}. {e}" };
+    ("moving the temporary file to {}: {e}") => { "falha ao mover o arquivo temporário para {}. {e}" };
     ("writing truekeys to {}: {e}") => { "gravar o truekeys em {}. {e}" };
     ("writing truekeys for PengVIn: {e}") => { "erro ao gravar o truekeys para PengVIn. {e}" };
     ("writing {}: {e}") => { "erro ao gravar {}. {e}" };

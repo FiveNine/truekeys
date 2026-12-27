@@ -268,6 +268,8 @@ pub struct Config {
     pub pressure_counts: f32,
     /// Show the game's toast about the pressure key on each load into the world (toast.rs).
     pub pressure_note: bool,
+    /// PengVIn can report the opposite letter for Y and Z on QWERTZ.
+    pengvin_swap_yz_prompts: bool,
     /// The game runs under VODKA (set by the installer's VODKA option): its own keyboard and
     /// mouse mode is switched off in the bindings file it uses (vodka.rs).
     pub vodka: bool,
@@ -316,7 +318,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { sections: Vec::new(), aim_key: None, tap_ms: 120, hold_ms: 220, wheel_ms: 120, wheel_gap_ms: 130, host_pad: HostPad::Auto, log: false, log_reads: false, pressure_key: Some(0xA4), pressure_counts: 500.0, pressure_note: true, vodka: false, overlay_key: None, pressure_actions: Vec::new(), car_throttle: Default::default(), map_pan_speed: 600.0, map_cursor_speed: 1.0, map_click_slop: 30, write_watch: false, map_drag_invert: false, map_wheel_invert: false, write_actions: Vec::new(), snap_action: None, caller_action: None, watch_action: None, scan_action: None, rebind: Vec::new(), memscan_action: None, rebind_copy: Vec::new(), native_actions: Vec::new(), keybind: Vec::new(), kinds: Vec::new(), mouse: Mouse::default() }
+        Config { sections: Vec::new(), aim_key: None, tap_ms: 120, hold_ms: 220, wheel_ms: 120, wheel_gap_ms: 130, host_pad: HostPad::Auto, log: false, log_reads: false, pressure_key: Some(0xA4), pressure_counts: 500.0, pressure_note: true, pengvin_swap_yz_prompts: false, vodka: false, overlay_key: None, pressure_actions: Vec::new(), car_throttle: Default::default(), map_pan_speed: 600.0, map_cursor_speed: 1.0, map_click_slop: 30, write_watch: false, map_drag_invert: false, map_wheel_invert: false, write_actions: Vec::new(), snap_action: None, caller_action: None, watch_action: None, scan_action: None, rebind: Vec::new(), memscan_action: None, rebind_copy: Vec::new(), native_actions: Vec::new(), keybind: Vec::new(), kinds: Vec::new(), mouse: Mouse::default() }
     }
 }
 
@@ -474,19 +476,39 @@ fn parse_target(word: &str, groups: &[(String, Vec<Target>)], out: &mut Vec<Targ
 /// The game's action table (index, name hash, INPUT_ name where known).
 const ACTION_TABLE: &str = include_str!("../../../data/actions.tsv");
 
+/// Action IDs in the supported build, in the order of data/actions.tsv.
+pub const ACTION_COUNT: usize = 0x35a;
+
+/// Start of each row. Looking up an unnamed ID used to parse the entire table
+/// every time, including on every reload of an unchanged binding.
+static ACTION_ROWS: [u16; ACTION_COUNT] = {
+    let bytes = ACTION_TABLE.as_bytes();
+    assert!(bytes.len() <= u16::MAX as usize);
+    let mut rows = [0; ACTION_COUNT];
+    let (mut row, mut i) = (0, 0);
+    while i < bytes.len() {
+        if i == 0 || bytes[i - 1] == b'\n' {
+            rows[row] = i as u16;
+            row += 1;
+        }
+        i += 1;
+    }
+    assert!(row == ACTION_COUNT);
+    rows
+};
+
 /// An action name as the code compares it, upper case: `ID_<hex>` (an action by its index) becomes
 /// the action's name when data/actions.tsv has one, so `ID_132` and `VEH_ARTICULATED_ARM_MOVE_UD`
 /// are the same action everywhere (files written before the name was known keep working).
 pub fn canonical_action(name: &str) -> String {
     let up = name.trim_start_matches("INPUT_").to_ascii_uppercase();
     let Some(index) = up.strip_prefix("ID_").and_then(|h| usize::from_str_radix(h, 16).ok()) else { return up };
-    ACTION_TABLE
-        .lines()
-        .find_map(|line| {
-            let mut f = line.split('\t');
-            let i = usize::from_str_radix(f.next()?.trim_start_matches("0x"), 16).ok()?;
-            (i == index).then(|| f.nth(1).map(str::trim).and_then(|n| n.strip_prefix("INPUT_")).filter(|n| !n.is_empty()).map(String::from))?
-        })
+    let Some(&start) = ACTION_ROWS.get(index) else { return up };
+    ACTION_TABLE[usize::from(start)..].lines().next()
+        .and_then(|line| line.split('\t').nth(2))
+        .and_then(|name| name.trim().strip_prefix("INPUT_"))
+        .filter(|name| !name.is_empty())
+        .map(String::from)
         .unwrap_or(up)
 }
 
@@ -534,6 +556,27 @@ impl ReplyButtons {
 }
 
 impl Config {
+    /// Both the controls and the icon renderer read the same file, even on other hosts.
+    pub fn parse_for_host(text: &str, pengvin: bool) -> (Config, Vec<String>) {
+        let (mut cfg, notes) = Self::parse(text);
+        cfg.pengvin_swap_yz_prompts &= pengvin;
+        (cfg, notes)
+    }
+
+    /// The label to draw after resolving a binding. Inputs and aliases keep the host's codes.
+    pub fn prompt_key(&self, key: u16) -> u16 {
+        match (self.pengvin_swap_yz_prompts, key) {
+            (true, 0x59) => 0x5A,
+            (true, 0x5A) => 0x59,
+            _ => key,
+        }
+    }
+
+    /// The label in the overlay and pressure help messages and the pressure meter.
+    pub fn prompt_label(&self, key: Option<u16>) -> Option<String> {
+        key.map(|k| key_name(self.prompt_key(k)))
+    }
+
     /// The configuration in `text`, and one note per line not understood ("line N: why"). Lines
     /// not understood are left out; everything else still applies.
     pub fn parse(text: &str) -> (Config, Vec<String>) {
@@ -748,6 +791,13 @@ impl Config {
                     "on" => true,
                     "off" => false,
                     _ => return Err(alloc::format!("pressure_note: expected on or off, not {value}")),
+                }
+            }
+            "pengvin_swap_yz_prompts" => {
+                self.pengvin_swap_yz_prompts = match value.to_ascii_lowercase().as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(alloc::format!("pengvin_swap_yz_prompts: expected on or off, not {value}")),
                 }
             }
             "vodka" => {
@@ -1331,6 +1381,23 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
     }
 
     #[test]
+    fn pengvin_yz_only_changes_two_prompt_labels() {
+        for (value, pengvin, enabled) in [("on", true, true), ("off", true, false), ("on", false, false), ("bad", true, false)] {
+            let text = alloc::format!("[options]\npressure_key = Y\noverlay_key = Z\npengvin_swap_yz_prompts = {value}\n");
+            let (cfg, notes) = Config::parse_for_host(&text, pengvin);
+            assert_eq!(notes.len(), usize::from(value == "bad"));
+            assert_eq!(cfg.pressure_key, Some(0x59));
+            assert_eq!(cfg.overlay_key, Some(0x5A));
+            assert_eq!(cfg.prompt_label(cfg.pressure_key).as_deref(), Some(if enabled { "Z" } else { "Y" }));
+            assert_eq!(cfg.prompt_label(cfg.overlay_key).as_deref(), Some(if enabled { "Y" } else { "Z" }));
+            for key in 0..=WHEEL_DOWN {
+                assert_eq!(cfg.prompt_key(key) != key, enabled && matches!(key, 0x59 | 0x5A));
+                assert_eq!(cfg.prompt_key(cfg.prompt_key(key)), key);
+            }
+        }
+    }
+
+    #[test]
     fn shop_and_atm_keys_follow_the_layout() {
         let (stock, _) = Config::parse(include_str!("../../../config/truekeys.ini"));
         assert_eq!(stock.atm_amount_keys(), [0x41, 0x44]);
@@ -1778,6 +1845,22 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
                 }
             }
         }
+    }
+
+    #[test]
+    fn every_numeric_alias_matches_the_shipped_action_table() {
+        for (i, line) in ACTION_TABLE.lines().enumerate() {
+            let mut fields = line.split('\t');
+            let number = fields.next().unwrap().trim_start_matches("0x");
+            assert_eq!(usize::from_str_radix(number, 16), Ok(i));
+            let name = fields.nth(1).and_then(|n| n.trim().strip_prefix("INPUT_")).filter(|n| !n.is_empty());
+            let id = format!("ID_{i:03X}");
+            assert_eq!(canonical_action(&id), name.unwrap_or(&id), "{id}");
+        }
+        assert_eq!(canonical_action("INPUT_ID_00132"), "VEH_ARTICULATED_ARM_MOVE_UD");
+        assert_eq!(canonical_action("id_0034b"), "ID_0034B");
+        assert_eq!(canonical_action("id_35a"), "ID_35A");
+        assert_eq!(canonical_action("id_ffff"), "ID_FFFF");
     }
 
     #[test]

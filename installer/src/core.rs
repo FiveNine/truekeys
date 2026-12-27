@@ -64,7 +64,7 @@ pub struct Status {
     pub game: Option<PathBuf>,
     pub loader: Loader,
     /// A current DLL can be paired with an old or missing library after a failed update.
-    icons_current: bool,
+    pub icons_current: bool,
     /// The game's own DLL kept under its other name.
     pub original_kept: bool,
     /// PengVIn's slot, and the game's own DLL of it kept under its other name.
@@ -84,7 +84,9 @@ impl Status {
     }
 
     pub fn up_to_date(&self) -> bool {
+        // The Windows installer has no PengVIn DLL to compare or update.
         self.loader == Loader::Truekeys { current: true } && self.icons_current
+            && (cfg!(windows) || !matches!(self.runtime, Loader::Truekeys { current: false }))
     }
 
     /// Set up for PengVIn.
@@ -216,12 +218,18 @@ fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 pub(crate) fn write_staged(path: &Path, tmp: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    stage_file(path, tmp, bytes).map_err(|(_, e)| e)
+}
+
+enum WriteStep { Create, Write, Replace }
+
+fn stage_file(path: &Path, tmp: &Path, bytes: &[u8]) -> Result<(), (WriteStep, std::io::Error)> {
     use std::io::Write;
     // Do not truncate another writer's staging file or remove it on failure.
-    let mut file = fs::File::create_new(tmp)?;
-    let result = file.write_all(bytes);
+    let mut file = fs::File::create_new(tmp).map_err(|e| (WriteStep::Create, e))?;
+    let result = file.write_all(bytes).map_err(|e| (WriteStep::Write, e));
     drop(file);
-    result.and_then(|()| fs::rename(tmp, path)).inspect_err(|_| {
+    result.and_then(|()| fs::rename(tmp, path).map_err(|e| (WriteStep::Replace, e))).inspect_err(|_| {
         let _ = fs::remove_file(tmp);
     })
 }
@@ -348,14 +356,24 @@ fn install_loader(dir: &Path, st: &Status, standin: &[u8], log: &mut Vec<String>
             ));
         }
     }
-    write_file(&loader, standin).map_err(|e| {
-        let mut message = tr_format!("writing truekeys to {}: {e}", loader.display(), e = e);
-        if e.kind() == std::io::ErrorKind::PermissionDenied || (cfg!(windows) && e.raw_os_error() == Some(32)) {
-            message.push_str(tr(". Close the game and check write access to the folder and DLL."));
+    let tmp = loader.with_extension("truekeys-tmp");
+    stage_file(&loader, &tmp, standin).map_err(|(step, e)| loader_error(&loader, &tmp, step, e))
+}
+
+fn loader_error(loader: &Path, tmp: &Path, step: WriteStep, e: std::io::Error) -> String {
+    let mut message = if cfg!(windows) {
+        match step {
+            WriteStep::Create => tr_format!("creating temporary file {} for {LOADER}: {e}", tmp.display(), LOADER = LOADER, e = e),
+            WriteStep::Write => tr_format!("writing temporary file {} for {LOADER}: {e}", tmp.display(), LOADER = LOADER, e = e),
+            WriteStep::Replace => tr_format!("moving the temporary file to {}: {e}", loader.display(), e = e),
         }
-        message
-    })?;
-    Ok(())
+    } else {
+        tr_format!("writing truekeys to {}: {e}", loader.display(), e = e)
+    };
+    if e.kind() == std::io::ErrorKind::PermissionDenied || (cfg!(windows) && e.raw_os_error() == Some(32)) {
+        message.push_str(tr(". Close the game and check write access to the folder and DLL."));
+    }
+    message
 }
 
 /// The installer may replace both settings files. Check them before changing any DLLs,
@@ -584,6 +602,25 @@ mod tests {
     }
 
     #[test]
+    fn a_pengvin_install_needs_its_own_matching_runtime_on_linux() {
+        let d = folder("pengvin-version");
+        fs::write(d.join(LOADER), payload::standin().unwrap()).unwrap();
+        fs::write(d.join(LIBRARY), payload::LIBRARY).unwrap();
+        fs::write(d.join(RUNTIME), MARK).unwrap();
+        let st = inspect(&d).unwrap();
+        assert_eq!(st.runtime, Loader::Truekeys { current: false });
+        assert_eq!(st.up_to_date(), cfg!(windows));
+        #[cfg(not(windows))]
+        {
+            fs::write(d.join(RUNTIME), payload::pengvin().unwrap()).unwrap();
+            assert!(inspect(&d).unwrap().up_to_date());
+        }
+        fs::write(d.join(RUNTIME), b"unrelated").unwrap();
+        assert!(inspect(&d).unwrap().up_to_date());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
     fn a_current_loader_still_needs_its_matching_icon_library() {
         let d = folder("icons");
         fs::write(d.join(LOADER), payload::standin().unwrap()).unwrap();
@@ -642,6 +679,42 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_busy_staging_file_is_not_reported_as_a_blocked_dll_replacement() {
+        use crate::i18n::{set, Language::*};
+        let d = folder("loader-stage-language");
+        let dll = d.join(LOADER);
+        let tmp = dll.with_extension("truekeys-tmp");
+        fs::write(&dll, b"working").unwrap();
+        fs::write(d.join(LOADER_ORIGINAL), b"game").unwrap();
+        fs::write(&tmp, b"other installer").unwrap();
+        let mut st = inspect(&d).unwrap();
+        st.loader = Loader::Truekeys { current: false };
+        st.original_kept = true;
+        let error = fs::File::create_new(&tmp).unwrap_err().to_string();
+        for (lang, create, write, replace) in [
+            (English, "creating", "writing", "moving"),
+            (SimplifiedChinese, "创建", "写入", "移动"),
+            (BrazilianPortuguese, "criar", "gravar", "mover"),
+        ] {
+            set(lang);
+            let msg = install_loader(&d, &st, b"update", &mut vec![]).unwrap_err();
+            assert!(msg.contains(create) && msg.contains(tmp.to_str().unwrap()), "{msg}");
+            assert!(msg.contains(LOADER) && msg.contains(&error), "{msg}");
+            for (step, code, verb, path) in [(WriteStep::Write, 112, write, &tmp), (WriteStep::Replace, 32, replace, &dll)] {
+                let message = loader_error(&dll, &tmp, step, std::io::Error::from_raw_os_error(code));
+                assert!(message.contains(verb) && message.contains(path.to_str().unwrap()), "{message}");
+                assert!(message.contains(&std::io::Error::from_raw_os_error(code).to_string()), "{message}");
+            }
+        }
+        set(English);
+        assert_eq!(fs::read(&tmp).unwrap(), b"other installer");
+        assert_eq!(fs::read(&dll).unwrap(), b"working");
+        assert_eq!(fs::read(d.join(LOADER_ORIGINAL)).unwrap(), b"game");
+        fs::remove_dir_all(d).unwrap();
+    }
+
     #[test]
     fn loader_write_failure_keeps_the_game_runnable() {
         let d = folder("loader-write-failed");
@@ -683,7 +756,7 @@ mod tests {
         let lock = fs::OpenOptions::new().read(true).share_mode(1).open(&slot).unwrap();
         let message = install_loader(&d, &st, b"new", &mut vec![]).unwrap_err();
         drop(lock);
-        assert!(message.contains(LOADER) && message.contains("Close the game"), "{message}");
+        assert!(message.contains(LOADER) && message.contains("Close the game") && message.contains("moving"), "{message}");
         assert_eq!(fs::read(&slot).unwrap(), b"game");
         assert_eq!(fs::read(&kept).unwrap(), b"game");
         assert!(!slot.with_extension("truekeys-tmp").exists());

@@ -1,4 +1,4 @@
-//! The in-world item picker (food, drinks, workout weights): whether its list is shown.
+//! In-world item pickers (food, drinks, workout weights) and shop menus.
 
 use crate::config::{Config, Target, WeaponOp, What, WHEEL_DOWN, WHEEL_UP};
 
@@ -25,9 +25,40 @@ pub fn widget_visible(flags: u32, enabled: u8) -> bool {
     enabled == 1 && (flags & 0x400 == 0 || flags & 0x800 != 0)
 }
 
+// LOOK_LR/UD, SHOP_MENU_LEFT/RIGHT and GAME_MENU_ACCEPT. Reject gameplay,
+// bulk reads and the feed dialog even while the shop HUD is cached.
+const PREVIEW: [usize; 5] = [0x006, 0x007, 0x178, 0x179, 0x1A9];
+const BLOCKED: [usize; 3] = [0x033, 0x034, 0x29E]; // ATTACK, AIM, FEED_MESSAGE_ACCEPT
+
+#[inline]
+pub fn watches_preview(id: usize) -> bool {
+    PREVIEW.contains(&id) || BLOCKED.contains(&id)
+}
+
+pub fn preview(read: impl Fn(usize, u32) -> bool) -> bool {
+    // Called before next_frame: use only the last completed input cycle.
+    PREVIEW.iter().all(|&i| read(i, 0)) && !BLOCKED.iter().any(|&i| read(i, 0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shop_preview_needs_current_reads_even_while_the_hud_is_cached() {
+        let matches = |ids: &[usize]| preview(|i, age| age == 0 && watches_preview(i) && ids.contains(&i));
+        let salon = [6, 7, 0x178, 0x179, 0x1A9];
+        assert!(matches(&salon));
+        assert!(!matches(&[]));
+        for missing in 0..salon.len() {
+            let mut input = salon;
+            input[missing] = 0x1C2; // GAME_MENU_RIGHT_AXIS_Y
+            assert!(!matches(&input));
+        }
+        for other in [0x033, 0x034, 0x29E] {
+            assert!(!matches(&[6, 7, 0x178, 0x179, 0x1A9, other]));
+        }
+    }
 
     fn wheel_targets<'a>(cfg: &'a Config, chain: &[usize], code: u16, open: bool) -> Option<&'a [Target]> {
         route(cfg, code, open, cfg.lookup(chain, code))

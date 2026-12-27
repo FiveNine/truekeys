@@ -18,7 +18,7 @@ use crate::editor::labels::Category;
 use crate::editor::model::{self, Model, State, View, WarnKind, Warning, STATES};
 use crate::editor::ops::AddTo;
 use crate::app::share;
-use crate::editor::{actions, layout, ops, presets};
+use crate::editor::{actions, layout, ops, presets, vehicle};
 
 // Limit routine disk checks during live repaints. Save results and folder
 // switches still go through the editor's normal sync path immediately.
@@ -954,10 +954,21 @@ impl BindingsTab {
                 }
             });
             let state = self.state;
-            if matches!(state.id, "plane" | "heli") {
+            let compact = vehicle::compact(&ed.model);
+            if matches!(state.id, "plane" | "heli") && !compact {
                 let label = if presets::flight_on_letters(&ed.model, state.id) { tr("Use the numpad") } else { tr("Use IJKL") };
                 if ui.button(label).on_hover_text(tr("Only this aircraft. I/K for pitch, J/L for roll.")).clicked() {
                     ed.edit(shared, |doc| presets::switch_flight_keys(doc, state));
+                }
+            }
+            if matches!(state.id, "plane" | "heli" | "car" | "motorbike" | "bicycle" | "boat" | "passenger") {
+                let (label, tip) = if compact {
+                    (tr("Restore vehicle keys"), tr("Restore the numpad for vehicles. Keeps any aircraft already set to IJKL before the change."))
+                } else {
+                    (tr("No numpad for vehicles"), tr("I/K for lean and the arm, IJKL for flight, [ and ] for targets. Keeps GTA flight and motorbike controls."))
+                };
+                if ui.button(label).on_hover_text(tip).clicked() {
+                    ed.edit(shared, vehicle::switch);
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1800,6 +1811,16 @@ impl BindingsTab {
                         ed.edit(shared, |d| ops::set_option(d, "options", "log", val));
                     }
                 });
+                #[cfg(not(windows))]
+                {
+                    let key = "pengvin_swap_yz_prompts";
+                    let mut swap = ed.model.option(key).is_some_and(|v| v.eq_ignore_ascii_case("on"));
+                    theme::row(ui, tr("Swap Y and Z in PengVIn prompts"), Some(tr("For QWERTZ if Y triggers Z. Only labels change.")), |ui| {
+                        if theme::toggle(ui, &mut swap).changed() {
+                            ed.edit(shared, |d| ops::set_option(d, "options", key, if swap { "on" } else { "off" }));
+                        }
+                    });
+                }
             });
             theme::card().show(&mut cols[1], |ui| {
                 ui.set_width(ui.available_width());

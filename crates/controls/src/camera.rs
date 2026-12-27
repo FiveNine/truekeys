@@ -162,6 +162,11 @@ pub fn set_focused(focused: bool) {
     }
 }
 
+/// Use the raw-input thread's focus check on the game window's fallback path too.
+pub fn window_focused() -> bool {
+    RAW_FOCUSED.load(Ordering::Relaxed)
+}
+
 /// Discard both pending look movement and the counts used to wake the keyboard.
 pub fn discard_motion() {
     RAW_DELTA.clear();

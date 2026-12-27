@@ -49,6 +49,7 @@ mod vehicle_boost;
 mod car_throttle;
 mod worldmap;
 mod pause_scroll;
+mod quick_nav;
 mod fishing;
 #[cfg_attr(test, allow(dead_code))]
 mod pool;
@@ -81,6 +82,32 @@ mod vodka;
 /// The native mouse look's call sites are redirected (camera.rs).
 #[cfg(not(test))]
 static LOOK_HOOKED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Discard unsampled window events on the loss message itself. By the next
+/// input step the window may be back in front and have a new click waiting.
+fn discard_window_input(wheel: &core::sync::atomic::AtomicU64) {
+    truekeys_host::os::take_presses();
+    wheel.store(0, core::sync::atomic::Ordering::Relaxed);
+}
+
+#[test]
+fn a_click_before_focus_loss_cannot_take_the_game_back_from_the_controller() {
+    use core::sync::atomic::{AtomicU64, Ordering};
+    use truekeys_host::os;
+
+    let wheel = AtomicU64::new(1);
+    let mut device = device::Device::default();
+    assert!(device.sample(1000, true, false, (0, false), true));
+    os::note_press(1);
+    discard_window_input(&wheel);
+    let pressed = os::take_presses() != 0 || wheel.load(Ordering::Relaxed) != 0;
+    assert!(!device.sample(1020, true, pressed, (0, true), true));
+    assert!(device.pad);
+
+    os::note_press(5);
+    assert!(device.sample(1040, true, os::take_presses() != 0, (0, false), true));
+    assert!(!device.pad);
+}
 
 /// Drop a previous page's wheel keys and release them for one frame.
 /// Keep only a fresh sample taken on the frame that changed pages.
@@ -619,6 +646,8 @@ mod game {
         zoom_after: u64,
         /// The radio menu's section was on last tick.
         radio_was: bool,
+        nav_wheel: bool,
+        nav_frames: u8,
         /// pool.rs: the cue ball is being placed; the shot's view; "adjust cue" in it and the mouse
         /// as its stick; the last tick; since when the reads are watched.
         pool_ball: bool,
@@ -805,9 +834,8 @@ mod game {
             return 1;
         }
         if msg == host::os::WM_KILLFOCUS || (msg == host::os::WM_ACTIVATE && wparam & 0xFFFF == 0) {
-            // The window can be back in front before the next step consumes this sample.
-            WHEEL.store(0, Ordering::Relaxed);
             camera::set_focused(false);
+            crate::discard_window_input(&WHEEL);
         } else if msg == host::os::WM_SETFOCUS || msg == host::os::WM_ACTIVATE {
             camera::set_focused(true);
         }
@@ -819,7 +847,7 @@ mod game {
         {
             crate::confine::overlay_message(msg, wparam, lparam);
         }
-        if msg == camera::WM_INPUT && !overlay {
+        if msg == camera::WM_INPUT && !overlay && camera::window_focused() {
             camera::on_main_window_raw_input(lparam);
         }
         // Alt let go on its own opens the window's system menu, which stops the game until Esc:
@@ -827,7 +855,7 @@ mod game {
         if msg == WM_SYSCOMMAND && wparam & 0xFFF0 == SC_KEYMENU && PRESSURE_ALT.load(Ordering::Relaxed) {
             return 0;
         }
-        if msg == host::os::WM_MOUSEWHEEL && !overlay {
+        if msg == host::os::WM_MOUSEWHEEL && !overlay && camera::window_focused() {
             add_wheel(i32::from(((wparam >> 16) as u16) as i16));
         }
         let r = host::os::call_window_proc(OLD_WNDPROC.load(Ordering::Acquire), hwnd, msg, wparam, lparam);
@@ -862,6 +890,9 @@ mod game {
             k.log.line(&l);
         }
         pointer::poll();
+        if pointer::take_focus_loss() {
+            camera::set_focused(false);
+        }
         let (dx, dy) = pointer::take_motion();
         camera::add_counts(dx, dy);
         add_wheel(pointer::take_wheel());
@@ -978,7 +1009,7 @@ mod game {
             };
             // A short-lived read failure should retry the same file on the next check.
             self.cfg_stamp = stamp;
-            let (mut cfg, notes) = Config::parse(&text);
+            let (mut cfg, notes) = Config::parse_for_host(&text, host::native::on());
             self.log.set_enabled(cfg.log || cfg.log_reads);
             for n in &notes {
                 let l = alloc::format!("CONFIG {INI} {n}");
@@ -1985,7 +2016,7 @@ mod game {
             k.overlay.publish();
             k.log.line(if on { "OVERLAY mode on: the cursor is free, the game gets no keys or clicks" } else { "OVERLAY mode off" });
             if on {
-                let key = k.cfg.overlay_key.map(config::key_name).unwrap_or_default();
+                let key = k.cfg.prompt_label(k.cfg.overlay_key).unwrap_or_default();
                 // SAFETY: the supported image is mapped at `base`; this is the per-frame step.
                 if let Err(e) = unsafe { crate::toast::post(base, &alloc::format!("Overlay mode: press {key} to go back to the game.")) } {
                     k.log.line(&alloc::format!("TOAST not shown: {e}"));
@@ -2187,8 +2218,8 @@ mod game {
             }
         }
         if now >= k.note_until && k.pressure_note.due(world, state != "menu", now) && k.cfg.pressure_note {
-            if let Some(key) = k.cfg.pressure_key {
-                let text = crate::toast::text(&config::key_name(key));
+            if let Some(label) = k.cfg.prompt_label(k.cfg.pressure_key) {
+                let text = crate::toast::text(&label);
                 // SAFETY: the supported image is mapped at `base`; this is the per-frame step.
                 match unsafe { crate::toast::post(base, &text) } {
                     Ok(true) => {
@@ -2722,6 +2753,10 @@ mod game {
         );
         hooks::learn::set_tracking(hooks::learn::VIEWFINDER_READS, watch_camera);
         let viewfinder = watch_camera && crate::viewfinder::matches(hooks::learn::read_within);
+        let watch_preview = shop_accept && shop_tabs && camera_keys && !viewfinder && !aim
+            && k.cfg.mouse.camera != CameraMode::Off && !crate::picker::cancel_held(&k.cfg, &held);
+        hooks::learn::set_tracking(hooks::learn::SHOP_LOOK_READS, watch_preview);
+        let shop_preview = watch_preview && crate::picker::preview(hooks::learn::read_within);
         // Closing Snapmatic can briefly show the phone or a menu. Neither
         // may turn an existing flash hold into a new shortcut before key-up.
         let flash = k.viewfinder.step(keyboard_live, viewfinder, &k.cfg, &chain, &held);
@@ -2815,6 +2850,30 @@ mod game {
         } else if wheel_pending && entered_list {
             // A pending weapon step must not move a newly opened picker.
             crate::discard_old_wheel(wheel, &mut held, &mut k.wheel_queue, &mut k.wheel_until, &mut k.wheel_next);
+        }
+        // Quick navigation keeps control on foot. A player who moved both
+        // cycle actions to the wheel also needs it to select the first card.
+        let radar = watch_interactions && world && !phone_here && !viewfinder && !photo
+            && !arcade && !pool_shot && !pool_ball && !pool_cue
+            && !aim && !wheel_key && !minigame && !list_open && !k.pressure_held
+            && !k.fishing_active && !shop_accept && !shop_tabs && layers.iter().all(|n| n == "melee")
+            && crate::quick_nav::held(&k.cfg, &held, &k.virt_down);
+        hooks::learn::set_tracking(hooks::learn::NAV_READS, radar);
+        let age = crate::quick_nav::lookback(&mut k.nav_frames, radar);
+        let recent = |id, frames: u32| age.is_some_and(|n| hooks::learn::read_within(id, frames.min(n)));
+        let browsing = radar && (wheel != 0 || wheel_pending);
+        let card = browsing && crate::quick_nav::active(recent);
+        let nav_wheel = browsing && (card || crate::quick_nav::list(recent))
+            && crate::quick_nav::moved_to_wheel(&k.cfg, &chain);
+        if core::mem::replace(&mut k.nav_wheel, nav_wheel) != nav_wheel && wheel_pending {
+            crate::discard_old_wheel(wheel, &mut held, &mut k.wheel_queue, &mut k.wheel_until, &mut k.wheel_next);
+        }
+        if nav_wheel {
+            chain = k.cfg.with_layer(chain, "quick_nav");
+            layers.push(String::from("quick_nav"));
+        } else if card && crate::quick_nav::standard_wheel(&k.cfg, &chain) {
+            crate::discard_old_wheel(0, &mut held, &mut k.wheel_queue, &mut k.wheel_until, &mut k.wheel_next);
+            k.log.line("NAV location card: ignored weapon scroll");
         }
         let episodes = radio && k.cfg.has_section("radio_episodes") && crate::radiomenu::episodes_open(hooks::learn::read_recently);
         if episodes {
@@ -3279,7 +3338,7 @@ mod game {
 
         // The pressure meter: on screen while it is open; its level for the action reads.
         {
-            let (level, key) = (k.throttle, k.cfg.pressure_key.map(config::key_name).unwrap_or_default());
+            let (level, key) = (k.throttle, k.cfg.prompt_label(k.cfg.pressure_key).unwrap_or_default());
             let mut lines: Vec<String> = Vec::new();
             let both = triggers_held == [true; 2];
             let picture = |w: f32, h: f32| match split {
@@ -3577,9 +3636,15 @@ mod game {
                 let mut cfg_mouse = k.cfg.mouse;
                 cfg_mouse.camera = camera_mode;
                 if menu_blocks_look {
-                    // This in-world menu still reports `foot`. Drain camera deltas
-                    // while leaving button and scroll-wheel input alone.
-                    cfg_mouse.camera = CameraMode::Off;
+                    // The barber reads LOOK in the preview. Leave explicit
+                    // look bindings alone and drain motion in other in-world lists.
+                    cfg_mouse.camera = if shop_preview && !wheel_now
+                        && [k.ids.look_lr, k.ids.look_ud].iter().all(|id| id.is_some_and(|i| !values.contains_key(&i)))
+                    {
+                        CameraMode::Look
+                    } else {
+                        CameraMode::Off
+                    };
                     k.cam_pending = None;
                 } else if cfg_mouse.camera == CameraMode::Native {
                     // Not hooked: the old way.
@@ -4512,6 +4577,8 @@ mod game {
                 scope_zooming: None,
                 zoom_after: 0,
                 radio_was: false,
+                nav_wheel: false,
+                nav_frames: 0,
                 pool_ball: false,
                 hand: None,
                 hand_raw: None,
