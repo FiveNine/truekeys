@@ -106,6 +106,15 @@ fn movement_conflict(current: &str, target: &str, removed: &[String]) -> bool {
 /// give the action two keys, or temporarily leave it without one.
 pub fn wait_together(current: &str, target: &str, added: &[String], removed: &[String]) -> bool {
     if movement_conflict(current, target, removed) { return true; }
+    // The aiming section is a live option. Changing it before the native
+    // aim button moves leaves shoulder switching and sight controls behind.
+    let aim_moves = added.iter().chain(removed).any(|pair| {
+        pair.split_once('|').and_then(|(_, a)| super::actions::find(a)).is_some_and(|a| a.name == "AIM")
+    });
+    if aim_moves {
+        let modifier = |text| Model::build(&Doc::parse(text)).option("aim_key").and_then(canon_key);
+        if modifier(current) != modifier(target) { return true; }
+    }
     let affected: BTreeSet<_> = added.iter().chain(removed).filter_map(|pair| {
         let (key, action) = pair.split_once('|')?;
         if !super::keys::is_internal_key(key) { return None; }
@@ -241,6 +250,24 @@ mod tests {
             assert_eq!(plan.staged.as_deref(), Some(proposed));
             let closed = plan_swap(Some(live), proposed, false);
             assert_eq!((closed.write.as_str(), closed.staged), (proposed, None));
+        }
+    }
+
+    #[test]
+    fn moving_both_aim_controls_waits_but_editing_the_modifier_alone_stays_live() {
+        for action in ["AIM", "INPUT_ID_0034"] {
+            let start = format!("[options]\naim_key = Mouse2\n[native]\nMouse2 = {action}\n[aim]\nX = key:F16\n");
+            let moved = start.replace("Mouse2", "J");
+            for (now, target) in [(&start, &moved), (&moved, &start)] {
+                let plan = plan_swap(Some(now), target, true);
+                assert_eq!(plan.write, *now);
+                assert_eq!(plan.staged.as_ref(), Some(target));
+                assert_eq!(plan_swap(Some(now), target, false).write, *target);
+            }
+            let separate = start.replace("aim_key = Mouse2", "aim_key = K");
+            assert_eq!(plan_swap(Some(&start), &separate, true).write, separate);
+            let native_only = start.replace("Mouse2 =", "J =").replace("X =", "V =");
+            assert_eq!(plan_swap(Some(&start), &native_only, true).write, start.replace("X =", "V ="));
         }
     }
 

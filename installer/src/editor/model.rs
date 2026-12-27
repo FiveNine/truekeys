@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::doc::{Doc, Info, Parent};
 use super::keys::{canon_key, is_internal_key, key_label};
-use super::labels::{class_of_word, control_by_id, control_of_word, group_label, prettify, Category, CONTROLS};
+use super::labels::{class_of_word, control_by_id, control_of_word, group_label, native_class, prettify, Category, CONTROLS};
 
 /// A player state the editor shows.
 #[derive(Debug)]
@@ -581,10 +581,6 @@ pub struct View {
     pub order: Vec<String>,
 }
 
-fn class_in(word: &str, ctx: &'static str) -> &'static str {
-    class_of_word(word).unwrap_or(ctx)
-}
-
 /// A [native] line's words split into controls: named ones by the words they claim, the rest as
 /// one control for "the rest of this line". Only the words that count in `classes`.
 fn native_parts(nb: &NativeBind, classes: &[&str]) -> Vec<(String, Option<&'static super::labels::ControlDef>, Vec<String>)> {
@@ -594,7 +590,7 @@ fn native_parts(nb: &NativeBind, classes: &[&str]) -> Vec<(String, Option<&'stat
         // MAP is listed under on-foot actions but also opens the map in
         // vehicles. Follow the user's binding and keep vehicle reset visible.
         let vehicle_map = name == "MAP" && classes.contains(&"vehicle");
-        if !vehicle_map && !classes.contains(&class_in(&name, nb.ctx)) {
+        if !vehicle_map && !classes.contains(&native_class(&name, nb.ctx)) {
             continue;
         }
         let def = control_of_word(&name);

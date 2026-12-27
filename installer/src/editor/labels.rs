@@ -78,6 +78,9 @@ impl ControlDef {
 
 use Category::*;
 
+const FOOT_AIM: &[&str] = &["AIM", "INTERACT_LOCKON", "MELEE_STRAFE"];
+const VEHICLE_AIM: &[&str] = &["VEH_AIM", "VEH_CAR_AIM", "VEH_PASSENGER_AIM", "VEH_BOAT_AIM", "VEH_PLANE_AIM"];
+
 pub static CONTROLS: &[ControlDef] = &[
     // on foot
     c("jump", Move, &["JUMP"], Some("foot")),
@@ -109,7 +112,8 @@ pub static CONTROLS: &[ControlDef] = &[
         ],
         Some("foot"),
     ),
-    c("aim", Combat, &["AIM", "INTERACT_LOCKON", "MELEE_STRAFE", "VEH_AIM", "VEH_CAR_AIM", "VEH_PASSENGER_AIM", "VEH_BOAT_AIM", "VEH_PLANE_AIM"], Some("foot")),
+    c("aim", Combat, FOOT_AIM, Some("foot")),
+    c("vehicle_aim", Combat, VEHICLE_AIM, None),
     c("focus", Combat, &["SPECIAL_ABILITY"], None),
     c("aim_sight", Combat, &["ACCURATE_AIM"], None),
     c("camera_view", Camera, &["NEXT_CAMERA"], None),
@@ -208,6 +212,19 @@ pub fn prettify_raw(word: &str) -> String {
     match ch.next() {
         Some(f) => f.to_uppercase().chain(ch).collect(),
         None => word.to_string(),
+    }
+}
+
+/// A native line can mix actions, for example after adding AIM to a vehicle
+/// key. Keep on-foot AIM with the pages that edit aim_key. Show and reset the
+/// entire vehicle group together, including its boat and aircraft variants.
+pub(super) fn native_class(action: &str, block: &'static str) -> &'static str {
+    if FOOT_AIM.contains(&action) {
+        "foot"
+    } else if VEHICLE_AIM.contains(&action) {
+        "vehicle"
+    } else {
+        class_of_word(action).unwrap_or(block)
     }
 }
 

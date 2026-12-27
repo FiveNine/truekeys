@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::doc::{format_bind, Doc};
 use super::keys::{canon_key, key_eq, key_label};
-use super::labels::{class_of_word, control_by_id, prettify};
+use super::labels::{control_by_id, native_class, prettify};
 use super::model::{action_of, alias_target, key_option_in, primary, state, state_view, Control, Model, Row, RowKind, RowSrc, Src, State, KEY_OPTIONS};
 
 /// The edited document and notes for the person.
@@ -874,7 +874,7 @@ pub fn reset_key(doc: &Doc, default: &Doc, state_id: &str, key: &str) -> OpResul
     let class_ok = |w: &str, ctx: &'static str| {
         let action = norm(w).unwrap_or_default();
         default_pairs.contains_key(&action) || current_pairs.contains_key(&action)
-            || state.classes.contains(&class_of_word(&action).unwrap_or(ctx))
+            || state.classes.contains(&native_class(&action, ctx))
     };
     let def_native: Vec<_> = dm.native.iter().filter(|n| n.key == k).collect();
     let want: Vec<String> = def_native.iter().flat_map(|n| n.words.iter().filter(|w| class_ok(w, n.ctx)).cloned()).collect();
@@ -1674,6 +1674,64 @@ mod tests {
         let steer = control(&d, "car", "A", "Steer left");
         let (d5, _) = clear_control(&d, "car", &steer, "A").unwrap();
         assert!(Model::build(&d5).section("car").unwrap().binds.iter().any(|b| b.key == "A" && b.words.is_empty()));
+    }
+
+    #[test]
+    fn vehicle_aim_swap_and_reset_keep_the_on_foot_aim_key() {
+        let stock = def();
+        let moved = swap_keys(&stock, "motorbike", "Mouse2", "X").unwrap().0;
+        let moved = Doc::parse(&moved.text());
+        assert!(native_line(&moved, "X", "VEH_AIM").is_some());
+        assert!(native_line(&moved, "Mouse2", "VEH_DUCK").is_some());
+        assert!(native_line(&moved, "Mouse2", "AIM").is_some());
+        assert_eq!(Model::build(&moved).option("aim_key"), Some("Mouse2"));
+        for k in ["X", "V"] {
+            assert_eq!(route(&moved, "aim", k), route(&stock, "aim", k));
+        }
+        for keys in [["Mouse2", "X"], ["X", "Mouse2"]] {
+            let mut reset = moved.clone();
+            for k in keys {
+                reset = reset_key(&reset, &stock, "motorbike", k).unwrap().0;
+            }
+            assert!(crate::editor::swap::same_native(&reset.text(), &stock.text()));
+        }
+    }
+
+    #[test]
+    fn moving_or_clearing_aim_only_touches_the_actions_on_that_page() {
+        let d = Doc::parse("[options]\naim_key = RShift\n[native]\n# In vehicles\nRShift = AIM INTERACT_LOCKON MELEE_STRAFE VEH_AIM VEH_CAR_AIM VEH_PASSENGER_AIM VEH_BOAT_AIM VEH_PLANE_AIM\n");
+        for (page, on_foot) in [
+            ("aim", true),
+            ("car", false),
+            ("boat", false),
+            ("plane", false),
+        ] {
+            let moved = swap_keys(&d, page, "RShift", "K").unwrap().0;
+            let cleared = clear_key(&d, page, "RShift").unwrap().0;
+            assert_eq!(Model::build(&moved).option("aim_key"), Some(if on_foot { "K" } else { "RShift" }));
+            for (word, visible) in [
+                ("AIM", on_foot), ("INTERACT_LOCKON", on_foot), ("MELEE_STRAFE", on_foot),
+                ("VEH_AIM", !on_foot), ("VEH_CAR_AIM", !on_foot), ("VEH_PASSENGER_AIM", !on_foot),
+                ("VEH_BOAT_AIM", !on_foot), ("VEH_PLANE_AIM", !on_foot),
+            ] {
+                assert_eq!(native_line(&moved, "K", word).is_some(), visible, "{page} {word}");
+                assert_eq!(native_line(&moved, "RShift", word).is_some(), !visible, "{page} {word}");
+                assert_eq!(native_line(&cleared, "RShift", word).is_some(), !visible, "{page} {word}");
+            }
+        }
+    }
+
+    #[test]
+    fn aim_added_to_a_vehicle_line_still_belongs_to_the_foot_page() {
+        let stock = def();
+        let moved = add_action(&stock, "foot", "H", "AIM", AddTo::Native).unwrap().0;
+        let moved = Doc::parse(&moved.text());
+        let shows_aim = |page| rows_of(&moved, page, "H").iter().any(|r| r.kind == RowKind::Action("AIM".into()));
+        assert!(shows_aim("foot"));
+        assert!(!shows_aim("car"));
+        let reset = reset_key(&moved, &stock, "car", "H").unwrap().0;
+        assert!(native_line(&reset, "H", "AIM").is_some());
+        assert!(native_line(&reset, "H", "VEH_HEADLIGHT_NEXT").is_some());
     }
 
     #[test]
