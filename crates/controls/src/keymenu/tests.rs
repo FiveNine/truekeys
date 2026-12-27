@@ -4,6 +4,24 @@ use std::collections::BTreeSet;
 const AZERTY: [u8; 26] = *b"QBCDEFGHIJKLMNOPARSTUVZXYW";
 const US: [u8; 26] = *b"ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
+#[test]
+fn incomplete_hooks_leave_the_page_or_just_the_pause_row_disabled() {
+    for (page_ok, row_ok) in [(false, false), (true, false), (true, true)] {
+        let state = Registration::new();
+        let check = |ok| {
+            assert!(!state.page() && !state.row(), "a callback before the last write must pass through");
+            if ok { Ok(()) } else { Err("failed write".to_string()) }
+        };
+        let result = state.install(|| check(page_ok), || {
+            assert!(page_ok, "do not attempt the row without the page");
+            check(row_ok)
+        });
+        assert_eq!(result.is_ok(), page_ok);
+        assert_eq!(result.is_ok_and(|fallback| fallback.is_some()), page_ok && !row_ok);
+        assert_eq!((state.page(), state.row()), (page_ok, page_ok && row_ok));
+    }
+}
+
 /// The step, the file and the game's alerts, without the game.
 struct Pc {
     ui: Ui,

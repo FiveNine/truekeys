@@ -18,6 +18,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering
 use host::hooks::{redirect_with_tail_jumps, CallSite};
 use host::lock::Lock;
 
+use super::REGISTRATION;
 use super::{ends, help_of, label_of, pages, pause, setting_of, Alerts, Ask, Do, Item, Kind, Labels, Page, Ui, CHOICES, ITEMS, SETTINGS, STEP};
 use crate::peek::{r32, r64, r8};
 use crate::rebind::table::ROWS;
@@ -124,7 +125,6 @@ const PRESSED_B: u32 = 0x946F_81F8;
 const ALERT_ART: u32 = 0x9E28_94F1;
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
-static READY: AtomicBool = AtomicBool::new(false);
 static CAPTURING: AtomicBool = AtomicBool::new(false);
 /// The rows on screen have to read their values again.
 static REDRAW: AtomicBool = AtomicBool::new(false);
@@ -147,7 +147,7 @@ static FOCUS_AT: AtomicU64 = AtomicU64::new(0);
 static SHOWN: Lock<Vec<Item>> = Lock::new(Vec::new());
 
 pub(super) fn base() -> usize {
-    BASE.load(Relaxed)
+    BASE.load(core::sync::atomic::Ordering::Acquire)
 }
 pub(super) unsafe fn f<T: Copy>(rva: usize) -> T {
     let at = base() + rva;
@@ -186,7 +186,7 @@ pub(super) fn text(words: &str) -> u32 {
 }
 
 unsafe extern "system" fn on_text(table: *mut c_void, hash: u32, exact: u8, r9: usize) -> *const u8 {
-    if hash & 0xFFFF_0000 == TEXTS_FROM {
+    if REGISTRATION.page() && hash & 0xFFFF_0000 == TEXTS_FROM {
         if let Some(t) = TEXTS.lock().get((hash & 0xFFFF) as usize) {
             return t.as_ptr();
         }
@@ -216,7 +216,7 @@ type ToText = unsafe extern "system" fn(*const c_void, *mut c_void, u64, u32, *m
 #[allow(clippy::too_many_arguments)]
 unsafe extern "system" fn on_to_text(list: *const c_void, to: *mut c_void, size: u64, kind: u32, rule: *mut c_void, from: *const u32, from_size: u64, from_kind: u8, from_rule: *mut c_void) {
     let stock: ToText = f(TO_TEXT as usize);
-    if from_size == 4 && !from.is_null() {
+    if REGISTRATION.page() && from_size == 4 && !from.is_null() {
         let n = r32(from as usize).wrapping_sub(WORDS);
         if n < 0x1_0000 && (n as usize) < TEXTS.lock().len() {
             let ours = WordList { table: r64(list as usize), unused: 0, has_other: 1, pad: [0; 3], other: TEXTS_FROM + n, count: 0, pad2: 0, list: 0 };
@@ -310,8 +310,11 @@ impl Later {
 }
 
 unsafe extern "system" fn on_answered(alerts: usize, about: usize) {
-    let (handle, button) = (r64(about + 8) as u64, r32(about + 0x10));
     let stock: unsafe extern "system" fn(usize, usize) = f(ANSWERED as usize);
+    if !REGISTRATION.page() {
+        return stock(alerts, about);
+    }
+    let (handle, button) = (r64(about + 8) as u64, r32(about + 0x10));
     stock(alerts, about);
     if button != PRESSED_A && button != PRESSED_B {
         return;
@@ -489,7 +492,7 @@ fn changed_to(item: Item, v: i32) {
 }
 
 unsafe extern "system" fn on_changed(at: usize) {
-    let Some(item) = item_at(at) else {
+    let Some(item) = item_at(at).filter(|_| REGISTRATION.page()) else {
         let stock: unsafe extern "system" fn(usize) = f(CHANGED as usize);
         return stock(at);
     };
@@ -591,7 +594,7 @@ fn room() -> usize {
 
 unsafe extern "system" fn on_fill_rows(rows: usize, tab: *const u32) {
     let stock: unsafe extern "system" fn(usize, *const u32) = f(FILL_ROWS as usize);
-    let Some(ours) = (!tab.is_null()).then(|| our_tab(tab.read_unaligned())).flatten() else {
+    let Some(ours) = (REGISTRATION.page() && !tab.is_null()).then(|| our_tab(tab.read_unaligned())).flatten() else {
         return stock(rows, tab);
     };
     // The game fills its own tabs first, to learn how its rows are made. Nothing is drawn between,
@@ -650,7 +653,7 @@ fn focused(screen: usize) -> Option<Item> {
 unsafe extern "system" fn on_update(screen: usize) {
     let stock: unsafe extern "system" fn(usize) = f(UPDATE as usize);
     stock(screen);
-    if our_tab(r32(screen + ROWS_TAB)).is_none() {
+    if !REGISTRATION.page() || our_tab(r32(screen + ROWS_TAB)).is_none() {
         return;
     }
     let focus = focused(screen);
@@ -670,7 +673,7 @@ unsafe extern "system" fn on_update(screen: usize) {
 }
 
 unsafe extern "system" fn on_restore_one(screen: usize) {
-    if our_tab(r32(screen + ROWS_TAB)).is_none() {
+    if !REGISTRATION.page() || our_tab(r32(screen + ROWS_TAB)).is_none() {
         let stock: unsafe extern "system" fn(usize) = f(RESTORE_ONE as usize);
         return stock(screen);
     }
@@ -679,7 +682,7 @@ unsafe extern "system" fn on_restore_one(screen: usize) {
     }
 }
 unsafe extern "system" fn on_restore_all(screen: usize) {
-    if our_tab(r32(screen + ROWS_TAB)).is_none() {
+    if !REGISTRATION.page() || our_tab(r32(screen + ROWS_TAB)).is_none() {
         let stock: unsafe extern "system" fn(usize) = f(RESTORE_ALL as usize);
         return stock(screen);
     }
@@ -704,6 +707,9 @@ unsafe extern "system" fn on_fill_tabs(screen: usize) {
     // First whatever it would be without us: the game's tabs, or another mod's.
     let stock: unsafe extern "system" fn(usize) = f(FILL_TABS as usize);
     stock(screen);
+    if !REGISTRATION.page() {
+        return;
+    }
     let mut later = Later::default();
     UI.lock().opened(&mut later);
     later.run();
@@ -735,10 +741,21 @@ unsafe extern "system" fn on_fill_tabs(screen: usize) {
     note(format!("KEYMENU opened: {how}; {ours} tab(s), room for {room} rows"));
 }
 
-/// The key page's hooks, all or none, then the pause menu's row, without which the page is a tab of
-/// the game's Settings.
+/// Only expose the Settings page once its calls and tables are ready. A failed
+/// pause-row registration still leaves the page available through Settings.
 pub fn install(base: usize, size: usize) -> Result<&'static str, String> {
-    BASE.store(base, Relaxed);
+    BASE.store(base, core::sync::atomic::Ordering::Release);
+    let fallback = REGISTRATION.install(|| install_settings(base, size), || pause::install(base, size))?;
+    Ok(match fallback {
+        None => "a row in the pause menu opens it",
+        Some(e) => {
+            note(format!("KEYMENU no row in the pause menu: {e}"));
+            "a tab of the game's Settings"
+        }
+    })
+}
+
+fn install_settings(base: usize, size: usize) -> Result<(), String> {
     check(base, size, &STARTS)?;
     // The lists' words come first: their numbers go up by one.
     for (i, c) in CHOICES.iter().enumerate() {
@@ -777,14 +794,7 @@ pub fn install(base: usize, size: usize) -> Result<&'static str, String> {
             return Err(format!("table entry {at:#x} could not be written"));
         }
     }
-    READY.store(true, Relaxed);
-    Ok(match pause::install(base, size) {
-        Ok(()) => "a row in the pause menu opens it",
-        Err(e) => {
-            note(format!("KEYMENU no row in the pause menu: {e}"));
-            "a tab of the game's Settings"
-        }
-    })
+    Ok(())
 }
 
 /// The functions the game must have where we call them.
@@ -800,7 +810,7 @@ pub(super) fn check(base: usize, size: usize, starts: &[(usize, [u8; 8])]) -> Re
 
 /// Puts `labels` on the page.
 pub fn shown(labels: &Labels) {
-    if !READY.load(Relaxed) {
+    if !REGISTRATION.page() {
         return;
     }
     let mut new = false;
@@ -831,7 +841,7 @@ pub enum Clicks {
     All,
 }
 pub fn clicks() -> Clicks {
-    if now().saturating_sub(FOCUS_AT.load(Relaxed)) >= super::GONE_MS {
+    if !REGISTRATION.page() || now().saturating_sub(FOCUS_AT.load(Relaxed)) >= super::GONE_MS {
         return Clicks::Game;
     }
     match setting_of(FOCUS_ITEM.load(Relaxed)).map(|s| s.kind) {

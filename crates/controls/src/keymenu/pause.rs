@@ -16,7 +16,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use host::hooks::{redirect_with_tail_jumps, CallSite};
 
 use super::game::{base, check, f, note, text};
-use super::NAME;
+use super::{NAME, REGISTRATION};
 use crate::peek::{self, ptr, r32, r64, r8};
 
 // Functions the hooks stand in for: how many children a node has, where the n-th thing of an array
@@ -124,6 +124,9 @@ fn name_of(row: usize) -> Option<(usize, usize)> {
 /// The pause menu's list, before it is parsed: our row goes in once. Called for every array of
 /// every file the game parses.
 unsafe fn see_source(element: usize) {
+    if !REGISTRATION.row() {
+        return;
+    }
     // The node is being parsed: it can be read as it is.
     let mut n = ((element + FIRST) as *const usize).read();
     let mut count = 0;
@@ -243,7 +246,7 @@ unsafe fn find_row(widget: usize, depth: usize, left: &mut usize) -> Option<(usi
 }
 
 unsafe extern "system" fn on_attach(node: usize, root: usize, first: u8) {
-    if PLACED.load(Relaxed) && root != 0 {
+    if REGISTRATION.row() && PLACED.load(Relaxed) && root != 0 {
         if let Some((row, words)) = find_row(root, 0, &mut 4096) {
             PLACED.store(false, Relaxed);
             for &w in &words {
@@ -274,6 +277,10 @@ fn row_is_there() -> bool {
 }
 
 unsafe extern "system" fn on_message(widget: usize, message: usize) {
+    let stock: unsafe extern "system" fn(usize, usize) = f(MESSAGE);
+    if !REGISTRATION.row() {
+        return stock(widget, message);
+    }
     let kind = r64(message).wrapping_sub(base());
     let focus = kind == GAINED || kind == LOST;
     let ours = focus && widget == WIDGET.load(Relaxed) && row_is_there();
@@ -285,7 +292,6 @@ unsafe extern "system" fn on_message(widget: usize, message: usize) {
             LOST_AT.store(host::sys::now_ms(), Relaxed);
         }
     }
-    let stock: unsafe extern "system" fn(usize, usize) = f(MESSAGE);
     stock(widget, message);
     // The copy keeps its highlight when the focus goes to another row of the list.
     if focus && !HAS_FOCUS.load(Relaxed) && r64(widget + ROW_PARENT) == LIST.load(Relaxed) && row_is_there() {
@@ -303,10 +309,10 @@ pub fn has_row() -> bool {
     HAS_ROW.load(Relaxed)
 }
 
-/// All of the hooks or none.
+/// The row is enabled only after the message handler has been installed.
 pub fn install(base: usize, size: usize) -> Result<(), String> {
     check(base, size, &STARTS)?;
-    if r64(base + MESSAGE_SLOT) != base + MESSAGE {
+    if MESSAGE_SLOT + 8 > size || r64(base + MESSAGE_SLOT) != base + MESSAGE {
         return Err(String::from("the row's table is not the supported build's"));
     }
     let call = |call_rva, original_rva, replacement| CallSite { call_rva, original_rva, replacement };

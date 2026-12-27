@@ -10,6 +10,7 @@
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU8, Ordering::{Acquire, Release}};
 
 use crate::config::{key_code, key_name, Config, Mouse, WHEEL_DOWN, WHEEL_UP};
 use crate::rebind::{self, spare, table::ROWS, table::TABS, Plan};
@@ -22,6 +23,34 @@ mod pause;
 pub(crate) use pause::{kids, LABEL, TEXTS};
 #[cfg(not(test))]
 pub use game::{answer, buttons, capturing, clicks, install, set_capturing, shown, Clicks, UI};
+
+// A write may fail after some calls already point at us. Until all required sites are
+// installed, those callbacks must leave the game alone. The pause row is optional.
+struct Registration(AtomicU8);
+
+impl Registration {
+    const SETTINGS: u8 = 1;
+    const ROW: u8 = 2;
+
+    const fn new() -> Self {
+        Self(AtomicU8::new(0))
+    }
+    fn install(&self, page: impl FnOnce() -> Result<(), String>, row: impl FnOnce() -> Result<(), String>) -> Result<Option<String>, String> {
+        page()?;
+        let fallback = row().err();
+        self.0.store(if fallback.is_some() { Self::SETTINGS } else { Self::ROW }, Release);
+        Ok(fallback)
+    }
+    fn page(&self) -> bool {
+        self.0.load(Acquire) >= Self::SETTINGS
+    }
+    fn row(&self) -> bool {
+        self.0.load(Acquire) == Self::ROW
+    }
+}
+
+#[cfg(not(test))]
+static REGISTRATION: Registration = Registration::new();
 
 /// The row in the pause menu, and the tab in Settings when that row can't be had.
 pub const NAME: &str = "Key Bindings";
