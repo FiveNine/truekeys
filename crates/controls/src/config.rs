@@ -719,7 +719,10 @@ impl Config {
         if locks.next().is_some() || !self.has_section("talk") {
             return;
         }
-        let free = self.lookup(&self.chain("vehicle", false), key).is_none()
+        // Opening [talk] with one of its own keys would choose a reply
+        // immediately. Even an empty mouse binding hides the native lock.
+        let free = !self.binds_in("talk", key)
+            && self.lookup(&self.chain("vehicle", false), key).is_none()
             && self.keybind.iter().all(|(name, k)| *k != key || name == "INTERACT_LOCKON_VEH");
         if free {
             let interaction = |t: &Target| matches!(t.what, What::Key(k)
@@ -1652,6 +1655,39 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
             "E = INTERACT_LOCKON_VEH VEH_FLY_VERTICAL_FLIGHT_MODE",
             &alloc::format!("E = VEH_FLY_VERTICAL_FLIGHT_MODE\n{key} = INTERACT_LOCKON_VEH"), 1,
         )
+    }
+
+    #[test]
+    fn a_vehicle_lock_must_not_choose_its_own_reply() {
+        for name in ["Mouse4", "O"] {
+            let preset = moved_lock(name).replacen(
+                "Mouse1 = tap:INTERACT_LOCKON_POS", &alloc::format!("{name} = tap:INTERACT_LOCKON_POS"), 1,
+            );
+            let (cfg, notes) = Config::parse(&preset);
+            assert!(notes.is_empty(), "{notes:?}");
+            let key = key_code(name).unwrap();
+            assert!(cfg.keybind.iter().any(|(n, k)| n == "INTERACT_LOCKON_VEH" && *k == key));
+            let car = cfg.chain("car", false);
+            assert!(cfg.with_held_layers(car.clone(), &[], &[key]).1.is_empty(), "{name}");
+            let (chain, layers) = cfg.with_held_layers(car, &[], &[key_code("E").unwrap()]);
+            assert_eq!(layers, ["talk"]);
+            assert!(cfg.lookup(&chain, key).unwrap().iter().any(|t| {
+                matches!(&t.what, What::Action(n, _, _) if n == "INTERACT_LOCKON_POS")
+            }));
+        }
+    }
+
+    #[test]
+    fn an_empty_talk_binding_still_claims_the_lock_button() {
+        let preset = moved_lock("Mouse4").replace("[talk : -]", "[talk : -]\nMouse4 =");
+        let key = key_code("Mouse4").unwrap();
+        for text in [preset.clone(), preset.replace("E = key:F22 layer:talk", "")] {
+            let (cfg, notes) = Config::parse(&text);
+            assert!(notes.is_empty(), "{notes:?}");
+            let seat = cfg.chain("passenger", false);
+            assert!(cfg.with_held_layers(seat.clone(), &[], &[key]).1.is_empty());
+            assert_eq!(cfg.lookup(&cfg.with_layer(seat, "talk"), key), Some([].as_slice()));
+        }
     }
 
     #[test]
