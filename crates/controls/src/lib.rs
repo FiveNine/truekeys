@@ -102,6 +102,37 @@ fn changing_page_preserves_only_the_new_wheel_sample() {
     }
 }
 
+/// A key only sends 0 or +1. A menu action that read the negative half of a
+/// stick (up or left) must accept the positive half when rebound to a key.
+/// Keep combinations and full axes intact. Explicit signed bindings use
+/// their own conversion and the real pad keeps the original entry.
+fn key_entry_flags([source, other, flags]: [u32; 3], count: usize) -> u32 {
+    if count == 1 && other == 0xF000 && (0x3010..=0x3013).contains(&source) && flags & 0xFF == 1 {
+        flags & 0xFFFF_FF00
+    } else {
+        flags
+    }
+}
+
+#[test]
+fn native_menu_keys_accept_up_and_left_without_changing_combos_or_full_axes() {
+    // GAME_MENU_STICK_UP, SHOP_MENU_STICK_LEFT, and the stick mapping
+    // of FRONTEND_NAV_UP from a dump of the game's original bindings.
+    for (source, flags) in [(0x3011, 0x9dc01), (0x3010, 0x83601), (0x3011, 0x87201)] {
+        assert_eq!(key_entry_flags([source, 0xF000, flags], 1), flags - 1);
+    }
+    for (entry, count) in [
+        ([0x3010, 0xF000, 1], 2), // GAME_MENU_TAB_LEFT_ALT
+        ([0x3011, 0x3008, 1], 1),
+        ([0x3011, 0xF000, 0xbdc00], 1), // down
+        ([0x3012, 0xF000, 0x88802], 1), // full right-stick axis
+        ([0x3014, 0xF000, 1], 1),
+        ([0x26, 0xF000, 1], 1),
+    ] {
+        assert_eq!(key_entry_flags(entry, count), entry[2]);
+    }
+}
+
 /// The navigation key a numpad key doubles as with NumLock off (Num6 = Right, Num0 = Insert, ...).
 /// Some hosts put an arrow / navigation press in the game's keyboard table as this numpad key too.
 pub(crate) fn numpad_twin(numpad: u16) -> Option<u16> {
@@ -1562,9 +1593,9 @@ mod game {
                             ((list + 4) as *mut u32).write_unaligned(count as u32);
                             ((list + 8) as *mut usize).write_unaligned(list + 0x10);
                             for i in 0..count {
-                                let third = ((entries + 12 * i + 8) as *const u32).read_unaligned();
+                                let e = ((entries + 12 * i) as *const [u32; 3]).read_unaligned();
                                 let kc = if i > 0 { second.unwrap_or(key) } else { key };
-                                ((list + 0x10 + 12 * i) as *mut [u32; 3]).write_unaligned([u32::from(kc), 0xF000, third]);
+                                ((list + 0x10 + 12 * i) as *mut [u32; 3]).write_unaligned([u32::from(kc), 0xF000, super::key_entry_flags(e, count)]);
                             }
                             adopt(&mut k.own_lists, k.lists_pad, list, cur, entries, count);
                             ((m + 0x10) as *mut usize).write_unaligned(list);
