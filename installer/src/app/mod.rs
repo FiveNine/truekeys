@@ -13,5 +13,6 @@ pub mod engine;
 pub mod files;
 pub mod game;
 pub mod hotkeys;
+pub mod pending;
 pub mod profiles;
 pub mod share;

@@ -37,8 +37,8 @@ pub struct Settings {
     pub panic_hotkey: String,
     /// The profile applied last (its id), for the profile menu and cycling.
     pub active_profile: String,
-    /// [native] changes waiting for the game to close: what they came from, and since when (unix
-    /// seconds). The text waits in `pending.ini`.
+    /// Older editors stored these beside an unowned pending.ini. They cannot identify
+    /// the game folder. New waiting bindings carry their own label and destination.
     pub pending_label: String,
     pub pending_since: u64,
 }
