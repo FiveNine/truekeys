@@ -476,7 +476,8 @@ impl App {
                     theme::pill(ui, tr("Waiting for game"), theme::WARN)
                         .on_hover_text(tr("Waiting for game updates. This can happen during loading."));
                 } else if self.shared.running {
-                    theme::pill(ui, tr("Game running"), theme::GOOD).on_hover_text(tr("Saved changes go live in the game within a second."));
+                    theme::pill(ui, tr("Game running"), theme::GOOD)
+                        .on_hover_text(tr("Saved changes usually apply within a second. Edits that affect [native] keys wait until you close the game."));
                 } else if folder {
                     theme::pill(ui, tr("Game closed"), theme::FAINT);
                 } else {

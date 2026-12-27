@@ -275,7 +275,7 @@ pub(super) fn text(en: &str) -> &str {
         "Save the bindings shown here as a file to share. Anyone can import it, on any truekeys version." => "将当前键位保存为文件以分享。其他版本的 truekeys 也可导入。",
         "Save your changes?" => "保存更改？",
         "Save" => "保存",
-        "Saved changes go live in the game within a second." => "保存后约一秒内即可在游戏中生效。",
+        "Saved changes usually apply within a second. Edits that affect [native] keys wait until you close the game." => "大多数改动保存后会在一秒内生效。涉及 [native] 原生键位的改动会等游戏退出后再写入。",
         "Saving…" => "保存中…",
         "Search actions or keys" => "搜索动作或按键",
         "Search: jump, reload, horn, map zoom…" => "搜索：跳跃、装弹、喇叭、地图缩放…",

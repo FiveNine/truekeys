@@ -432,7 +432,7 @@ pub(super) fn text(en: &str) -> &str {
         "Save preset" => "Salvar predefinição",
         "Save the bindings shown here as a file to share. Anyone can import it, on any truekeys version." => "Salve as teclas exibidas em um arquivo para compartilhar. Qualquer versão do truekeys pode importá-lo.",
         "Save your changes?" => "Salvar suas alterações?",
-        "Saved changes go live in the game within a second." => "As alterações salvas entram em vigor no jogo em menos de um segundo.",
+        "Saved changes usually apply within a second. Edits that affect [native] keys wait until you close the game." => "As alterações salvas costumam entrar em vigor em até um segundo. Se afetarem teclas de [native], o editor espera você fechar o jogo.",
         "Saving…" => "Salvando…",
         "Script (X)" => "Atividade (X)",
         "Script (Y)" => "Atividade (Y)",
