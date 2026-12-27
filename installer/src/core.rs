@@ -64,7 +64,7 @@ pub struct Status {
     pub game: Option<PathBuf>,
     pub loader: Loader,
     /// A current DLL can be paired with an old or missing library after a failed update.
-    icons_current: bool,
+    pub icons_current: bool,
     /// The game's own DLL kept under its other name.
     pub original_kept: bool,
     /// PengVIn's slot, and the game's own DLL of it kept under its other name.
@@ -84,7 +84,9 @@ impl Status {
     }
 
     pub fn up_to_date(&self) -> bool {
+        // The Windows installer has no PengVIn DLL to compare or update.
         self.loader == Loader::Truekeys { current: true } && self.icons_current
+            && (cfg!(windows) || !matches!(self.runtime, Loader::Truekeys { current: false }))
     }
 
     /// Set up for PengVIn.
@@ -581,6 +583,25 @@ mod tests {
         assert!(install(&d, None, None, None, &mut log).unwrap_err().contains("no supported game"));
         assert!(!d.join(LOADER).exists());
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_pengvin_install_needs_its_own_matching_runtime_on_linux() {
+        let d = folder("pengvin-version");
+        fs::write(d.join(LOADER), payload::standin().unwrap()).unwrap();
+        fs::write(d.join(LIBRARY), payload::LIBRARY).unwrap();
+        fs::write(d.join(RUNTIME), MARK).unwrap();
+        let st = inspect(&d).unwrap();
+        assert_eq!(st.runtime, Loader::Truekeys { current: false });
+        assert_eq!(st.up_to_date(), cfg!(windows));
+        #[cfg(not(windows))]
+        {
+            fs::write(d.join(RUNTIME), payload::pengvin().unwrap()).unwrap();
+            assert!(inspect(&d).unwrap().up_to_date());
+        }
+        fs::write(d.join(RUNTIME), b"unrelated").unwrap();
+        assert!(inspect(&d).unwrap().up_to_date());
+        fs::remove_dir_all(d).unwrap();
     }
 
     #[test]
