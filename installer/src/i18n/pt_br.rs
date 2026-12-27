@@ -836,6 +836,9 @@ macro_rules! pt_format {
     ("unknown pad input {p}") => { "entrada de controle desconhecida {p}" };
     ("via hidden key {key}") => { "pela tecla oculta {key}" };
     ("keeping the game's FidelityFX loader as {}: {e}") => { "guardar o carregador FidelityFX do jogo como {}. {e}" };
+    ("creating temporary file {} for {LOADER}: {e}") => { "falha ao criar o arquivo temporário {} para {LOADER}. {e}" };
+    ("writing temporary file {} for {LOADER}: {e}") => { "falha ao gravar o arquivo temporário {} para {LOADER}. {e}" };
+    ("moving the temporary file to {}: {e}") => { "falha ao mover o arquivo temporário para {}. {e}" };
     ("writing truekeys to {}: {e}") => { "gravar o truekeys em {}. {e}" };
     ("writing truekeys for PengVIn: {e}") => { "erro ao gravar o truekeys para PengVIn. {e}" };
     ("writing {}: {e}") => { "erro ao gravar {}. {e}" };

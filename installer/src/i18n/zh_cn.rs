@@ -550,6 +550,9 @@ macro_rules! zh_format {
     ("unknown pad input {p}") => { "未知手柄输入 {p}" };
     ("via hidden key {key}") => { "经由隐藏键 {key}" };
     ("keeping the game's FidelityFX loader as {}: {e}") => { "将游戏的 FidelityFX 加载器备份到 {} 时出错：{e}" };
+    ("creating temporary file {} for {LOADER}: {e}") => { "为 {LOADER} 创建临时文件 {} 时出错：{e}" };
+    ("writing temporary file {} for {LOADER}: {e}") => { "为 {LOADER} 写入临时文件 {} 时出错：{e}" };
+    ("moving the temporary file to {}: {e}") => { "将临时文件移动到 {} 时出错：{e}" };
     ("writing truekeys to {}: {e}") => { "将 truekeys 写入 {} 时出错：{e}" };
     ("writing truekeys for PengVIn: {e}") => { "为 PengVIn 写入 truekeys 时出错：{e}" };
     ("writing {}: {e}") => { "无法写入 {}：{e}" };
