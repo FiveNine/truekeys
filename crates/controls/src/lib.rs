@@ -36,6 +36,7 @@ mod runfiles;
 mod toast;
 mod ui;
 mod peek;
+mod photo;
 mod picker;
 mod weapons;
 #[cfg(not(test))]
@@ -59,7 +60,6 @@ mod phone_call;
 #[cfg(not(test))]
 mod phone_hud;
 mod phone_navigation;
-mod photo;
 mod tap_hold;
 #[cfg_attr(test, allow(dead_code))]
 mod vodka;
@@ -2211,7 +2211,7 @@ mod game {
         }
         // Menus (not the map): the pointer moves the focus (menu.rs). A left click only goes through
         // over something the pointer can focus (as the pointer last found it).
-        let menu_here = k.menu_ok && k.cfg.mouse.menu_hover && state == "menu" && !on_map && focus.is_some() && !pad_mode;
+        let menu_here = k.menu_ok && k.cfg.mouse.menu_hover && !k.photo.active && state == "menu" && !on_map && focus.is_some() && !pad_mode;
         crate::menu::set_button(menu_here && k.menu_on && held.contains(&0x01));
         // Settings `<` / `>`, slider bars and the scrollbar take the left button instead of accept.
         let on_control = menu_here && k.menu_on && crate::menu::on_control();
@@ -2272,7 +2272,8 @@ mod game {
             k.wheel_until = [0; 2];
             k.wheel_next = 0;
         }
-        let watch_photo = world && k.photo.watch(now, state == "menu", runtime::take_photo_hint());
+        // SAFETY: the supported image at base is mapped for this input step.
+        let watch_photo = world && k.photo.watch_game(now, own_pad, unsafe { camera::frame(base) }, runtime::take_photo_hint());
         hooks::learn::set_tracking(hooks::learn::PHOTO_READS, watch_photo);
         let was_photo = k.photo.active;
         let photo = k.photo.step(
@@ -2280,7 +2281,10 @@ mod game {
                 && own_pad && !pool_ball && !pool_cue && !cable,
             hooks::learn::read_within,
         );
+        k.photo.filter_keys(&k.cfg, &mut held);
         if photo != was_photo {
+            k.tap_hold.clear();
+            k.toggled.clear();
             k.wheel_queue = 0;
             k.wheel_until = [0; 2];
             k.wheel_next = 0;
@@ -2410,13 +2414,14 @@ mod game {
         let aim = k.cfg.aim_key.is_some_and(|a| held.contains(&a)) && !phone_here && !photo;
         // A car shop uses the same navigation as on foot, including the stick axes on WASD.
         let car_shop = state == "car" && (shop_tabs || shop_accept);
-        let binding_state = if car_shop { "foot" } else { state };
+        // Keep the menu aliases under [photo] even when the game has returned the pad.
+        let binding_state = if photo { "menu" } else if car_shop { "foot" } else { state };
         let mut chain = k.cfg.chain(binding_state, aim);
         // A key holding the weapon wheel (Tab = pad:LB): the [wheel] section first, no aim layer.
-        let wheel_key = !photo && held.iter().any(|&c| {
+        let wheel_key = held.iter().any(|&c| {
             k.cfg.lookup(&chain, c).is_some_and(Config::holds_wheel)
                 || k.cfg.keybind.iter().any(|(n, kc)| *kc == c && n == "OPEN_WHEEL_MENU")
-        });
+        }) && !photo;
         if wheel_key {
             chain = k.cfg.with_wheel(k.cfg.chain(binding_state, false));
             k.wheel_key_ms = now;
@@ -2864,8 +2869,8 @@ mod game {
 
         // The mouse (only for the game's own window, not in menus that took the pad).
         let wheel_now = wheel_held || k.ids.wheel.is_some_and(|id| values.contains_key(&id));
-        let live = focus.is_some() && state != "menu" && !phone_nav && !pad_mode;
-        let play_cursor = focus.is_some() && state != "menu";
+        let play_cursor = focus.is_some() && (state != "menu" || photo);
+        let live = play_cursor && !phone_nav && !pad_mode;
         let menu_blocks_look = k.picker_open || shop_accept;
         let camera_mode = k.photo.camera(k.cfg.mouse.camera);
         let native = camera_mode == CameraMode::Native && crate::LOOK_HOOKED.load(Ordering::Relaxed);
