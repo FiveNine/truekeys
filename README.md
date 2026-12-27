@@ -297,6 +297,14 @@ both programs are from this build. Normal manual editing still works with older 
   won't move, raise the meter. For a rev prompt, set the level the engine should hold, then hold W. Q
   opens and closes the vehicle / radio menu, which the mouse works. Motorbike and bicycle lean still
   use the pad's left stick (`Num8` / `Num5`): the game leans only from the stick, a known gap.
+- **Optional car acceleration:** set `car_throttle_enabled = on` in `[options]` for a
+  gradual start. Hold the accelerator to go from 20% to 100% of the current pressure over
+  four seconds. At 50% pressure that gives 10% to 50% throttle. Release for zero throttle.
+  A quick second press can start partway up the ramp. The ramp settles back to its
+  starting level while coasting or toward zero while braking.
+  Set `car_throttle_start` and `car_throttle_end` in percent, and `car_throttle_time` and
+  `car_throttle_decay` in seconds. An empty decay uses the ramp time. This applies to
+  held `*level` car accelerator actions with `host_pad = auto` or `ignore`.
 - With a firearm in hand, tap the reload key (R by default) to reload. Hold it
   past the configured `hold_ms` threshold for a melee strike. A visible action
   prompt keeps its own timing. This only affects a shared reload and melee key.

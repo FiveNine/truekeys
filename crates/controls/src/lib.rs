@@ -46,6 +46,7 @@ mod weapons;
 #[cfg(not(test))]
 mod srclookup;
 mod vehicle_boost;
+mod car_throttle;
 mod worldmap;
 mod pause_scroll;
 mod fishing;
@@ -523,6 +524,7 @@ mod game {
         /// The trigger pressure meter (`*level` values, config::LEVEL, and `pressure_actions`): 1 to
         /// begin with; set with the pressure key + the mouse's up / down, kept where it is set.
         throttle: f32,
+        car_throttle: crate::car_throttle::CarThrottle,
         /// The meter is open (on screen, has the mouse): the pressure key held, or tapped.
         pressure_held: bool,
         /// There is a player character (none while the game loads).
@@ -1025,6 +1027,7 @@ mod game {
             PRESSURE_ALT.store(matches!(cfg.pressure_key, Some(0x12 | 0xA4 | 0xA5)), Ordering::Relaxed);
             crate::confine::CONFINE.store(cfg.mouse.confine_cursor, Ordering::Relaxed);
             self.boost = crate::vehicle_boost::Route::new(&cfg);
+            self.car_throttle = crate::car_throttle::CarThrottle::new(&cfg);
             self.cfg = cfg;
         }
 
@@ -2962,6 +2965,11 @@ mod game {
             && !k.picker_open && !shop_tabs && !shop_accept && !pool_shot && !pool_ball && !pool_cue
             && !k.pressure_held && !k.fishing_active && door_hint != Some(true) && !k.door.ready();
         k.interaction_presses.update_reloads(reload_ready, &runtime::INTERACTIONS, now);
+        // A click owned by the phone or arcade must not wind up a remapped pedal.
+        let routed_held: Vec<u16> = held.iter().copied()
+            .filter(|&c| !k.arcade_buttons.owns(c) && !(phone_here && phone_mouse(c))).collect();
+        let driving = binding_state == "car" && kind == 0 && keyboard_live && !overlay && !minigame && throttle > 0.0;
+        let ramp = k.car_throttle.step(now, driving, &k.cfg, &chain, &routed_held);
         for &code in &held {
             if photo && !k.cfg.binds_in("photo", code) {
                 if let Some(id) = crate::photo::zoom(&k.cfg, code) {
@@ -3023,7 +3031,8 @@ mod game {
                 };
                 match (&t.what, t.tap) {
                     (What::Action(_, Some(id), v), false) => {
-                        *values.entry(*id).or_insert(0.0) += level(*v);
+                        let scale = if crate::car_throttle::accelerator(*id, *v) { ramp } else { 1.0 };
+                        *values.entry(*id).or_insert(0.0) += level(*v) * scale;
                     }
                     (What::Action(_, Some(id), v), true) if pressed => k.taps.push((*id, level(*v), on, off)),
                     (What::Level(d), _) if pressed => level_step += *d,
@@ -3057,14 +3066,12 @@ mod game {
             k.key_taps.push((alias, now, now + k.cfg.tap_ms));
             host::log::line(format_args!("truekeys: hold prompt, short release, sending melee tap"));
         }
-        let tap_hold_held: Vec<u16> = held.iter().copied()
-            .filter(|&c| !k.arcade_buttons.owns(c) && !(phone_here && phone_mouse(c))).collect();
         let tap_hold_step = k.tap_hold.step(
             now,
             k.cfg.hold_ms,
             k.cfg.tap_ms,
             focus.is_some(),
-            &tap_hold_held,
+            &routed_held,
             |c| k.down.get(&c).copied().unwrap_or(false),
             |c| crate::picker::route(&k.cfg, c, list_open,
                 k.interaction_presses.lookup(&k.cfg, &chain, c)),
@@ -4461,6 +4468,7 @@ mod game {
                 map_moved: 0,
                 map_dragging: false,
                 throttle: 1.0,
+                car_throttle: Default::default(),
                 pressure_held: false,
                 world: false,
                 pressure_note: crate::toast::Notice::default(),
