@@ -254,8 +254,9 @@ fn install_pengvin(dir: &Path, st: &Status, config: Option<&Path>, log: &mut Vec
         }
         Loader::Truekeys { .. } | Loader::Missing if st.runtime_kept => {}
         _ => {
-            return Err(format!(
-                "PengVIn: the {RUNTIME} here isn't the game's own, so it was left alone and truekeys won't start on PengVIn (other hosts are fine). Restore the game's files (verify / reinstall) and install again"
+            return Err(tr_format!(
+                "PengVIn: the {RUNTIME} here isn't the game's own, so it was left alone and truekeys won't start on PengVIn (other hosts are fine). Restore the game's files (verify / reinstall) and install again",
+                RUNTIME = RUNTIME
             ));
         }
     }
@@ -282,8 +283,9 @@ fn uninstall_pengvin(dir: &Path, st: &Status, config: Option<&Path>, log: &mut V
     let (slot, original) = (dir.join(RUNTIME), dir.join(RUNTIME_ORIGINAL));
     if st.pengvin() || (st.runtime == Loader::Missing && st.runtime_kept) {
         if !st.runtime_kept {
-            return Err(format!(
-                "the game's own {RUNTIME} isn't here as {RUNTIME_ORIGINAL}; truekeys' stays so the game keeps a working file. Restore the game's files (verify / reinstall) instead"
+            return Err(tr_format!(
+                "the game's own {RUNTIME} isn't here as {RUNTIME_ORIGINAL}; truekeys' stays so the game keeps a working file. Restore the game's files (verify / reinstall) instead",
+                RUNTIME = RUNTIME, RUNTIME_ORIGINAL = RUNTIME_ORIGINAL
             ));
         }
         // Over ours in one step.
@@ -321,14 +323,16 @@ fn install_loader(dir: &Path, st: &Status, standin: &[u8], log: &mut Vec<String>
         }
         Loader::Truekeys { .. } | Loader::Missing => {
             if !st.original_kept {
-                return Err(format!(
-                    "the game's own {LOADER} is missing (not here, not as {LOADER_ORIGINAL}); restore the game's files (verify / reinstall) and try again"
+                return Err(tr_format!(
+                    "the game's own {LOADER} is missing (not here, not as {LOADER_ORIGINAL}); restore the game's files (verify / reinstall) and try again",
+                    LOADER = LOADER, LOADER_ORIGINAL = LOADER_ORIGINAL
                 ));
             }
         }
         Loader::Unknown => {
-            return Err(format!(
-                "{LOADER} here is neither the game's own nor truekeys (another mod?); left alone. Put the game's own file back to install"
+            return Err(tr_format!(
+                "{LOADER} here is neither the game's own nor truekeys (another mod?); left alone. Put the game's own file back to install",
+                LOADER = LOADER
             ));
         }
     }
@@ -395,9 +399,10 @@ pub fn install(dir: &Path, on_pengvin: Option<bool>, on_vodka: Option<bool>, con
                 write_file(&ini_path, text.as_bytes()).map_err(|e| err(tr("writing truekeys.ini"), e))?;
                 let n: usize = kept.iter().map(|(_, k)| k.len()).sum();
                 let yours = if n == 0 { tr("no changes of yours to keep").to_string() } else { tr_format!("kept your changes to {n} key(s)", n = n) };
-                log.push(format!(
+                log.push(tr_format!(
                     "{INI}: brought up to the new defaults (it started from {from}); {yours}; the old file is {}",
-                    file_name(&backup)
+                    file_name(&backup),
+                    INI = INI, from = from, yours = yours
                 ));
                 for (section, keys) in kept {
                     log.push(format!("    [{section}] {}", keys.join(" ")));
@@ -406,7 +411,7 @@ pub fn install(dir: &Path, on_pengvin: Option<bool>, on_vodka: Option<bool>, con
         }
     }
     for p in &st.patched_copies {
-        log.push(format!(
+        log.push(tr_format!(
             "{} is an older truekeys install (a patched copy of the game); it isn't needed any more: start {} the usual way. Uninstall removes it",
             file_name(p),
             file_name(game)
@@ -454,8 +459,9 @@ pub fn uninstall(dir: &Path, config: Option<&Path>, log: &mut Vec<String>) -> Re
     let original = dir.join(LOADER_ORIGINAL);
     match st.loader {
         Loader::Truekeys { .. } if !st.original_kept => fail(
-            format!(
-                "the game's own {LOADER} isn't here as {LOADER_ORIGINAL}; truekeys stays so the game keeps a working file. Restore the game's files (verify / reinstall) instead"
+            tr_format!(
+                "the game's own {LOADER} isn't here as {LOADER_ORIGINAL}; truekeys stays so the game keeps a working file. Restore the game's files (verify / reinstall) instead",
+                LOADER = LOADER, LOADER_ORIGINAL = LOADER_ORIGINAL
             ),
             log,
         ),
@@ -532,6 +538,27 @@ mod tests {
         assert!(vodka::switch_back_in(&d, &mut vec![]).is_err());
         assert_eq!(fs::read(profile).unwrap(), wide);
         fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn missing_originals_use_the_selected_language_and_keep_the_file_names() {
+        use crate::i18n::{set, Language::*};
+        let dir = folder("missing-originals-language");
+        let mut status = inspect(&dir).unwrap();
+        status.runtime = Loader::Truekeys { current: true };
+        for (language, install, remove) in [
+            (English, "is missing", "isn't here"),
+            (SimplifiedChinese, "缺少原版", "未找到游戏原有"),
+            (BrazilianPortuguese, "não foi possível localizar", "não há cópia"),
+        ] {
+            set(language);
+            let err = install_loader(&dir, &status, &[], &mut vec![]).unwrap_err();
+            assert!(err.contains(install) && err.contains(LOADER) && err.contains(LOADER_ORIGINAL), "{err}");
+            let err = uninstall_pengvin(&dir, &status, None, &mut vec![]).unwrap_err();
+            assert!(err.contains(remove) && err.contains(RUNTIME) && err.contains(RUNTIME_ORIGINAL), "{err}");
+        }
+        set(English);
+        fs::remove_dir(dir).unwrap();
     }
 
     #[test]
