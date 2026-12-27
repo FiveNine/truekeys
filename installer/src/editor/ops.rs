@@ -120,16 +120,19 @@ pub fn add_action(doc: &Doc, state_id: &str, key: &str, action: &str, to: AddTo)
             }
             let m = Model::build(&d);
             if m.native.iter().any(|n| key_eq(&n.key, &k) && n.words.iter().any(matches)) {
+                super::swap::check_legacy(doc, &d, Some((&k, std::slice::from_ref(&up))))?;
                 notes.push(tr_format!("{} already has it", key_label(&k)));
                 return Ok((d, notes));
             }
-            if let Some(n) = m.native.iter().rev().find(|n| key_eq(&n.key, &k) && !n.generated) {
+            if let Some(n) = m.native.iter().rev().find(|n| key_eq(&n.key, &k) && !n.generated && m.native_active(n.idx)) {
                 let value = format!("{} {word}", n.words.join(" "));
                 d.edit_bind(n.idx, None, Some(&value))?;
             } else {
-                let at = m.native.iter().filter(|n| !n.generated).map(|n| n.idx + 1).max().or_else(|| end_of_section(&d, "native")).ok_or(tr("this file has no [native] section"))?;
+                let at = m.native.iter().rfind(|n| !n.generated && m.native_active(n.idx)).map(|n| n.idx + 1)
+                    .or_else(|| end_of_section(&d, "native")).ok_or(tr("this file has no [native] section"))?;
                 d.insert_lines(at, &[format_bind(&k, &word)]);
             }
+            super::swap::check_legacy(doc, &d, Some((&k, std::slice::from_ref(&up))))?;
             notes.push(tr("Native keys change when the game starts: restart it to use this one.").into());
         }
         AddTo::Section => {
@@ -297,7 +300,8 @@ pub fn move_native_words(doc: &Doc, from: &str, to: &str, words: &[String]) -> R
         // Ordinary aliases follow the main action. At the rear-view shortcut
         // the old key still supplies focus and inspection, even before a
         // player assigns crouch to it (#248).
-        let ordinary = !after.native.iter().any(|n| key_eq(&n.key, from) && (!n.generated || rear));
+        let ordinary = !after.legacy_keys().iter().any(|k| key_eq(k, from))
+            && !after.native.iter().any(|n| key_eq(&n.key, from) && (!n.generated || rear));
         let shortcut = menu_extra_key(&m).filter(|k| key_eq(k, from)).and_then(|_| menu_shortcut(&d, &after, from));
         let moves = shortcut.is_some() && menu_extra_key(&after).is_some_and(|k| key_eq(k, to));
         let (mut count, aliases) = retarget_aliases(&mut d, &after, from, to, |idx| {
@@ -314,6 +318,7 @@ pub fn move_native_words(doc: &Doc, from: &str, to: &str, words: &[String]) -> R
             notes.push(tr_format!("{aliases} alias{} still point at {from}, which keeps other actions", if aliases == 1 { "" } else { "es" }, aliases = aliases, from = from));
         }
     }
+    super::swap::check_legacy(doc, &d, None)?;
     Ok((d, notes, moved))
 }
 
@@ -372,6 +377,7 @@ pub fn clear_native_words(doc: &Doc, key: &str, words: &[String]) -> OpResult {
         }
     }
     d.remove_lines(&gone);
+    super::swap::check_legacy(doc, &d, None)?;
     Ok((d, Vec::new()))
 }
 
@@ -418,6 +424,20 @@ fn fallback_binds(m: &Model, state: &State, key: &str) -> bool {
     })
 }
 
+// A hidden key may be shown with an action that the legacy option has
+// replaced. Do not move or erase a different action through that alias.
+fn check_legacy_routes(m: &Model, words: &[String]) -> Result<(), String> {
+    if m.option("keybind").is_none() { return Ok(()); }
+    let reserved = m.legacy_keys();
+    for key in m.expand_words(words).iter().filter_map(|w| alias_target(w)) {
+        if super::keys::is_internal_key(&key) && (reserved.contains(&key)
+            || m.native.iter().any(|n| n.key == key && !m.native_active(n.idx))) {
+            return Err(super::swap::legacy_conflict());
+        }
+    }
+    Ok(())
+}
+
 /// A radio opener must still reach F15 after its own layer comes to the front.
 fn radio_destination(m: &Model, words: &[String], to: &str) -> Result<(), String> {
     let Some((_, alias)) = super::model::radio_menu_pair(m, words) else { return Ok(()) };
@@ -432,6 +452,7 @@ fn radio_destination(m: &Model, words: &[String], to: &str) -> Result<(), String
 fn move_section_bind(doc: &Doc, state: &State, control: &Control, from: &str, to: &str) -> OpResult {
     let m = Model::build(doc);
     let own = state.edit_section(&m);
+    check_legacy_routes(&m, &control.words)?;
     radio_destination(&m, &control.words, to)?;
     let sec = m.section(own).ok_or_else(|| tr_format!("this file has no [{own}] section", own = own))?;
     let mut notes = Vec::new();
@@ -493,7 +514,8 @@ pub fn swap_keys(doc: &Doc, state_id: &str, a: &str, b: &str) -> OpResult {
     }
     // F24 is commonly free, but a user may already bind it. Never borrow an occupied or aliased key.
     let m=Model::build(doc);
-    let tmp=(1..=24).rev().map(|i| format!("F{i}")).find(|k| !key_eq(k,&a) && !key_eq(k,&b) &&
+    let reserved=m.legacy_keys();
+    let tmp=(1..=24).rev().map(|i| format!("F{i}")).find(|k| !key_eq(k,&a) && !key_eq(k,&b) && !reserved.contains(k) &&
         !m.native.iter().any(|n| key_eq(&n.key,k)) && !m.options.values().any(|o| key_eq(&o.value,k)) &&
         !m.sections.iter().flat_map(|s| &s.binds).any(|l| key_eq(&l.key,k) || l.words.iter().any(|w|alias_target(w).is_some_and(|t|key_eq(&t,k)))) &&
         !m.groups.values().flat_map(|g| &g.words).any(|w| alias_target(w).is_some_and(|t|key_eq(&t,k))))
@@ -534,6 +556,7 @@ pub fn clear_control(doc: &Doc, state_id: &str, control: &Control, key: &str) ->
     let k = canon_key(key).unwrap_or_else(|| key.to_string());
     let m = Model::build(doc);
     let own = state.edit_section(&m);
+    check_legacy_routes(&m, &control.words)?;
     let parent_has = fallback_binds(&m, state, &k);
     if control.section.as_deref() == Some(own) {
         let mut d = doc.clone();
@@ -579,6 +602,7 @@ pub fn remove_row(doc: &Doc, state_id: &str, key: &str, row: &Row) -> OpResult {
         (RowSrc::Line { section, words, .. }, _) => {
             let m = Model::build(doc);
             let own = state.edit_section(&m);
+            check_legacy_routes(&m, words)?;
             let line_words = m.section(section).and_then(|s| s.binds.iter().rev().find(|b| key_eq(&b.key, &k)))
                 .map(|b| b.words.clone()).unwrap_or_default();
             let keep: Vec<String> = line_words.iter().filter(|w| !words.contains(w)).cloned().collect();
@@ -1034,6 +1058,11 @@ pub fn reset_key(doc: &Doc, default: &Doc, state_id: &str, key: &str) -> OpResul
         d.remove_lines(&[idx]);
         m = Model::build(&d);
     }
+    for model in [&m, &dm] {
+        if let Some(b) = state.effective_bind(model, &k) {
+            check_legacy_routes(&m, &b.words)?;
+        }
+    }
     let default_pairs = paired_helpers(&dm, state, &k);
     let current_pairs = paired_helpers(&m, state, &k);
     // A local binding or mask belongs to this page. Resetting it must not
@@ -1130,9 +1159,9 @@ pub fn reset_key(doc: &Doc, default: &Doc, state_id: &str, key: &str) -> OpResul
             .rev()
             .find_map(|p| {
                 let want = put_back.iter().find(|(i, _)| *i == p.idx).map_or(&default.lines[p.idx].raw, |(_, r)| r);
-                m.native.iter().find(|c| &d.lines[c.idx].raw == want).map(|c| c.idx + 1)
+                m.native.iter().find(|c| m.native_active(c.idx) && &d.lines[c.idx].raw == want).map(|c| c.idx + 1)
             })
-            .or_else(|| m.native.iter().rfind(|c| c.ctx == n.ctx && c.generated == n.generated).map(|c| c.idx + 1))
+            .or_else(|| m.native.iter().rfind(|c| m.native_active(c.idx) && c.ctx == n.ctx && c.generated == n.generated).map(|c| c.idx + 1))
             .or_else(|| end_of_section(&d, "native"));
         if let Some(at) = anchor {
             d.insert_lines(at, std::slice::from_ref(&raw));
@@ -1208,6 +1237,7 @@ pub fn reset_key(doc: &Doc, default: &Doc, state_id: &str, key: &str) -> OpResul
             d = set_option(&d, "options", name, dm.option(name).unwrap_or(""))?.0;
         }
     }
+    super::swap::check_legacy(doc, &d, Some((&k, &want)))?;
     Ok((d, Vec::new()))
 }
 
@@ -1256,6 +1286,83 @@ mod tests {
         let v=state_view(&m,state(state_id).unwrap());
         v.keys.get(key).and_then(|x|x.controls.iter().find(|c|c.src==Src::Section))
             .map(|c|c.words.clone()).unwrap_or_default()
+    }
+
+    #[test]
+    fn legacy_conflicts_are_checked_even_if_reset_would_restore_the_same_visible_line() {
+        let stock = Doc::parse("[native]\nK = JUMP\n[foot]\n");
+        for anchor in ["", "[native]\nP = COVER\n"] {
+            let text = format!("[native]\nK = JUMP # old\n[options]\nkeybind = JUMP:O\n{anchor}[foot]\nK = RELOAD\n");
+            let d = Doc::parse(&text);
+            assert!(reset_key(&d, &stock, "foot", "K").is_err());
+            assert_eq!(d.text(), text);
+        }
+    }
+
+    #[test]
+    fn a_move_leaves_the_alias_of_a_separate_legacy_action_alone() {
+        let text = "[options]\nkeybind = GAME_MENU_ACCEPT:Space\n[native]\nSpace = JUMP\n[menu : -]\nEnter = key:Space\n";
+        let d = Doc::parse(text);
+        let moved = move_word(&d, "Space", "O", "JUMP").unwrap().0;
+        assert_eq!(moved.text(), text.replace("Space = JUMP", "O = JUMP"));
+    }
+
+    #[test]
+    fn a_masked_hidden_assignment_cannot_silently_edit_another_action() {
+        let text = "[native]\nF17 = JUMP\n[options]\nkeybind = RELOAD:F17\n[foot]\nK = key:F17\n";
+        let d = Doc::parse(text);
+        let row = rows_of(&d, "foot", "K").into_iter().find(|r| r.kind == RowKind::Action("JUMP".into())).unwrap();
+        assert!(move_row(&d, "foot", "K", &row, "O").is_err());
+        assert!(remove_row(&d, "foot", "K", &row).is_err());
+        assert!(swap_keys(&d, "foot", "K", "O").is_err());
+        assert!(clear_key(&d, "foot", "K").is_err());
+        assert_eq!(d.text(), text);
+    }
+
+    #[test]
+    fn a_new_assignment_uses_the_active_native_section() {
+        let text = "[native]\nO = RELOAD # older\n[options]\nkeybind = SWITCH_CHARACTER:F24\n[native]\nK = JUMP\n";
+        let d = Doc::parse(text);
+        let assigned = add_action(&d, "foot", "O", "JUMP", AddTo::Native).unwrap().0;
+        assert!(assigned.text().starts_with("[native]\nO = RELOAD # older\n[options]\n"));
+        let load = |doc: &Doc| crate::config::Config::parse(&doc.text()).0.keybind;
+        let active = |key: &str| vec![
+            ("SWITCH_CHARACTER".to_string(), crate::config::key_code("F24").unwrap()),
+            ("JUMP".to_string(), crate::config::key_code(key).unwrap()),
+        ];
+        assert_eq!(load(&assigned), active("O"));
+        let reset = reset_key(&assigned, &d, "foot", "K").unwrap().0;
+        assert_eq!(load(&reset), active("K"));
+        assert_eq!(d.text(), text);
+    }
+
+    #[test]
+    fn a_legacy_source_must_not_override_the_edited_action() {
+        let text = "[native]\nSpace = JUMP\n[options]\nkeybind = JUMP:Space\n";
+        let d = Doc::parse(text);
+        assert!(move_word(&d, "Space", "O", "JUMP").is_err());
+        assert!(swap_keys(&d, "foot", "Space", "O").is_err());
+        assert!(add_action(&d, "foot", "O", "JUMP", AddTo::Native).is_err());
+        assert!(clear_key(&d, "foot", "Space").is_err());
+        let custom = Doc::parse(&text.replace("Space", "F11"));
+        assert!(reset_key(&custom, &d, "foot", "Space").is_err());
+        let masked = Doc::parse(&text.replace("JUMP:Space", "JUMP:F11"));
+        assert!(add_action(&masked, "foot", "Space", "JUMP", AddTo::Native).is_err());
+        assert_eq!(d.text(), text);
+    }
+
+    #[test]
+    fn an_independent_legacy_assignment_allows_moves_and_stays_off_the_swap_key() {
+        let text = "[options]\nkeybind = JUMP:F24\n[native]\nK = COVER\nL = ENTER\n";
+        let d = Doc::parse(text);
+        let moved = swap_keys(&d, "foot", "K", "L").unwrap().0;
+        let names = crate::config::Config::parse(&moved.text()).0.keybind;
+        for (act, key) in [("COVER", "L"), ("ENTER", "K"), ("JUMP", "F24")] {
+            assert!(names.iter().any(|(a, k)| a == act && *k == crate::config::key_code(key).unwrap()));
+        }
+        assert!(add_action(&d, "foot", "O", "JUMP", AddTo::Native).is_err());
+        let d = Doc::parse("[native]\nU = AIM\n[options]\nkeybind = AIM:V\n[native]\nK = COVER\n");
+        assert!(move_word(&d, "K", "O", "COVER").is_ok());
     }
 
     #[test]

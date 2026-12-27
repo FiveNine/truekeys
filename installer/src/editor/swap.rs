@@ -179,6 +179,49 @@ fn reply_route<'a>(cfg: &'a crate::config::Config, state: &str, key: u16) -> Opt
     })
 }
 
+pub(super) fn legacy_conflict() -> String {
+    crate::i18n::tr("Check keybind in [options]. It conflicts with this edit. Nothing changed.").into()
+}
+
+// A legacy keybind line replaces all earlier [native] bindings. Do not
+// report a move as saved if loading the same file would undo the edit,
+// or if a hidden binding would survive a clear or become a second key.
+pub(super) fn check_legacy(before: &Doc, after: &Doc, selected: Option<(&str, &[String])>) -> Result<(), String> {
+    use crate::config::Config;
+    let legacy = |l: &super::doc::Line| matches!(&l.info, Info::Bind(b) if b.key == "keybind");
+    if !before.lines.iter().any(legacy) { return Ok(()); }
+    let visible = |doc: &Doc| {
+        let mut native = String::from("[native]\n");
+        for section in doc.sections().into_iter().filter(|s| s.name == "native") {
+            for line in &doc.lines[section.start..section.end] {
+                native.push_str(&line.raw);
+                native.push('\n');
+            }
+        }
+        sources(&Config::parse(&native).0)
+    };
+    let old = visible(before);
+    let new = visible(after);
+    let loaded = sources(&Config::parse(&after.text()).0);
+    // A reset can rewrite a line without changing its visible key, even
+    // when keybind has redirected that action. Verify every requested word.
+    if let Some((key, words)) = selected.filter(|(_, ws)| !ws.is_empty()) {
+        let desired = format!("[native]\n{key} = {}", words.join(" "));
+        for (action, requests) in sources(&Config::parse(&desired).0) {
+            if new.get(&action) != loaded.get(&action)
+                || !loaded.get(&action).is_some_and(|keys| requests.iter().all(|k| keys.contains(k))) {
+                return Err(legacy_conflict());
+            }
+        }
+    }
+    for action in old.keys().chain(new.keys()) {
+        if old.get(action) != new.get(action) && new.get(action) != loaded.get(action) {
+            return Err(legacy_conflict());
+        }
+    }
+    Ok(())
+}
+
 /// Older presets can replace native bindings from [options]. Even a normal
 /// section can claim the internal key the grate borrows. Compare what the
 /// runtime would read from the live file after any native lines were copied.

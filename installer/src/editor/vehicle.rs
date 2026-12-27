@@ -63,6 +63,9 @@ fn rows(m: &Model) -> Vec<(&str, &str, &[String], usize)> {
 
 pub fn switch(doc: &Doc) -> OpResult {
     let m = Model::build(doc);
+    if let Some(k) = m.legacy_keys().into_iter().find(|k| involved("native", k)) {
+        return Err(conflict("options", &k));
+    }
     let restore = compact(&m);
     let gta = m.native.iter().any(|n| n.key == "J" && n.words == ["VEH_FLY_VERTICAL_FLIGHT_MODE"]);
     let mut reference = Doc::parse(default_ini());
@@ -145,6 +148,7 @@ pub fn switch(doc: &Doc) -> OpResult {
     if let Some((s, k, _, _)) = actual.first() {
         return Err(conflict(s, k));
     }
+    super::swap::check_legacy(doc, &out, None)?;
     set_vehicle_hint(&mut out, "car", restore);
     for name in ["plane", "heli"] {
         if !gta && !keep.contains(&name) {
@@ -181,6 +185,37 @@ mod tests {
             assert_eq!(switch_flight_keys(&doc, state("plane").unwrap()).is_err(), first);
             assert_eq!(switch(&doc).is_err(), first);
             assert_eq!(doc.text(), src);
+        }
+    }
+
+    #[test]
+    fn legacy_keybind_must_not_shadow_or_duplicate_vehicle_sources() {
+        let stock = Doc::parse(default_ini());
+        let aircraft = state("plane").unwrap();
+        for input in [stock.clone(), switch(&stock).unwrap().0] {
+            let text = input.text();
+            for custom in [
+                format!("[options]\nkeybind = VEH_HORN:I\n{text}"),
+                format!("[options]\nkeybind = INPUT_VEH_FLY_SELECT_TARGET_LEFT:F11\n{text}"),
+                format!("[options]\nkeybind = ID_0EC:F11\n{text}"),
+                format!("{text}\n[options]\nkeybind = VEH_FLY_SELECT_TARGET_LEFT:Num7\n"),
+                text.replacen("VEH_FLY_SELECT_TARGET_LEFT\n", "VEH_FLY_SELECT_TARGET_LEFT\n[options]\nkeybind = JUMP:F11\n[native]\n", 1),
+            ] {
+                assert!(crate::config::Config::parse(&custom).1.is_empty());
+                let d = Doc::parse(&custom);
+                assert!(switch(&d).is_err());
+                assert_eq!(d.text(), custom);
+            }
+        }
+        for d in [stock.clone(), switch_flight_keys(&stock, aircraft).unwrap().0] {
+            let text = d.text();
+            let conflict = format!("[options]\nkeybind = VEH_HORN:J\n{text}");
+            assert!(switch_flight_keys(&Doc::parse(&conflict), aircraft).is_err());
+            let free = format!("[options]\nkeybind = VEH_HORN:J\nkeybind = JUMP:F11\n{text}");
+            let d = Doc::parse(&free);
+            changed(&d);
+            let next = switch_flight_keys(&d, aircraft).unwrap().0;
+            assert_eq!(switch_flight_keys(&next, aircraft).unwrap().0.text(), free);
         }
     }
 
