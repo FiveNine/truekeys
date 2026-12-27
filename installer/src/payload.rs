@@ -22,15 +22,17 @@ fn load() -> Result<Vec<u8>, String> {
     let exe = std::env::current_exe().map_err(|e| tr_format!("can't find the installer's own folder: {e}", e = e))?;
     let path = exe.with_file_name(STANDIN_FILE);
     let missing = || {
-        format!(
+        tr_format!(
             "{STANDIN_FILE} isn't next to the installer ({}). Extract the whole release zip to a folder first, then run the installer from there",
-            path.parent().map(|p| p.display().to_string()).unwrap_or_default()
+            path.parent().map(|p| p.display().to_string()).unwrap_or_default(),
+            STANDIN_FILE = STANDIN_FILE
         )
     };
     let dll = std::fs::read(&path).map_err(|_| missing())?;
     if dll.len() != STANDIN_LEN || crate::hash::bytes(&dll).map_err(|e| e.to_string())? != STANDIN_SHA256 {
-        return Err(format!(
-            "{STANDIN_FILE} next to the installer isn't the one from this release (damaged, or from another version). Download the release zip again and extract all of it"
+        return Err(tr_format!(
+            "{STANDIN_FILE} next to the installer isn't the one from this release (damaged, or from another version). Download the release zip again and extract all of it",
+            STANDIN_FILE = STANDIN_FILE
         ));
     }
     Ok(dll)
