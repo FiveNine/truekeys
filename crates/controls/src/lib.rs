@@ -1572,10 +1572,20 @@ mod game {
                     let get_id: unsafe extern "system" fn(usize) -> u8 = core::mem::transmute(base_now + GET_DEVICE_ID);
                     let dev = get_id(base_now + KEYBOARD_DEVICE);
                     let again = k.kb_dev < 32;
-                    if crate::device::attach_keyboard(&mut k.kb_dev, dev, || mapper_has_device(base_now + MAPPER, dev), || {
-                        let attach: unsafe extern "system" fn(u8) = core::mem::transmute(base_now + ATTACH_DEVICE);
-                        attach(dev);
-                    }) {
+                    if crate::device::attach_keyboard(
+                        &mut k.kb_dev,
+                        dev,
+                        || mapper_has_device(base_now + MAPPER, dev),
+                        || {
+                            let attach: unsafe extern "system" fn(u8) = core::mem::transmute(base_now + ATTACH_DEVICE);
+                            attach(dev);
+                        },
+                        || {
+                            // No matching key-up belongs to a different device.
+                            k.virt_down.clear();
+                            k.grate.transition(false);
+                        },
+                    ) {
                         if !k.kb_filtered && host::native::on() {
                             let l = match crate::native_host::filter_keys(base_now + KEYBOARD_DEVICE, base_now + MAPPER, base_now + 0x041C_94D0) {
                                 Ok(()) => String::from("KEYBIND the host's mouse keys (F13-F19) are kept from the game"),
