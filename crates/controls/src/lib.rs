@@ -1960,7 +1960,7 @@ mod game {
         // stays up for a gap before the next, and at most 2 notches wait (a fast spin is 1-2
         // steps, not a jump through the whole list).
         let wheel_sample = WHEEL.swap(0, Ordering::Relaxed);
-        let wheel_sample = if was_overlay || overlay { 0 } else { wheel_sample };
+        let wheel_sample = if was_overlay || focus.is_none() { 0 } else { wheel_sample };
         let wheel_delta = (wheel_sample >> 32) as i32;
         let wheel = wheel_sample as i32;
         let wheel_pending = k.wheel_queue != 0 || now < k.wheel_next;
@@ -2023,6 +2023,12 @@ mod game {
         // lists then change between two updates, never inside one.
         let pad_seen = hooks::take_host_pad_seen();
         let moved = camera::take_moved();
+        let interrupted = focus.is_none() || moved.1;
+        // A queued notch from before the focus change must not wake the keyboard
+        // or change weapons on return. Keep a new foreground notch.
+        if wheel_pending && interrupted {
+            crate::discard_old_wheel(wheel, &mut held, &mut k.wheel_queue, &mut k.wheel_until, &mut k.wheel_next);
+        }
         let spare = |c: usize| (0x7C..=0x87).contains(&c);
         let keys_down = wheel != 0
             || held.iter().any(|&c| !spare(usize::from(c)))
@@ -2188,8 +2194,8 @@ mod game {
                 k.map_dragging = false;
             }
             if !button && k.map_button {
-                // Released: a click if it didn't drag; either way the drag is over.
-                if !k.map_dragging {
+                // Losing the mouse to another window, overlay or device is not a click.
+                if !k.map_dragging && !interrupted && !pad_mode {
                     map_click = Some(0x01);
                 }
                 k.map_dragging = false;
