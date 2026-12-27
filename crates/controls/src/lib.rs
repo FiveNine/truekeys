@@ -2127,6 +2127,10 @@ mod game {
         let pad_seen = hooks::take_host_pad_seen();
         let moved = camera::take_moved();
         let interrupted = focus.is_none() || moved.1;
+        // Focus may have returned before we sampled another frame.
+        if interrupted {
+            k.interaction_presses.cancel_pending_melee();
+        }
         // A queued notch from before the focus change must not wake the keyboard
         // or change weapons on return. Keep a new foreground notch.
         if wheel_pending && interrupted {
