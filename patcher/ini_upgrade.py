@@ -136,6 +136,34 @@ def changed_keys(user, base):
     return {k for k in u.keys() | b.keys() if u.get(k) != b.get(k)}
 
 
+def keep_group_order(user, lines, start):
+    """A group can only use earlier groups. Keep personal helpers ahead of their callers."""
+    order = {}
+    for index, (key, _) in enumerate(user.entries()):
+        order.setdefault(key.lstrip('@').upper(), index)
+    for i in range(start, len(lines)):
+        while True:
+            item = entry(lines[i])
+            if item is None:
+                break
+            rank = order.get(item[0].lstrip('@').upper(), -1)
+            for word in item[1].replace(',', ' ').split():
+                group = word.rsplit(':', 1)[-1]
+                if not group.startswith('@'):
+                    continue
+                name = group[1:].upper()
+                # Only restore a dependency that was earlier in the user's file.
+                if order.get(name, rank) >= rank:
+                    continue
+                at = next((j for j in range(start, len(lines))
+                           if (entry(lines[j]) or ('',))[0].lstrip('@').upper() == name), -1)
+                if at > i:
+                    lines.insert(i, lines.pop(at))
+                    break
+            else:
+                break
+
+
 def separate_native(lines, start, user, base, new, defaults, changed):
     """Keep a moved action off its former shared key, even when its other words were edited."""
     def keys(section, action):
@@ -225,6 +253,8 @@ def merge(user_text, base_text, new_text):
             got = user_lines(u, key)
             out.extend(got)
             placed.add(key)
+        if sec.name == 'groups' and keys:
+            keep_group_order(u, out, start)
         if sec.name == 'native' and u is not None and b is not None:
             separate_native(out, start, su, b, sec, new, keys)
         out.extend(tail)
