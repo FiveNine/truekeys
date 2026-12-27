@@ -589,8 +589,8 @@ mod game {
         /// FPV drone movement (drone.rs) and the last step's time.
         drone: bool,
         drone_since: Option<u32>,
-        drone_stick: crate::cable::Stick,
-        drone_stick_y: crate::cable::Stick,
+        drone_stick: crate::drone::Axis,
+        drone_stick_y: crate::drone::Axis,
         drone_ms: u64,
         /// When the pressure actions' states were last looked up.
         pressure_states_ms: u64,
