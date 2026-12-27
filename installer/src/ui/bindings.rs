@@ -2168,6 +2168,18 @@ mod live_cache_tests {
     use std::fs;
 
     #[test]
+    fn waiting_notice_follows_an_implicit_native_change() {
+        let mut cache = WaitingCache::default();
+        let old = "[native]\nJ = JUMP\n[foot]\nB = COVER\n";
+        let other = old.replace("B = COVER", "X = COVER");
+        let moved = old.replace("B = COVER", "X = key:F24");
+        assert_eq!(cache.count(old, other.as_str()), Some(0));
+        assert_eq!(cache.count(old, &moved), None);
+        assert_eq!(cache.count(&moved, &moved), Some(0));
+        assert_eq!(cache.count(&moved, old), None);
+    }
+
+    #[test]
     fn waiting_notice_tracks_either_side_of_a_move() {
         let mut cache = WaitingCache::default();
         let start = "[native]\nF21 = PICKUP\n[foot]\nE = key:F21\n";
