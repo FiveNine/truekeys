@@ -91,7 +91,7 @@ fn write(path: &Path, text: &str) -> std::io::Result<()> {
 }
 
 fn read(path: &Path) -> Result<String, String> {
-    match std::fs::read_to_string(path) {
+    match crate::app::files::read_checked(path) {
         Ok(t) => Ok(t),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
         Err(e) => Err(tr_format!("reading {}: {e}", path.display(), e = e)),

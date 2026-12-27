@@ -674,6 +674,7 @@ pub(super) fn text(en: &str) -> &str {
         "wait" => "aguardar",
         "wheel" => "roda",
         "writing the icon library" => "gravar a biblioteca de ícones",
+        ". Close the game and check write access to the folder and DLL." => ". Feche o jogo e confira as permissões de gravação da pasta e da DLL.",
         "writing truekeys" => "gravar truekeys",
         "writing truekeys.ini" => "gravar truekeys.ini",
         _ => en,
@@ -799,6 +800,8 @@ macro_rules! pt_format {
     ("unknown key {k}") => { "tecla desconhecida {k}" };
     ("unknown pad input {p}") => { "entrada de controle desconhecida {p}" };
     ("via hidden key {key}") => { "pela tecla oculta {key}" };
+    ("keeping the game's FidelityFX loader as {}: {e}") => { "guardar o carregador FidelityFX do jogo como {}. {e}" };
+    ("writing truekeys to {}: {e}") => { "gravar o truekeys em {}. {e}" };
     ("writing truekeys for PengVIn: {e}") => { "erro ao gravar o truekeys para PengVIn. {e}" };
     ("writing {}: {e}") => { "erro ao gravar {}. {e}" };
     ("writing {}: {e}; put Enabled = 0 in it by hand") => { "erro ao gravar {}. {e}. Insira Enabled = 0 nesse arquivo manualmente" };

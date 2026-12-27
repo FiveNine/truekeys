@@ -381,6 +381,7 @@ pub(super) fn text(en: &str) -> &str {
         "updated" => "已更新",
         "wait" => "将在游戏关闭后应用",
         "writing the icon library" => "写入按键图标库",
+        ". Close the game and check write access to the folder and DLL." => "。请关闭游戏，检查文件夹及 DLL 的写入权限。",
         "writing truekeys" => "写入 truekeys",
         "writing truekeys.ini" => "写入 truekeys.ini",
         " or " => " 或 ",
@@ -512,6 +513,8 @@ macro_rules! zh_format {
     ("unknown key {k}") => { "未知按键 {k}" };
     ("unknown pad input {p}") => { "未知手柄输入 {p}" };
     ("via hidden key {key}") => { "经由隐藏键 {key}" };
+    ("keeping the game's FidelityFX loader as {}: {e}") => { "将游戏的 FidelityFX 加载器备份到 {} 时出错：{e}" };
+    ("writing truekeys to {}: {e}") => { "将 truekeys 写入 {} 时出错：{e}" };
     ("writing truekeys for PengVIn: {e}") => { "为 PengVIn 写入 truekeys 时出错：{e}" };
     ("writing {}: {e}") => { "无法写入 {}：{e}" };
     ("writing {}: {e}; put Enabled = 0 in it by hand") => { "写入 {} 时出错：{e}；请手动设置 Enabled = 0" };
