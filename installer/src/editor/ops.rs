@@ -954,6 +954,7 @@ pub fn reset_key(doc: &Doc, default: &Doc, state_id: &str, key: &str) -> OpResul
     let mut d = doc.clone();
     let mut m = Model::build(&d);
     let old_extra = menu_extra_key(&m).map(str::to_owned);
+    super::vehicle::check_reset(&d, &m, &dm, state_id, &k)?;
     check_radio_reset(&d, &m, &dm, state, &k)?;
     if reset_aim_copy(&mut d, default, &m, &dm, state, &k)? {
         m = Model::build(&d);
