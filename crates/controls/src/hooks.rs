@@ -461,6 +461,7 @@ pub mod learn {
     pub const FISHING_READS: u32 = 2;
     pub const PRESSURE_READS: u32 = 4;
     pub const CABLE_READS: u32 = 8;
+    pub const DRONE_READS: u32 = 1024;
     pub const RADIO_READS: u32 = 16;
     pub const POOL_READS: u32 = 32;
     pub const PHONE_READS: u32 = 64;
@@ -503,6 +504,10 @@ pub mod learn {
                 return;
             }
             let binoculars = tracking & BINOCULAR_READS != 0 && crate::scope::watches_action(id);
+            if tracking & DRONE_READS != 0 && crate::drone::watches_action(id) {
+                READ[id].store(frame(), Ordering::Relaxed);
+                return;
+            }
             let grate = tracking & GRATE_READS != 0 && crate::grate::watches(id);
             let photo = tracking & PHOTO_READS != 0 && crate::photo::watches_action(id);
             let tab = tracking & PAUSE_READS != 0 && crate::pause_scroll::watches_action(id);
