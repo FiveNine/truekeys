@@ -1720,6 +1720,16 @@ fn cap_label(label: &str) -> String {
     if let Some(i) = s.find(" / ") {
         s.truncate(i);
     }
+    // Shorten the key faces only. Search, tooltips and the drawer keep the complete label.
+    if crate::i18n::current() == crate::i18n::Language::BrazilianPortuguese {
+        match s.as_str() {
+            "Câmera cinematográfica" => return "Modo cinema".into(),
+            "Resposta positiva ao alvo" => return "Resp. positiva".into(),
+            "Resposta negativa ao alvo" => return "Resp. negativa".into(),
+            "Selecionar modo do radar" => return "Modo do radar".into(),
+            _ => {}
+        }
+    }
     if let Some(rest) = s.strip_prefix("Weapon slot ") {
         return format!("Slot {rest}");
     }
@@ -1838,4 +1848,17 @@ mod language_tests {
         e.redo();
         assert_eq!(e.text, changed);
     }
+}
+
+#[test]
+fn compact_portuguese_caps_keep_full_labels_for_search() {
+    use crate::i18n::{self, Language};
+    let before = i18n::current();
+    i18n::set(Language::BrazilianPortuguese);
+    let camera = tr("Cinematic camera");
+    assert_eq!(cap_label(camera), "Modo cinema");
+    assert_eq!(camera, "Câmera cinematográfica");
+    assert_eq!(cap_label(tr("Interact lock-on positive")), "Resp. positiva");
+    assert_eq!(cap_label(tr("Interact lock-on negative (alt)")), "Resp. negativa");
+    i18n::set(before);
 }

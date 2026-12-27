@@ -622,7 +622,7 @@ mod language_rendering {
             if lang == crate::i18n::Language::BrazilianPortuguese {
                 let labels: &[&str] = match page {
                     0 => &["Pasta do jogo", "Uso o VODKA"],
-                    1 => &["Câmera cinematográfica", "Abrir fechaduras", "Paraquedas"],
+                    1 => &["Modo cinema", "Abrir fechaduras", "Paraquedas"],
                     _ => &["Idioma", "Desfazer salvamentos rejeitados pelo jogo"],
                 };
                 for label in labels {
