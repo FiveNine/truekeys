@@ -258,6 +258,7 @@ pub(super) fn text(en: &str) -> &str {
         "Settings" => "设置",
         "Shared preset" => "共享预设",
         "Show the issues" => "查看问题",
+        "Show the US Dvorak keyboard diagram" => "显示美式 Dvorak 键盘图",
         "Show the numpad" => "显示数字小键盘",
         "Show unnamed and unusable actions" => "显示未命名及无效动作",
         "Show" => "展开",

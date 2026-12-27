@@ -26,6 +26,8 @@ pub struct Settings {
     pub game_folder: String,
     /// Installer/editor display only (never written to truekeys.ini).
     pub language: crate::i18n::Language,
+    /// Show US Dvorak key positions in Bindings without changing the bindings.
+    pub dvorak_diagram: bool,
     /// After a save while the game runs, wait for truekeys to read the file and report.
     pub verify_swap: bool,
     /// Put the old file back when truekeys reports problem lines in the new one.
@@ -48,6 +50,7 @@ impl Default for Settings {
         Settings {
             game_folder: String::new(),
             language: crate::i18n::Language::English,
+            dvorak_diagram: false,
             verify_swap: true,
             auto_rollback: true,
             backups_keep: 60,
@@ -82,6 +85,7 @@ impl Settings {
             match k {
                 "language" => s.language = crate::i18n::Language::from_tag(v),
                 "game_folder" => s.game_folder = v.to_string(),
+                "dvorak_diagram" => s.dvorak_diagram = on(v).unwrap_or(s.dvorak_diagram),
                 "verify_swap" => s.verify_swap = on(v).unwrap_or(s.verify_swap),
                 "auto_rollback" => s.auto_rollback = on(v).unwrap_or(s.auto_rollback),
                 "backups_keep" => s.backups_keep = v.parse::<usize>().map(|n| n.clamp(5, 500)).unwrap_or(s.backups_keep),
@@ -100,10 +104,11 @@ impl Settings {
         let b = |v: bool| if v { "on" } else { "off" };
         format!(
             "# truekeys app settings (the app rewrites this file)\n\
-             game_folder = {}\nlanguage = {}\nverify_swap = {}\nauto_rollback = {}\nbackups_keep = {}\n\
+             game_folder = {}\nlanguage = {}\ndvorak_diagram = {}\nverify_swap = {}\nauto_rollback = {}\nbackups_keep = {}\n\
              cycle_hotkey = {}\npanic_hotkey = {}\nactive_profile = {}\npending_label = {}\npending_since = {}\n",
             self.game_folder,
             self.language.tag(),
+            b(self.dvorak_diagram),
             b(self.verify_swap),
             b(self.auto_rollback),
             self.backups_keep,
@@ -146,6 +151,16 @@ mod tests {
             let exe = std::env::current_exe().unwrap();
             assert_eq!(data_dir(), exe.parent().unwrap().join("truekeys-data"));
         }
+    }
+
+    #[test]
+    fn dvorak_is_only_a_display_preference() {
+        assert!(!Settings::parse("").dvorak_diagram);
+        assert!(!Settings::parse("dvorak_diagram = invalid").dvorak_diagram);
+        let s = Settings::parse("dvorak_diagram = on");
+        assert!(s.dvorak_diagram);
+        assert_eq!(Settings::parse(&s.text()), s);
+        assert!(!crate::editor::default_ini().contains("dvorak_diagram"));
     }
 
     #[test]
