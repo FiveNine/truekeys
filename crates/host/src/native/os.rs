@@ -36,6 +36,29 @@ pub(super) fn getpid() -> u32 {
     unsafe { syscall(SYS_GETPID, [0; 6]) as u32 }
 }
 
+#[path = "process_stamp.rs"]
+mod stamp;
+
+/// The native host's identity survives long pauses in the game's input loop.
+pub(crate) fn process_stamp() -> Option<(u32, u64)> {
+    let mut stat = [0u8; 512];
+    // SAFETY: Linux x86-64 open/read/close, a literal path and our own buffer.
+    let n = unsafe {
+        let fd = syscall(SYS_OPEN, [c"/proc/self/stat".as_ptr() as usize, 0x80000, 0, 0, 0, 0]);
+        if fd < 0 {
+            return None;
+        }
+        let n = syscall(SYS_READ, [fd as usize, stat.as_mut_ptr() as usize, stat.len(), 0, 0, 0]);
+        close(fd as i32);
+        usize::try_from(n).ok()?
+    };
+    Some((getpid(), stamp::start_tick(&stat[..n])?))
+}
+
+#[path = "live_page.rs"]
+mod live_page;
+pub(crate) use live_page::{live_page, unmap_live};
+
 // --- Memory map ----------------------------------------------------------------------------
 
 pub(super) const READ: u32 = 4;
@@ -122,8 +145,8 @@ pub(super) fn exe_path(buf: &mut [u8]) -> &[u8] {
 }
 
 /// Whether Linux lists a PlayStation controller (DualShock 4, DualSense, DualSense Edge) among its
-/// HID devices: `HID_ID=bus:vendor:product` in `/sys/class/hidraw/hidrawN/device/uevent`. For hosts
-/// on Linux that have no Windows device list (PengVIn) or don't show the controller's maker (Wine).
+/// HID devices: `HID_ID=bus:vendor:product` in `/sys/class/hidraw/hidrawN/device/uevent`.
+/// Only for the native Linux host (PengVIn).
 pub fn sony_pad_in_sysfs() -> bool {
     (0..32u8).any(|i| {
         let mut path = *b"/sys/class/hidraw/hidraw\0\0\0/device/uevent\0";

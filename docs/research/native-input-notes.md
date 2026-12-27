@@ -53,7 +53,10 @@ Ghidra scripts used for this (decompile a list of addresses, trace callers, read
   (bit 7 clear = used), then 16 entries `{guid lo, guid hi, item}`.
 - Item `+0x78`: the equippable part (`0x140C59A70`).
   - `+0x28` is the definition: `+0x10` weapon info, `+0x40` archetype. Weapon info has `+0x20` the
-    weapon hash, `+0x364` bit 1 for a firearm, and `+0x110` / `+0x118` the ammo types.
+    weapon hash, `+0x370` (and `+0x374`) the fire type: 2 on the pistol and the rifle, 1 on the
+    binoculars (2026-12-18 dumps; 3-5 taken as other shots, projectiles and sprays, not seen yet).
+    `+0x364` bit 1, noted earlier as the firearm flag, is clear on both guns (they have `0x0C00`
+    there), and `+0x110` / `+0x118` (ammo types) are empty on them.
   - `+0x30` (else definition `+0x100`) is the slot config. It holds three slot tables at
     `+0x28 / +0x30 / +0x38`, each `+0x10 -> +0x14` count, `+0x18` u32 slots. Slot 0 is the right
     hand, 1 the left hand, 2-3 holsters, 4+ back / sling. The equip check is

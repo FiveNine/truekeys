@@ -1,4 +1,6 @@
-# truekeys
+<p align="center">
+  <img src="docs/img/truekeys-banner.svg" alt="truekeys" width="560">
+</p>
 
 <p align="center">
   <picture>
@@ -13,21 +15,28 @@
 
 Native keyboard & mouse controls for one console build of a game that PC hosts can run.
 
+**Installer language:** The installer and bindings editor default to English. In **Settings →
+Language**, choose **简体中文** or **Português (BR, parcial)**. Brazilian Portuguese covers the main
+controls and a first set of action descriptions. Untranslated text stays in English.
+The language setting leaves action IDs, physical keys, exported presets and host settings unchanged.
+Search for actions by their displayed labels, English or Chinese text, or action IDs.
+Chinese text uses a locally installed CJK font. No fonts are bundled with the Windows app.
+
 ## Install
 
 1. Download from [Releases](https://github.com/FiveNine/truekeys/releases):
    - **Windows:** `truekeys-<version>-windows.zip`. **Extract all of it** to a folder (right-click →
-     *Extract All…*): the installer needs `truekeys.dll` next to it, and running it from inside the
+     *Extract All…*): `truekeys.exe` needs `truekeys.dll` next to it, and running it from inside the
      zip doesn't bring that along.
-   - **Linux:** `truekeys-installer` (one file; make it executable first: right-click → Properties →
-     *Allow executing*, or `chmod +x truekeys-installer`).
-2. Run the installer, press **Browse…** and pick the game folder (the one with the game's `.exe`). It checks
-   that the game is the [supported build](#supported-build).
+   - **Linux:** `truekeys` (one file; make it executable first: right-click → Properties →
+     *Allow executing*, or `chmod +x truekeys`).
+2. Run `truekeys`. On the **Install** tab press **Browse…** and pick the game folder (the one with the
+   game's `.exe`). It checks that the game is the [supported build](#supported-build).
 3. Press **Install**.
 4. Start the game with your host the way you always do. truekeys is on for the whole session; to play
    without it, uninstall it (or start the game without it).
 
-To update, run a newer installer and press **Update**: your `truekeys.ini` gets the new default
+To update, run a newer `truekeys` and press **Update**: your `truekeys.ini` gets the new default
 bindings and keeps every line you changed, added or removed (the old file stays as
 `truekeys.ini.before-<n>`). **Uninstall** puts the game's files back as they were and removes
 every file truekeys made: the icon library, `truekeys.ini` and its backups, and the logs. Copy
@@ -42,7 +51,24 @@ What it does in the game folder:
 - `input_icons_truekeys.gfx`: the keycap icons for button prompts.
 - `truekeys.ini`: your bindings (new, or upgraded as above).
 
-Without a window: `truekeys-installer --install <game folder>` (also `--uninstall`, `--status`).
+Without a window: `truekeys --install <game folder>` (also `--uninstall`, `--status`).
+
+### Changing your keys
+
+The **Bindings** tab of the same app edits `truekeys.ini` for you. Pick a player state on the left
+(on foot, a vehicle, the menus); each key on the keyboard and mouse shows what it does there. Click
+a key to see all of it in the panel below, press **Change key** and then the new key, or drag one
+key onto another to swap them. **Save** writes the file (it backs up the old one first). While the
+game runs, saved changes go live within a second; changes to `[native]` keys wait until the game
+has closed and are written then, since changing those mid-game can crash it.
+
+**Presets** are sets of bindings to switch between: the Preset menu on the Bindings tab, or a
+global hotkey such as `Alt+F2`, also while you play. Switching puts that preset in the game's
+`truekeys.ini`; Save also updates the preset in use. The **Settings** tab manages your presets
+and has backups, mouse and timing options, and the switch for the run log. The app keeps its own
+files (settings, presets, backups) in a `truekeys-data` folder beside the program and nowhere else:
+move or copy the two together. On Linux, the global hotkeys need X11 or XWayland (games under Wine
+use XWayland).
 
 ### PengVIn
 
@@ -58,13 +84,19 @@ back:
 - `keyboard_mouse = false` under `[input]` and `key_prompts = false` under `[dev.rico]` in
   `~/.config/PengVIn/config.toml`. PengVIn's own keyboard and mouse mode changes the same places in
   the game's code, so only one of the two can be on. If it is on, truekeys stays off and says so in
-  `truekeys.log`. With another settings file (`--config`) or a profile that switches it on, set the
-  two lines there yourself.
+  `truekeys.log` (written in that case even with logging off). With another settings file
+  (`--config`) or a profile that switches it on, set the two lines there yourself.
 
 PengVIn sends no window messages, so truekeys reads the mouse from the display server (Wayland, or
 X11). PengVIn keeps the pointer hidden and locked to the window, so menus and the map show no
 arrow: the item under truekeys' own pointer lights up as you move. PengVIn's keys for letting go of
 the mouse, F2 and the key left of 1, still work.
+
+On a German QWERTZ keyboard, if pressing Y triggers the binding for Z and vice versa, turn on
+**Swap Y and Z in PengVIn prompts** in **Settings** and click **Save** on **Bindings**
+(`pengvin_swap_yz_prompts = on` under `[options]` in `truekeys.ini`). Keep binding actions to the
+letters PengVIn reports. This changes only the in-game key labels for this preset on PengVIn.
+For example, a radar bound to Z will show Y. The option is off by default.
 
 ### VODKA
 
@@ -78,7 +110,11 @@ and **Uninstall** takes both back:
 - `Enabled = 0` in `bindings.ini` in the game folder, which is where VODKA keeps its bindings. Only
   that one line changes, with a comment holding the line that was there.
 - `vodka = on` in `truekeys.ini`. With it, truekeys checks the bindings file VODKA really uses each
-  time the game starts (VODKA's launcher passes it to the game). If you picked another bindings file
+  time the game starts (VODKA's launcher passes it to the game; with another launcher, the one beside
+  VODKA's exe or in its data folder). For direct launches of vodka.exe or vodka-continued.exe,
+  truekeys checks the folder above a bin directory first. It only edits an existing, recognized
+  VODKA profile. For a minimal or relocated profile, set LARP_MNK_BINDINGS explicitly.
+  If you picked another bindings file
   in VODKA's launcher, or switched VODKA's mode back on in its menu, truekeys switches it off there
   and shows a note in the game asking you to restart once.
 
@@ -141,6 +177,7 @@ Requirements: [rustup](https://rustup.rs) (the toolchain and Windows target in
 from Linux [cargo-xwin](https://github.com/rust-cross/cargo-xwin).
 
 ```sh
+cargo build --release -p truekeys-runtime --features asi --target-dir target/asi           # optional ASI, rename truekeys_runtime.dll to truekeys.asi
 cargo build --release -p truekeys-runtime --features standin --target-dir target/standin   # the DLL the installer puts in
 cargo build --release -p truekeys-runtime --features pengvin --target-dir target/pengvin   # the one for PengVIn (Linux installer)
 python3 tools/build_icon_library.py                                                        # out/input_icons_truekeys.gfx
@@ -173,13 +210,62 @@ these copies on Uninstall.
 
 ## Using it
 
+### Live bindings
+
+Run the editor and runtime from the same build. Open **Bindings** for the game folder containing
+`truekeys.ini`. **Follow game** selects the active layout, including vehicle types, aiming and the
+map. Lockpicking follows the game even without a custom `[minigame]` section. Radio and
+conversation controls appear over the current on-foot or vehicle bindings. Selecting a layout
+or editing a key turns following off. Check **Follow game** to resume.
+**Follow game** starts on. **Highlight keys** starts off. Enable it separately to show keyboard,
+mouse and wheel input in teal. This includes unbound keys while the game has focus. **Live** indicates a recent update from the focused game.
+
+During a long load, the game can stop sending input updates. After the first status report,
+the Windows editor checks a separate session marker held by the runtime. The native Linux
+editor checks the PengVIn process ID and start time through /proc. While that session
+is still present, the editor shows **Game running** and **Waiting for game**, clears stale
+highlights and keeps native key changes queued. Live updates resume automatically.
+Older plugins and the Linux editor paired with a Windows runtime under Wine use the
+15-second status timeout. For the loading check under Wine, use the Windows editor in
+the same prefix.
+
+| Host | Which build to use |
+| --- | --- |
+| LMB with a native ASI loader | Windows editor and matching `mods/truekeys.asi` |
+| VODKA and other Windows DLL hosts | Windows editor and its matching `truekeys.dll`. Follow the VODKA setup above where applicable. |
+| PengVIn | Linux editor with **I use PengVIn** selected when installing or updating |
+| Wine or Proton | Linux editor with access to the same game folder and shared memory, or Windows editor in the same Wine prefix |
+| Older patched copies | Rebuild the patched copy with this runtime and use the matching editor |
+
+The plugin advertises a session identifier in `truekeys-status.txt`. No key data is added to
+that file. Windows uses a named mapping. Linux uses a private temporary page in `/dev/shm` for
+the same user. Wine needs its usual Z: mapping to access that directory from the Linux editor.
+Containers or sandboxes with separate shared memory namespaces cannot use this connection.
+Highlights clear when the game loses focus. Windows editors viewing the same game can choose
+**Highlight keys** independently. A layout-only window gets no key highlights and cannot keep
+another window’s request alive. The game tracks up to eight simultaneous highlight requests.
+Closing a window releases its request. If it stops responding, the request expires after 750 ms.
+The Windows and Linux pages also expire independently. On Linux, reopening the editor after
+a crash reconnects to the running game automatically.
+Other processes running as the same user are not isolated from this data.
+
+If the controls are absent, check that the game is running, the selected folder is correct and
+both programs are from this build. Normal manual editing still works with older runtimes.
+
+### Controls and settings
+
 - **Bindings:** `truekeys.ini` next to the game. Saved changes apply within a second while the
   game runs, except `[native]` lines: change those with the game closed. The file documents its own
   format: besides plain actions a key can carry `tap:` / `tap(from-to):` (timed taps), `toggle:`
   (on until pressed again), `key:` (acts as another key), `layer:` (a section in front while it is
   held or toggled), `level:` (steps the trigger pressure) and `weapon:` (weapon slots).
-- **Logs** next to the game: `truekeys.log` (start-up, icon library, prompt keycaps) and
-  `truekeys-run<N>.log` (bindings read, states, key presses).
+- **Logs** next to the game, only with `log = on` in `[options]` (off by default; the app's
+  Settings tab has the switch): `truekeys.log` (start-up, icon library, prompt keycaps, one file
+  replaced each run), `truekeys-run<N>.log` (bindings read, states, key presses; the newest 10 are
+  kept) and `truekeys-bindings-dump.tsv` (the game's own binding table). With logging off,
+  `truekeys.log` only appears when truekeys can't start at all, saying why.
+  `truekeys-status.txt` is always there: one small file saying whether truekeys read
+  `truekeys.ini` with problems, replaced each time (the app checks it after a save).
 - **Controller** (`host_pad = auto`, the default): press a button on a controller, or push a
   trigger or stick far, and the controller has the game: its buttons do what they do without
   truekeys, the camera behaves as the game has it, and new prompts show its buttons (a PlayStation
@@ -217,15 +303,58 @@ these copies on Uninstall.
   won't move, raise the meter. For a rev prompt, set the level the engine should hold, then hold W. Q
   opens and closes the vehicle / radio menu, which the mouse works. Motorbike and bicycle lean still
   use the pad's left stick (`Num8` / `Num5`): the game leans only from the stick, a known gap.
+- **Optional car acceleration:** set `car_throttle_enabled = on` in `[options]` for a
+  gradual start. Hold the accelerator to go from 20% to 100% of the current pressure over
+  four seconds. At 50% pressure that gives 10% to 50% throttle. Release for zero throttle.
+  A quick second press can start partway up the ramp. The ramp settles back to its
+  starting level while coasting or toward zero while braking.
+  Set `car_throttle_start` and `car_throttle_end` in percent, and `car_throttle_time` and
+  `car_throttle_decay` in seconds. An empty decay uses the ramp time. This applies to
+  held `*level` car accelerator actions with `host_pad = auto` or `ignore`.
+- With a firearm in hand, tap the reload key (R by default) to reload. Hold it
+  past the configured `hold_ms` threshold for a melee strike. A visible action
+  prompt keeps its own timing. This only affects a shared reload and melee key.
 - **Minigames:** while a lockpick minigame is open (slim jim, hotwire) the mouse is the right
   stick and W A S D the left one; a `[minigame]` section goes in front for other keys. The snap gun
   has one stick, on the mouse: move it to find the direction the lock wants, left click pulls the
   trigger. Guiding the camera cable at the safe: W / S push and pull, the mouse sideways bends it
-  (`wheel_sensitivity`).
+  (`wheel_sensitivity`). In the JoySystem arcade games: Bang for Buck (hunter), the mouse moves
+  the crosshair (left click shoots, right click reloads, Q / Tab change weapon); with
+  `arcade_aim_mode = position` (the default) the crosshair goes as far as the mouse went, catching
+  up in about `arcade_aim_smoothing` ms. Street Trash 3 (survivor), Time Jackers (twinshooter) and
+  Tenebrae Lux are twin-stick shooters: the mouse points the right stick, which stays where it was
+  left, and holding `arcade_fire_key` (left click) shoots (Street Trash 3: Shift sprints, C uses
+  the medkit, Space picks up). `arcade_aim_sensitivity` tunes the aim if it doesn't feel right
+  (`vertical_sensitivity` scales its vertical axis).
+- **Door and safe keypads** use your walking keys to select a digit and Space by default to
+  press it. To change just one direction, set `keypad_up`, `keypad_down`, `keypad_left` or
+  `keypad_right` in `[options]` to a keyboard key name. Set it to `auto` to follow walking
+  again. Restart the game after changing these keys.
+- **The phone:** browsed, the clicks and the wheel are the phone's (`[menu]`), whatever
+  `phone_navigation_sensitivity` is; on a page that scrolls the wheel scrolls it
+  (`phone_scroll_strength`), elsewhere it steps up and down.
+- **Nearby locations:** on foot, hold the radar key (Z by default) and use Q and Tab to
+  cycle through locations. Scrolling over a selected card won't switch weapons with the
+  default bindings.
+  To use the wheel instead, close the game and edit `truekeys.ini`. In `[native]`, remove
+  just `POI_CYCLE_NEXT` from Q and `POI_CYCLE_PREV` from Tab. Keep the other actions on
+  both lines. Leave the on-foot weapon wheel bindings in place and add this section at
+  the end of the file. The wheel selects the first location and cycles through the cards
+  until you release the radar key.
+
+  ```ini
+  [quick_nav : -]
+  WheelUp = POI_CYCLE_PREV
+  WheelDown = POI_CYCLE_NEXT
+  ```
+
 - **Menus with the mouse:** the item under the mouse gets the focus, a click picks it (only over
   an item), and the wheel moves up and down. On the map, a click sets a waypoint, a drag moves the
   map, the middle button adds a marker and the side buttons switch tabs. The cursor stays in the
   game's window while the game is in front; Alt+Tab lets it go (`confine_cursor`).
+- **Another mod's window over the game** (an editor, a mod menu): set `overlay_key` in `[options]`
+  (no key by default) and press it. The mouse cursor comes out and moves freely, and no key or
+  click reaches the game until you press it again.
 - **Settings with the mouse:** click `<` or `>` on a row to change its value (hold to repeat),
   drag along a 1-10 bar to set it, and drag the scrollbar right of the list to scroll. These send
   the native Left / Right keys, so they work wherever the arrow keys do.
@@ -274,6 +403,11 @@ Every layout is also on the [interactive control map](https://fivenine.github.io
 
 <details>
 <summary><b>Car & motorbike</b></summary>
+
+In a car equipped with nitrous, hold the throttle and press **B**
+(`VEH_CAR_BOOST`) to boost. **G** (`VEH_HORN`) sounds the horn even under
+throttle. Both follow your bindings. If boost is unbound or shares a key with
+the horn in the car controls, the game keeps its shared control.
 <p>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/car-dark.png">
@@ -320,6 +454,34 @@ Every layout is also on the [interactive control map](https://fivenine.github.io
   <img alt="Helicopter & plane: keyboard and mouse bindings" src="docs/img/air-light.png" width="100%">
 </picture>
 </p>
+
+**Flying without a numpad.** In **Bindings**, select **Plane** or **Helicopter**. Use the
+on-screen keypad even if your keyboard has none. Check that I, K, J and L are free here
+and that the four numbered keys below still show pitch and roll. If you have remapped
+any of them, check your bindings first. Moving onto an occupied key swaps its other actions.
+
+Click **Num8**, choose **Move to another key…** and press **I**. Repeat for **Num5 → K**,
+**Num4 → J** and **Num6 → L**. Check the changes and save. Each move has its own Undo.
+Repeat on the other aircraft page if you want both.
+
+To edit `truekeys.ini` directly, find `[plane : vehicle]` for planes or
+`[heli : vehicle]` for helicopters and replace only those four default lines.
+
+```ini
+Num8 =
+I = @PITCH_DOWN
+Num5 =
+K = @PITCH_UP
+Num4 =
+J = @ROLL_LEFT
+Num6 =
+L = @ROLL_RIGHT
+```
+
+Leave the old keys with empty values. Otherwise the aircraft inherit the lean controls
+on `Num8` and `Num5` from `[vehicle]`. This changes only pitch and roll. Target selection on
+`Num7` and `Num9` is separate.
+
 </details>
 
 <details>
@@ -354,11 +516,12 @@ Every layout is also on the [interactive control map](https://fivenine.github.io
 
 ## Troubleshooting
 
-Click a problem to open it. When asking for help, include `truekeys.log`, the newest
+Click a problem to open it. When asking for help, switch the log on first (Settings tab, or
+`log = on` in `truekeys.ini`), play until it happens, then include `truekeys.log`, the newest
 `truekeys-run<N>.log` and your host's log from the start of the run.
 
 <details>
-<summary><b>Installed, but nothing changes in the game (no <code>truekeys.log</code> next to it)</b></summary>
+<summary><b>Installed, but nothing changes in the game (no <code>truekeys-status.txt</code> next to it)</b></summary>
 
 &nbsp;
 
@@ -500,13 +663,19 @@ as `truekeys.ini.before-<n>`.
 
 ## How it works
 
-- **Installer** (`installer/`, egui): finds the game exe by SHA-256, keeps the game's FidelityFX
+- **App** (`installer/`, egui; `truekeys.exe` / `truekeys`). Install tab: finds the game exe by SHA-256, keeps the game's FidelityFX
   loader under another name and puts the runtime in its place (built with `--features standin`: a
   DLL whose entry starts truekeys and whose five exports jump to the original's), writes the icon
   library, writes or upgrades `truekeys.ini`. On Windows it reads the runtime from `truekeys.dll`
   beside itself (checked by SHA-256), hashes with the system's SHA-256 (CNG) and draws its window
   with the system's fonts, so it carries no other program, hash code or font data of its own; the
-  Linux installer is one file with everything inside.
+  Linux app is one file with everything inside. Bindings tab (`installer/src/editor/`, the editor
+  logic, and `installer/src/ui/`): keeps `truekeys.ini` as its lines, so edits change only the lines
+  they touch and comments, order and line endings stay; shows what each key does per player state
+  (sections, their parents and `[native]`); checks the file the way the runtime's parser does.
+  Saving (`installer/src/app/engine.rs`) backs up, writes atomically, holds `[native]` changes back
+  while the game runs and reads `truekeys-status.txt` to see the file taken, putting the old one
+  back if truekeys reports problem lines.
 - **Stand-in start-up** (`crates/runtime/src/standin.rs`): the host maps the game's DLLs and calls
   their entry before the game's own; truekeys' entry checks the image is the supported build
   (header time stamp and size) and starts the plug-in there, before any game code runs.
@@ -540,7 +709,7 @@ crates/host       Windows plumbing (no_std)
 crates/controls   the controls
 crates/runtime    the runtime (keycaps, start-up); with --features standin, the DLL the installer puts in
                   (--features pengvin: the one for PengVIn)
-installer/        the installer (Windows and Linux)
+installer/        the app: installer and bindings editor (Windows and Linux)
 patcher/          the older patcher, ini_upgrade.py (brings an old truekeys.ini up to date)
 tools/            build_icon_library.py, previous_defaults.py (config/previous from git), package_release.py
 assets/keycaps    keycap and stick pictures (glyphs.bin = keycap order)

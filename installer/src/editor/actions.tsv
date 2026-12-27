@@ -1,0 +1,808 @@
+index	name	label	category	context	purpose	source	control
+0x001	NEXT_CAMERA	Next camera	camera	any	Cycles the camera view.	ini	mapped
+0x002	PREV_CAMERA	Previous camera	camera	any			mapped
+0x003	SWITCH_CAMERA	Switch camera	camera	any			mapped
+0x005	OPEN_PHOTO_MODE	Open photo mode	action	any			mapped
+0x006	LOOK_LR	Look left / right	camera	any	The camera's horizontal look axis (right stick); the mouse drives the cameras directly, and the safe's camera cable reads this to bend its tip.	repo	mapped
+0x007	LOOK_UD	Look up / down	camera	any	The camera's vertical look axis (right stick); the mouse drives the cameras directly.	repo	mapped
+0x008	LOOK_UP_ONLY	Look up	camera	any			mapped
+0x009	LOOK_DOWN_ONLY	Look down	camera	any			mapped
+0x00a	LOOK_LEFT_ONLY	Look left	camera	any			mapped
+0x00b	LOOK_RIGHT_ONLY	Look right	camera	any			mapped
+0x00c	CINEMATIC_SLOWMO	Cinematic slowmo	action	any			mapped
+0x00d	RADIAL_MENU_NAV_UD	Wheel navigate up / down	menu	wheel	The radial menu's vertical pointer axis; the mouse moves it while a wheel is held.	repo	mapped
+0x00e	RADIAL_MENU_NAV_LR	Wheel navigate left / right	menu	wheel	The radial menu's horizontal pointer axis; the mouse moves it while a wheel is held.	repo	mapped
+0x00f	RADIAL_MENU_SLOT_NAV_NEXT	Wheel slot navigate next	menu	wheel			mapped
+0x010	RADIAL_MENU_SLOT_NAV_PREV	Wheel slot navigate previous	menu	wheel			mapped
+0x011	RADIAL_MENU_SLOT_NAV_NEXT_ALTERNATE	Wheel slot navigate next (alt)	menu	wheel			none
+0x012	RADIAL_MENU_SLOT_NAV_PREV_ALTERNATE	Wheel slot navigate previous (alt)	menu	wheel			none
+0x013	RADIAL_MENU_SHORTCUT_RUP	Wheel shortcut (Y)	menu	wheel			mapped
+0x014	RADIAL_MENU_SHORTCUT_RDOWN	Wheel shortcut (A)	menu	wheel			mapped
+0x015	RADIAL_MENU_SHORTCUT_RLEFT	Wheel shortcut (X)	menu	wheel			mapped
+0x016	RADIAL_MENU_SHORTCUT_RRIGHT	Wheel shortcut (B)	menu	wheel			mapped
+0x018	SELECT_NEXT_WHEEL	Select next wheel	action	any	The wheel's RB page switch; left off the native keys, which would hold it whenever right mouse aims.	ini	mapped
+0x019	SELECT_ITEM_WHEEL	Select item wheel	action	any	The item wheel's RB action; left off the native keys for the same reason as the next wheel page.	ini	mapped
+0x01a	QUICK_SELECT_INSPECT	Wheel inspect	menu	wheel			none
+0x01b	QUICK_SELECT_SET_FOR_SWAP	Wheel set for swap	menu	wheel			none
+0x01c	QUICK_SHORTCUT_ABILITIES_MENU	Quick shortcut abilities menu	action	any			none
+0x01d	QUICK_SELECT_SECONDARY_NAV_NEXT	Wheel secondary navigate next	menu	wheel			none
+0x01e	QUICK_SELECT_SECONDARY_NAV_PREV	Wheel secondary navigate previous	menu	wheel			none
+0x01f	QUICK_SELECT_TOGGLE_SHORTCUT_ITEM	Wheel toggle shortcut item	menu	wheel			none
+0x020	QUICK_SELECT_PUT_AWAY_ROD	Wheel put away rod	menu	wheel			none
+0x021	EMOTES_FAVORITE	Emotes favorite	action	any			none
+0x022	EMOTES_MANAGE	Emotes manage	action	any			none
+0x023	EMOTES_SLOT_NAV_NEXT	Emotes slot navigate next	action	any			none
+0x024	SELECT_NEXT_WEAPON	Select next weapon	combat	any	Equips the next weapon.	repo	unmapped
+0x025	SELECT_PREV_WEAPON	Select previous weapon	combat	any	Equips the previous weapon.	repo	unmapped
+0x026	SKIP_SEQUENCE	Skip sequence	action	any			mapped
+0x027	SKIP_CUTSCENE	Skip cutscene	action	any	Skips a cutscene (held).	ini	mapped
+0x028	CHARACTER_WHEEL	Character wheel	action	any			none
+0x029	SWITCH_CHARACTER	Switch character	action	any			mapped
+0x02a	SHOW_SWITCH_CHARACTER	Show switch character	action	any			mapped
+0x02c	VEHICLE_CALLOUT	Vehicle callout	vehicle	vehicle			mapped
+0x02d	MULTIPLAYER_INFO	Multiplayer info	action	any			mapped
+0x02e	VIEWFINDER_ENTER	Viewfinder enter	action	any			mapped
+0x02f	VIEWFINDER_TAKE_PHOTO	Viewfinder take photo	action	any			mapped
+0x030	SPRINT	Sprint	move	any	Sprints while held.	ini	mapped
+0x031	JUMP	Jump	move	any	Jumps or climbs.	ini	mapped
+0x032	ENTER	Enter	action	any	Gets in the nearest vehicle (the pad's Y).	ini	mapped
+0x033	ATTACK	Attack	combat	any	Fires the weapon in hand, or punches unarmed.	ini	mapped
+0x034	AIM	Aim	combat	any	Aims the weapon (LT).	ini	mapped
+0x035	DRAW_WEAPON	Draw weapon	combat	any	Draws the equipped weapon.	ini	mapped
+0x036	CONCEAL_WEAPON	Conceal weapon	combat	any			mapped
+0x037	LOOK_BEHIND	Look behind	camera	any	Looks behind the player (R3).	ini	mapped
+0x038	PHONE	Phone	action	any	Takes out the phone (D-pad up).	ini	mapped
+0x039	PHONE_RESPOND	Phone respond	action	any			mapped
+0x03a	PHONE_CAMERA_TAP	Phone camera tap	camera	any	The tap half of the D-pad up; the hold (PHONE_CAMERA, the Waink app) is a mapping outside the action table.	ini	mapped
+0x03b	SPECIAL_ABILITY	Special ability	action	any	Focus mode, the pad's L3 + R3 together.	ini	mapped
+0x03c	SPECIAL_ABILITY_ACTION	Special ability action	action	any			mapped
+0x03d	AMBIENT_INSPECT	Ambient inspect	action	any			mapped
+0x03e	PING	Ping	camera	any	Marks the thing in view (R3).	ini	mapped
+0x03f	PING_SP	Ping sp	camera	any			mapped
+0x040	PING_REMOVE_OBJECTIVE	Ping remove objective	camera	any			mapped
+0x041	MOVE_LR	Move left / right	move	any	The left stick's left / right axis on foot.	ini	mapped
+0x042	MOVE_UD	Move up / down	move	any	The left stick's up / down axis on foot (up is -1).	ini	mapped
+0x043	MOVE_UP_ONLY	Move up	move	any	The forward half of the walk stick (0 to 1).	ini	mapped
+0x044	MOVE_DOWN_ONLY	Move down	move	any	The back half of the walk stick (0 to 1).	ini	mapped
+0x045	MOVE_LEFT_ONLY	Move left	move	any	The left half of the walk stick (0 to 1).	ini	mapped
+0x046	MOVE_RIGHT_ONLY	Move right	move	any	The right half of the walk stick (0 to 1).	ini	mapped
+0x047	DUCK	Duck	move	any	Crouches (the pad's B).	ini	mapped
+0x048	TOGGLE_HOLSTER	Toggle holster	action	any	Puts the weapon away or draws it (an LB tap).	ini	mapped
+0x049	VEH_TOGGLE_HOLSTER	Vehicle toggle holster	vehicle	vehicle			mapped
+0x04a	OPEN_WHEEL_MENU	Open wheel menu	action	any	Opens the weapon wheel while held (LB).	ini	mapped
+0x04b	OPEN_VEHICLE_TRUNK_MENU	Open vehicle trunk menu	action	any			mapped
+0x04c	QUICK_SWAP_WEAPON	Quick swap weapon	combat	any			mapped
+0x04d	PICKUP	Pickup	action	any	Picks up a dropped weapon (LB).	ini	mapped
+0x04e	IGNITE	Ignite	action	any			mapped
+0x04f	SNIPER_ZOOM	Sniper zoom	combat	any			mapped
+0x050	SNIPER_ZOOM_IN_ONLY	Sniper zoom in only	combat	any	The zoom-in that binoculars read; the aim wheel's zoom sends it with the scope zoom.	repo	mapped
+0x051	SNIPER_ZOOM_OUT_ONLY	Sniper zoom out only	combat	any	The zoom-out that binoculars read; the aim wheel's zoom sends it with the scope zoom.	repo	mapped
+0x052	SNIPER_ZOOM_IN_SECONDARY	Sniper zoom in secondary	combat	any	Zooms a scope or binoculars in.	ini	mapped
+0x053	SNIPER_ZOOM_OUT_SECONDARY	Sniper zoom out secondary	combat	any	Zooms a scope or binoculars out.	ini	mapped
+0x054	TOGGLE_WEAPON_SCOPE	Toggle weapon scope	combat	any			mapped
+0x055	TAG_TARGET	Tag target	action	any			mapped
+0x056	COVER	Cover	move	any	Takes or leaves cover (RB).	ini	mapped
+0x057	COVER_AIM	Cover aim	move	any			mapped
+0x058	COVER_TRANSITION	Cover transition	move	any			mapped
+0x059	RELOAD	Reload	combat	any	Reloads (the pad's X).	ini	mapped
+0x05a	TALK	Talk	action	any	Talks to a person (D-pad right).	ini	mapped
+0x05b	DETONATE	Detonate	combat	any	Sets off placed explosives (D-pad right).	ini	mapped
+0x05c	HUD_SPECIAL	HUD special	camera	any			none
+0x05d	ARREST	Arrest	action	any			none
+0x05f	ACCURATE_AIM	Accurate aim	combat	any	Aims down the sight (L3 while aiming).	ini	mapped
+0x060	SWITCH_SHOULDER	Switch shoulder	action	any	Moves the camera to the other shoulder.	ini	mapped
+0x061	ITEM_HAND_SWAP	Item hand swap	action	any			mapped
+0x062	IRON_SIGHT	Iron sight	action	any			none
+0x063	AIM_IN_AIR	Aim in air	combat	any			none
+0x064	SWITCH_FIRING_MODE	Switch firing mode	action	any			mapped
+0x065	CONTEXT	Context	action	any	The on-foot interact prompt (D-pad right).	ini	mapped
+0x066	CONTEXT_SECONDARY	Context secondary	action	any			mapped
+0x067	WEAPON_SPECIAL	Weapon special	combat	any			mapped
+0x068	WEAPON_SPECIAL_TWO	Weapon special two	combat	any			mapped
+0x069	DIVE	Dive	move	any	Dives under water while swimming.	ini	mapped
+0x06a	DROP_WEAPON	Drop weapon	combat	any			mapped
+0x06b	DROP_AMMO	Drop ammo	action	any			mapped
+0x06c	WEAPON_SUB_ACTION	Weapon submarine action	combat	any			mapped
+0x06d	QUICK_THROW	Quick throw	combat	any	Throws the equipped throwable.	ini	unmapped
+0x06e	QUICK_THROW_AIM	Quick throw aim	combat	any	Aims a quick throw (RB).	ini	mapped
+0x06f	THROW_CANCEL	Throw cancel	combat	any			mapped
+0x070	FOCUS_CAM	Focus camera	action	any			mapped
+0x071	FOCUS_CAM_HOLD	Focus camera hold	camera	any			mapped
+0x072	INSPECT_ZOOM	Inspect zoom	camera	any			mapped
+0x073	ITEM_INSPECT_ZOOM	Item inspect zoom	camera	any			mapped
+0x074	INSPECT_LR	Inspect left / right	action	any	Turns an inspected item (the on-screen W A S D prompt, e.g. a statue).	repo	mapped
+0x075	INSPECT_UD	Inspect up / down	action	any	Turns an inspected item up or down (the on-screen W A S D prompt).	repo	mapped
+0x076	THROWABLE_TOGGLE_OVER_UNDER	Throwable toggle over under	combat	any			mapped
+0x077	THROWABLE_INCREASE_THROW_SPEED	Throwable increase throw speed	combat	any			mapped
+0x078	THROWABLE_DECREASE_THROW_SPEED	Throwable decrease throw speed	combat	any			mapped
+0x079	THROWABLE_ACTION	Throwable action	combat	any			mapped
+0x07a	DYNAMIC_SCENARIO	Dynamic scenario	action	any			mapped
+0x07b	DYNAMIC_REST_SCENARIO	Dynamic rest scenario	action	any	Starts the timed rest prompt (the pad's B).	ini	mapped
+0x07c	PLAYER_MENU	Player menu	action	any			mapped
+0x07d	PLAYER_TASKLOG	Player tasklog	action	any			mapped
+0x07e	OPEN_EMOTE_WHEEL	Open emote wheel	action	any			mapped
+0x07f	EMOTE_GROUP_LINK	Emote group link	action	any			mapped
+0x080	EMOTE_GROUP_LINK_HORSE	Emote group link horse	action	any			none
+0x081	REVEAL_HUD	Reveal HUD	camera	any	Shows the hidden HUD.	ini	mapped
+0x082	SELECT_RADAR_MODE	Select radar mode	camera	any	A tap shows the minimap (D-pad down).	ini	mapped
+0x083	MAINTAIN_RADAR_MODE	Maintain radar mode	camera	any	Held, the radar shows nearby locations (D-pad down hold).	ini	mapped
+0x084	SIMPLE_RADAR	Simple radar	camera	any			none
+0x085	EXPAND_RADAR	Expand radar	camera	any			none
+0x086	REGULAR_RADAR	Regular radar	camera	any			mapped
+0x087	TOGGLE_HAND_HOLD	Toggle hand hold	action	any			mapped
+0x088	SURRENDER	Surrender	action	any			mapped
+0x089	STOP_LEADING_ANIMAL	Stop leading animal	action	any			none
+0x08a	CINEMATIC_CAM	Cinematic camera	action	any			mapped
+0x08b	CINEMATIC_CAM_EXIT	Cinematic camera exit	camera	any			mapped
+0x08c	CINEMATIC_CAM_HOLD	Cinematic camera hold	camera	any			mapped
+0x08d	CINEMATIC_CAM_CHANGE_SHOT	Cinematic camera change shot	camera	any			mapped
+0x08e	CINEMATIC_CAM_UD	Cinematic camera up / down	camera	any			mapped
+0x08f	CINEMATIC_CAM_UP_ONLY	Cinematic camera up	camera	any			mapped
+0x090	CINEMATIC_CAM_DOWN_ONLY	Cinematic camera down	camera	any			mapped
+0x091	CINEMATIC_CAM_LR	Cinematic camera left / right	camera	any			mapped
+0x092	ANIMAL_PLAY_DEAD	Animal play dead	action	any			none
+0x093	CONTEXT_A	Context A	action	any			mapped
+0x094	CONTEXT_B	Context B	action	any			mapped
+0x095	CONTEXT_X	Context X	action	any			mapped
+0x096	CONTEXT_Y	Context Y	action	any	A prompt that asks for the pad's Y.	ini	mapped
+0x097	CONTEXT_LT	Context LT	action	any	A prompt that asks for the left trigger; the gym watches it.	ini	mapped
+0x098	CONTEXT_RT	Context RT	action	any	A prompt that asks for the right trigger; the gym watches it.	ini	mapped
+0x099	CONTEXT_ACTION	Context action	action	any			mapped
+0x09a	VEH_MOVE_LR	Vehicle move left / right	vehicle	vehicle	The vehicle stick's left / right axis (steering, roll).	ini	mapped
+0x09b	VEH_MOVE_UD	Vehicle move up / down	vehicle	vehicle	The vehicle stick's up / down axis.	ini	mapped
+0x09c	VEH_MOVE_UP_ONLY	Vehicle move up	vehicle	vehicle	The up half of the vehicle stick (lean forward); in @LEAN_FORWARD.	ini	mapped
+0x09d	VEH_MOVE_DOWN_ONLY	Vehicle move down	vehicle	vehicle	The down half of the vehicle stick (lean back); in @LEAN_BACK.	ini	mapped
+0x09e	VEH_MOVE_LEFT_ONLY	Vehicle move left	vehicle	vehicle	The left half of the vehicle stick.	ini	mapped
+0x09f	VEH_MOVE_RIGHT_ONLY	Vehicle move right	vehicle	vehicle	The right half of the vehicle stick.	ini	mapped
+0x0a0	VEH_GUN_LR	Vehicle gun left / right	vehicle	vehicle			mapped
+0x0a1	VEH_GUN_UD	Vehicle gun up / down	vehicle	vehicle			mapped
+0x0a2	VEH_AIM	Vehicle aim	vehicle	vehicle	Aims from a vehicle.	ini	mapped
+0x0a3	VEH_ATTACK	Vehicle attack	vehicle	vehicle	Fires from a vehicle.	ini	mapped
+0x0a4	VEH_RELOAD	Vehicle reload	vehicle	vehicle	Reloads in a vehicle.	ini	mapped
+0x0a5	VEH_ACCELERATE	Vehicle accelerate	vehicle	vehicle	Throttle (RT).	ini	mapped
+0x0a6	VEH_BRAKE	Vehicle brake	vehicle	vehicle	Brakes, and reverses when stopped (LT).	ini	mapped
+0x0a7	VEH_DUCK	Vehicle duck	vehicle	vehicle	Ducks down in the seat.	ini	mapped
+0x0a8	VEH_HEADLIGHT	Vehicle headlight	vehicle	vehicle			mapped
+0x0a9	VEH_EXIT	Vehicle exit	vehicle	vehicle	Gets out of the vehicle (Y).	ini	mapped
+0x0aa	VEH_HANDBRAKE	Vehicle handbrake	vehicle	vehicle	Handbrake.	ini	mapped
+0x0ab	VEH_HANDBRAKE_ALT	Vehicle handbrake (alt)	vehicle	vehicle	The handbrake's second action.	ini	mapped
+0x0ac	VEH_AUTODRIVE_TOGGLE	Vehicle autodrive toggle	vehicle	vehicle			mapped
+0x0ad	VEH_NEXT_RADIO	Vehicle next radio	vehicle	vehicle	Never read on the supported build.	repo	mapped
+0x0ae	VEH_PREV_RADIO	Vehicle previous radio	vehicle	vehicle	Never read on the supported build.	repo	unmapped
+0x0af	VEH_NEXT_RADIO_TRACK	Vehicle next radio track	vehicle	vehicle			unmapped
+0x0b0	VEH_PREV_RADIO_TRACK	Vehicle previous radio track	vehicle	vehicle			unmapped
+0x0b1	VEH_HORN	Vehicle horn	vehicle	vehicle	Sounds the horn.	ini	mapped
+0x0b2	VEH_FLY_THROTTLE_UP	Fly throttle up	vehicle	air	Raises a helicopter's or plane's throttle.	ini	mapped
+0x0b3	VEH_FLY_THROTTLE_DOWN	Fly throttle down	vehicle	air	Lowers a helicopter's or plane's throttle.	ini	mapped
+0x0b4	VEH_PLANE_THROTTLE_UP	Plane throttle up	vehicle	air	Raises a plane's throttle.	ini	mapped
+0x0b5	VEH_PLANE_THROTTLE_DOWN	Plane throttle down	vehicle	air	Lowers a plane's throttle.	ini	mapped
+0x0b6	VEH_FLY_YAW_LEFT	Fly yaw left	vehicle	air	Rudder left.	ini	mapped
+0x0b7	VEH_FLY_YAW_RIGHT	Fly yaw right	vehicle	air	Rudder right.	ini	mapped
+0x0b8	VEH_PLANE_YAW_LEFT	Plane yaw left	vehicle	air	A plane's rudder left.	ini	mapped
+0x0b9	VEH_PLANE_YAW_RIGHT	Plane yaw right	vehicle	air	A plane's rudder right.	ini	mapped
+0x0ba	VEH_PASSENGER_AIM	Passenger aim	vehicle	vehicle	Aims as a passenger.	ini	mapped
+0x0bb	VEH_PASSENGER_ATTACK	Passenger attack	vehicle	vehicle	Fires as a passenger.	ini	mapped
+0x0bc	VEH_STUNT_UD	Vehicle stunt up / down	vehicle	vehicle			mapped
+0x0bd	VEH_SELECT_NEXT_WEAPON	Vehicle select next weapon	vehicle	vehicle	Selects the next weapon in a vehicle.	ini	mapped
+0x0be	VEH_SELECT_PREV_WEAPON	Vehicle select previous weapon	vehicle	vehicle	Selects the previous weapon in a vehicle.	ini	unmapped
+0x0bf	VEH_ROOF	Vehicle roof	vehicle	vehicle			mapped
+0x0c0	VEH_JUMP	Vehicle jump	vehicle	vehicle			mapped
+0x0c1	VEH_GRAPPLING_HOOK	Vehicle grappling hook	vehicle	vehicle			mapped
+0x0c2	VEH_SHUFFLE	Vehicle shuffle	vehicle	vehicle	Moves to the next seat.	ini	mapped
+0x0c3	VEH_TRAVERSAL	Vehicle traversal	vehicle	vehicle			mapped
+0x0c4	VEH_TRANSITION	Vehicle transition	vehicle	vehicle			mapped
+0x0c5	VEH_TOGGLE_EXTERIOR	Vehicle toggle exterior	vehicle	vehicle			mapped
+0x0c6	VEH_DROP_PROJECTILE	Vehicle drop projectile	vehicle	vehicle			mapped
+0x0c7	VEH_MOUSE_CONTROL_OVERRIDE	Vehicle mouse control override	vehicle	vehicle			none
+0x0c8	VEH_QUICK_ABILITY_TAP	Vehicle quick ability tap	vehicle	vehicle	A vehicle's quick ability, tapped.	ini	mapped
+0x0c9	VEH_QUICK_ABILITY_HOLD	Vehicle quick ability hold	vehicle	vehicle	A vehicle's quick ability, held.	ini	mapped
+0x0ca	VEH_QUICK_ABILITY_HOLD_DELAYED	Vehicle quick ability hold delayed	vehicle	vehicle	A vehicle's quick ability after a longer hold.	ini	mapped
+0x0cb	VEH_QUICK_ABILITY_HOLD_TRIGGER	Vehicle quick ability hold trigger	vehicle	vehicle	The point where a held quick ability fires.	ini	mapped
+0x0d0	VEHICLE_MELEE	Vehicle melee	vehicle	vehicle	Hits out from a vehicle.	ini	mapped
+0x0d1	VEH_DETACH	Vehicle detach	vehicle	vehicle			mapped
+0x0d2	VEH_TOGGLE_HOOK_ATTACH	Vehicle toggle hook attach	vehicle	vehicle			mapped
+0x0d3	VEH_SMASH_WINDOW	Vehicle smash window	vehicle	vehicle			mapped
+0x0d4	VEH_SLIM_JIM_ABORT	Vehicle slim jim abort	vehicle	vehicle			mapped
+0x0d5	VEH_RAPPEL	Vehicle rappel	vehicle	vehicle			mapped
+0x0d6	VEH_ABORT	Vehicle abort	vehicle	vehicle			mapped
+0x0d7	VEH_TRAIN_DECOUPLE	Vehicle train decouple	vehicle	vehicle			mapped
+0x0d8	VEH_PUBLIC_TRANSPORT_EMERGENCY_STOP_ON_DOOR	Vehicle public transport emergency stop on door	vehicle	vehicle			mapped
+0x0d9	VEH_PUBLIC_TRANSPORT_PRY_OPEN_ON_DOOR	Vehicle public transport pry open on door	vehicle	vehicle			mapped
+0x0da	VEH_FLY_ROLL_LR	Fly roll left / right	vehicle	air	The roll axis.	ini	mapped
+0x0db	VEH_FLY_ROLL_LEFT_ONLY	Fly roll left	vehicle	air	The left half of the roll axis.	ini	mapped
+0x0dc	VEH_FLY_ROLL_RIGHT_ONLY	Fly roll right	vehicle	air	The right half of the roll axis.	ini	mapped
+0x0dd	VEH_PLANE_ROLL_LR	Plane roll left / right	vehicle	air	A plane's roll axis.	ini	mapped
+0x0de	VEH_PLANE_ROLL_LEFT_ONLY	Plane roll left	vehicle	air	The left half of a plane's roll axis.	ini	mapped
+0x0df	VEH_PLANE_ROLL_RIGHT_ONLY	Plane roll right	vehicle	air	The right half of a plane's roll axis.	ini	mapped
+0x0e0	VEH_FLY_PITCH_UD	Fly pitch up / down	vehicle	air	The pitch axis.	ini	mapped
+0x0e1	VEH_FLY_PITCH_UP_ONLY	Fly pitch up	vehicle	air	The nose-up half of the pitch axis.	ini	mapped
+0x0e2	VEH_FLY_PITCH_DOWN_ONLY	Fly pitch down	vehicle	air	The nose-down half of the pitch axis.	ini	mapped
+0x0e3	VEH_PLANE_PITCH_UD	Plane pitch up / down	vehicle	air	A plane's pitch axis.	ini	mapped
+0x0e4	VEH_PLANE_PITCH_UP_ONLY	Plane pitch up	vehicle	air	The nose-up half of a plane's pitch axis.	ini	mapped
+0x0e5	VEH_PLANE_PITCH_DOWN_ONLY	Plane pitch down	vehicle	air	The nose-down half of a plane's pitch axis.	ini	mapped
+0x0e6	VEH_FLY_ATTACK	Fly attack	vehicle	air	Fires an aircraft's weapon.	ini	mapped
+0x0e7	VEH_PLANE_AIM	Plane aim	vehicle	air	Aims a plane's weapon.	ini	mapped
+0x0e8	VEH_PLANE_ATTACK	Plane attack	vehicle	air	Fires a plane's weapon.	ini	mapped
+0x0e9	VEH_FLY_SELECT_NEXT_WEAPON	Fly select next weapon	vehicle	air	Selects an aircraft's next weapon.	ini	mapped
+0x0ea	VEH_FLY_SELECT_PREV_WEAPON	Fly select previous weapon	vehicle	air	Selects an aircraft's previous weapon.	ini	unmapped
+0x0eb	VEH_FLY_SELECT_TARGET_LEFT	Fly select target left	vehicle	air	Moves the aircraft's target lock to the left.	ini	mapped
+0x0ec	VEH_FLY_SELECT_TARGET_RIGHT	Fly select target right	vehicle	air	Moves the aircraft's target lock to the right.	ini	mapped
+0x0ed	VEH_FLY_VERTICAL_FLIGHT_MODE	Fly vertical flight mode	vehicle	air	Switches a VTOL aircraft between hover and flight.	ini	mapped
+0x0ee	VEH_FLY_ATTACK_CAMERA	Fly attack camera	vehicle	air			none
+0x0ef	VEH_FLY_MOUSE_CONTROL_OVERRIDE	Fly mouse control override	vehicle	air			none
+0x0f0	VEH_SUB_MOUSE_CONTROL_OVERRIDE	Submarine mouse control override	vehicle	submarine			none
+0x0f2	VEH_HELI_STRAFE	Heli strafe	vehicle	air			mapped
+0x0f3	VEH_SUB_TURN_LR	Submarine turn left / right	vehicle	submarine			none
+0x0f4	VEH_SUB_TURN_LEFT_ONLY	Submarine turn left	vehicle	submarine			none
+0x0f5	VEH_SUB_TURN_RIGHT_ONLY	Submarine turn right	vehicle	submarine			none
+0x0f6	VEH_SUB_PITCH_UD	Submarine pitch up / down	vehicle	submarine			none
+0x0f7	VEH_SUB_PITCH_UP_ONLY	Submarine pitch up	vehicle	submarine			none
+0x0f8	VEH_SUB_PITCH_DOWN_ONLY	Submarine pitch down	vehicle	submarine			none
+0x0f9	VEH_SUB_THROTTLE_UP	Submarine throttle up	vehicle	submarine			none
+0x0fa	VEH_SUB_THROTTLE_DOWN	Submarine throttle down	vehicle	submarine			none
+0x0fb	VEH_SUB_ASCEND	Submarine ascend	vehicle	submarine			none
+0x0fc	VEH_SUB_DESCEND	Submarine descend	vehicle	submarine			none
+0x0fd	VEH_SUB_TURN_HARD_LEFT	Submarine turn hard left	vehicle	submarine			none
+0x0fe	VEH_SUB_TURN_HARD_RIGHT	Submarine turn hard right	vehicle	submarine			none
+0x0ff	VEH_PUSHBIKE_PEDAL	Pushbike pedal	vehicle	bicycle	Pedals.	ini	unmapped
+0x100	VEH_PUSHBIKE_PEDAL_ALT	Pushbike pedal (alt)	vehicle	bicycle	The other pedal action.	ini	mapped
+0x101	VEH_PUSHBIKE_SPRINT	Pushbike sprint	vehicle	bicycle			unmapped
+0x102	VEH_PUSHBIKE_SPRINT_ALT	Pushbike sprint (alt)	vehicle	bicycle	Pedals harder.	ini	mapped
+0x103	VEH_PUSHBIKE_FRONT_BRAKE	Pushbike front brake	vehicle	bicycle	The bicycle's front brake (LT; reverses when stopped).	ini	mapped
+0x104	VEH_PUSHBIKE_REAR_BRAKE	Pushbike rear brake	vehicle	bicycle	The bicycle's rear brake (the game reads it; no visible effect seen yet).	ini	mapped
+0x105	VEH_PUSHBIKE_BELL	Pushbike bell	vehicle	bicycle	Rings the bell.	ini	mapped
+0x106	VEH_PUSHBIKE_JUMP	Pushbike jump	vehicle	bicycle	Hops the bicycle.	ini	mapped
+0x107	VEH_DRAFT_MOVE_UD	Vehicle draft move up / down	vehicle	vehicle			none
+0x108	VEH_DRAFT_TURN_LR	Vehicle draft turn left / right	vehicle	vehicle			none
+0x109	VEH_DRAFT_MOVE_UP_ONLY	Vehicle draft move up	vehicle	vehicle			none
+0x10a	VEH_DRAFT_MOVE_DOWN_ONLY	Vehicle draft move down	vehicle	vehicle			none
+0x10b	VEH_DRAFT_TURN_LEFT_ONLY	Vehicle draft turn left	vehicle	vehicle			none
+0x10c	VEH_DRAFT_TURN_RIGHT_ONLY	Vehicle draft turn right	vehicle	vehicle			none
+0x10d	VEH_DRAFT_ACCELERATE	Vehicle draft accelerate	vehicle	vehicle			none
+0x10e	VEH_DRAFT_BRAKE	Vehicle draft brake	vehicle	vehicle			none
+0x10f	VEH_DRAFT_AIM	Vehicle draft aim	vehicle	vehicle			none
+0x110	VEH_DRAFT_ATTACK	Vehicle draft attack	vehicle	vehicle			none
+0x111	VEH_DRAFT_SWITCH_DRIVERS	Vehicle draft switch drivers	vehicle	vehicle			none
+0x112	VEH_BOAT_TURN_LR	Boat turn left / right	vehicle	boat	A boat's steering axis.	ini	mapped
+0x113	VEH_BOAT_TURN_LEFT_ONLY	Boat turn left	vehicle	boat	The left half of a boat's steering.	ini	mapped
+0x114	VEH_BOAT_TURN_RIGHT_ONLY	Boat turn right	vehicle	boat	The right half of a boat's steering.	ini	mapped
+0x115	VEH_BOAT_ACCELERATE	Boat accelerate	vehicle	boat	A boat's throttle.	ini	mapped
+0x116	VEH_OAR_DRIVEN_BOAT_ACCELERATE	Rowing boat accelerate	vehicle	boat	Rows a rowing boat forward.	ini	mapped
+0x117	VEH_OAR_DRIVEN_BOAT_SPRINT	Rowing boat sprint	vehicle	boat			mapped
+0x118	VEH_BOAT_BRAKE	Boat brake	vehicle	boat	Slows or reverses a boat.	ini	mapped
+0x119	VEH_BOAT_AIM	Boat aim	vehicle	boat	Aims from a boat.	ini	mapped
+0x11a	VEH_BOAT_ATTACK	Boat attack	vehicle	boat	Fires from a boat.	ini	mapped
+0x11b	VEH_DOCK	Vehicle dock	vehicle	vehicle			mapped
+0x11c	VEH_UNDOCK	Vehicle undock	vehicle	vehicle			mapped
+0x11d	VEH_UNDOCK_FROM_ACCELERATE	Vehicle undock from accelerate	vehicle	vehicle			mapped
+0x11e	VEH_UNDOCK_FROM_REVERSE	Vehicle undock from reverse	vehicle	vehicle			mapped
+0x11f	VEH_BOAT_STRAFE	Boat strafe	vehicle	boat			mapped
+0x120	VEH_BOAT_STRAFE_LEFT	Boat strafe left	vehicle	boat			mapped
+0x121	VEH_BOAT_STRAFE_RIGHT	Boat strafe right	vehicle	boat			mapped
+0x122	VEH_CAR_TURN_LR	Car turn left / right	vehicle	car	A car's steering axis.	ini	mapped
+0x123	VEH_CAR_TURN_LEFT_ONLY	Car turn left	vehicle	car	The left half of a car's steering.	ini	mapped
+0x124	VEH_CAR_TURN_RIGHT_ONLY	Car turn right	vehicle	car	The right half of a car's steering.	ini	mapped
+0x125	VEH_CAR_ACCELERATE	Car accelerate	vehicle	car	A car's throttle (RT).	ini	mapped
+0x126	VEH_CAR_BRAKE	Car brake	vehicle	car	A car's brake, reversing when stopped (LT).	ini	mapped
+0x127	VEH_CAR_AIM	Car aim	vehicle	car	Aims from a car.	ini	mapped
+0x128	VEH_CAR_ATTACK	Car attack	vehicle	car	Fires from a car.	ini	mapped
+0x129	VEH_CAR_BOOST	Car boost	vehicle	car	A car's boost.	ini	mapped
+0x12a	VEH_DRIVE_ASSIST	Vehicle drive assist	vehicle	vehicle			mapped
+0x12b	VEH_COUNTER_JACKING	Vehicle counter jacking	vehicle	vehicle			mapped
+0x12c	VEH_HANDCART_ACCELERATE	Vehicle handcart accelerate	vehicle	vehicle			none
+0x12d	VEH_HANDCART_BRAKE	Vehicle handcart brake	vehicle	vehicle			none
+0x12e	VEH_WHEELCHAIR_ACCELERATE	Vehicle wheelchair accelerate	vehicle	vehicle			mapped
+0x12f	VEH_WHEELCHAIR_HANDBRAKE	Vehicle wheelchair handbrake	vehicle	vehicle			mapped
+0x130	VEH_ARTICULATED_ARM_STICK	Vehicle articulated arm stick	vehicle	vehicle			mapped
+0x131	VEH_ARTICULATED_ARM_ATTACHMENT	Vehicle articulated arm attachment	vehicle	vehicle	Grabs or releases with the claw / articulated arm.	ini	mapped
+0x132	VEH_ARTICULATED_ARM_MOVE_UD	Vehicle articulated arm move up / down	vehicle	vehicle	Moves the claw / articulated arm up or down (read with VEH_MOVE_UD from the left stick).	ini	mapped
+0x133	MELEE_STRAFE	Melee strafe	combat	foot	Locks on to an opponent in a fight (LT).	ini	mapped
+0x134	MELEE_ATTACK_HOLD_ON	Melee attack hold on	combat	foot	The held melee attack.	ini	mapped
+0x135	MELEE_ATTACK	Melee attack	combat	foot	Punches or hits.	ini	mapped
+0x136	MELEE_ATTACK_LIGHT	Melee attack light	combat	foot	A light punch or hit.	ini	mapped
+0x137	MELEE_ATTACK_HEAVY	Melee attack heavy	combat	foot	A heavy punch or hit.	ini	mapped
+0x138	MELEE_ATTACK_COMBO	Melee attack combo	combat	foot	The next hit of a combo.	ini	mapped
+0x139	MELEE_FIRE	Melee fire	combat	foot	A melee action on the pad's RT.	ini	mapped
+0x13a	MELEE_FIRE_HOLD_ON	Melee fire hold on	combat	foot	The held form of the melee RT action.	ini	mapped
+0x13b	MELEE_BLOCK	Melee block	combat	foot			mapped
+0x13c	MELEE_COUNTER	Melee counter	combat	foot			mapped
+0x13d	MELEE_GRAPPLE	Melee grapple	combat	foot	Grabs a person when unarmed.	ini	mapped
+0x13e	MELEE_GRAPPLE_RELEASE	Melee grapple release	combat	foot	Lets go of a grabbed person.	ini	mapped
+0x13f	MELEE_GRAPPLE_AUTO_GRAB	Melee grapple auto grab	combat	foot	Grabs the person next to the player.	ini	mapped
+0x140	MELEE_GRAPPLE_HOLD_ON	Melee grapple hold on	combat	foot	Keeps hold of a grabbed person.	ini	mapped
+0x141	MELEE_GRAPPLE_ATTACK	Melee grapple attack	combat	foot	Punches the person being held.	ini	mapped
+0x142	MELEE_GRAPPLE_ATTACK_HOLD_ON	Melee grapple attack hold on	combat	foot	The held hit on a person being held.	ini	mapped
+0x143	MELEE_GRAPPLE_ATTACK_LIGHT	Melee grapple attack light	combat	foot	A light hit on the person being held.	ini	mapped
+0x144	MELEE_GRAPPLE_ATTACK_HEAVY	Melee grapple attack heavy	combat	foot	A heavy hit on the person being held.	ini	mapped
+0x145	MELEE_GRAPPLE_TURN	Melee grapple turn	combat	foot			mapped
+0x146	MELEE_GRAPPLE_MOVE_UP	Melee grapple move up	combat	foot			mapped
+0x147	MELEE_GRAPPLE_MOVE_DOWN	Melee grapple move down	combat	foot			mapped
+0x148	MELEE_GRAPPLE_MOVE_LEFT	Melee grapple move left	combat	foot			mapped
+0x149	MELEE_GRAPPLE_MOVE_RIGHT	Melee grapple move right	combat	foot			mapped
+0x14a	MELEE_STANCE_LEFT	Melee stance left	combat	foot			mapped
+0x14b	MELEE_STANCE_RIGHT	Melee stance right	combat	foot			mapped
+0x14c	MELEE_STANCE_UD	Melee stance up / down	combat	foot			mapped
+0x14d	MELEE_STANCE_UP	Melee stance up	combat	foot			mapped
+0x14e	MELEE_STANCE_DOWN	Melee stance down	combat	foot			mapped
+0x14f	PARACHUTE_DEPLOY	Parachute deploy	action	parachute			mapped
+0x150	PARACHUTE_DETACH	Parachute detach	action	parachute	Cuts away the parachute.	ini	mapped
+0x151	PARACHUTE_TURN_LR	Parachute turn left / right	action	parachute	The parachute's turn axis.	ini	mapped
+0x152	PARACHUTE_TURN_LEFT_ONLY	Parachute turn left	action	parachute	The left half of the parachute's turn.	ini	mapped
+0x153	PARACHUTE_TURN_RIGHT_ONLY	Parachute turn right	action	parachute	The right half of the parachute's turn.	ini	mapped
+0x154	PARACHUTE_PITCH_UD	Parachute pitch up / down	action	parachute	The parachute's pitch axis.	ini	mapped
+0x155	PARACHUTE_PITCH_UP_ONLY	Parachute pitch up	action	parachute	The forward half of the parachute's pitch.	ini	mapped
+0x156	PARACHUTE_PITCH_DOWN_ONLY	Parachute pitch down	action	parachute	The back half of the parachute's pitch.	ini	mapped
+0x157	PARACHUTE_BRAKE_LEFT	Parachute brake left	action	parachute			mapped
+0x158	PARACHUTE_BRAKE_RIGHT	Parachute brake right	action	parachute			mapped
+0x159	PARACHUTE_SMOKE	Parachute smoke	action	parachute			mapped
+0x15a	PARACHUTE_PRECISION_LANDING	Parachute precision landing	action	parachute			none
+0x15b	PARACHUTE_TOGGLE_HOLSTER	Parachute toggle holster	action	parachute			mapped
+0x15c	PARACHUTE_ATTACK	Parachute attack	combat	parachute			mapped
+0x15f	LOCKPICK_LEFT_LR	Lockpick left left / right	minigame	minigame	The left stick's left / right in the lockpick minigames (slim jim, hotwire).	ini	mapped
+0x160	LOCKPICK_LEFT_UD	Lockpick left up / down	minigame	minigame	The left stick's up / down in the lockpick minigames (slim jim, hotwire).	ini	mapped
+0x161	LOCKPICK_RIGHT_LR	Lockpick right left / right	minigame	minigame	The right stick's left / right in the lockpick minigames; the mouse sets it.	repo	mapped
+0x162	LOCKPICK_RIGHT_UD	Lockpick right up / down	minigame	minigame	The right stick's up / down in the lockpick minigames; the mouse sets it.	repo	mapped
+0x163	LOCKPICK_L3	Lockpick L3	minigame	minigame			mapped
+0x164	LOCKPICK_R3	Lockpick R3	minigame	minigame			mapped
+0x165	SNAPGUN_LR	Snapgun left / right	action	any	The snap gun's one stick, left / right; the mouse sets it (the lock wants a direction at full tilt).	repo	mapped
+0x166	SNAPGUN_UD	Snapgun up / down	action	any	The snap gun's one stick, up / down; the mouse sets it.	repo	mapped
+0x167	STUNT_JUMP_RETRY	Stunt jump retry	action	any			mapped
+0x168	STUNT_JUMP_AUTO_START	Stunt jump auto start	action	any			mapped
+0x169	STUNT_JUMP_CANCEL_CINEMATIC_CAMERA	Stunt jump cancel cinematic camera	camera	any			mapped
+0x16a	MAP	Map	action	any	Opens the world map.	ini	mapped
+0x16c	SELECT_WEAPON_UNARMED	Select weapon unarmed	combat	any	GTA V PC's weapon slot key; in the action table, but the console control set has no control for it, so truekeys equips slots directly.	repo	none
+0x16d	SELECT_WEAPON_MELEE	Select weapon melee	combat	any	GTA V PC's weapon slot key; in the action table, but the console control set has no control for it, so truekeys equips slots directly.	repo	none
+0x16e	SELECT_WEAPON_HANDGUN	Select weapon handgun	combat	any	GTA V PC's weapon slot key; in the action table, but the console control set has no control for it, so truekeys equips slots directly.	repo	none
+0x16f	SELECT_WEAPON_SHOTGUN	Select weapon shotgun	combat	any	GTA V PC's weapon slot key; in the action table, but the console control set has no control for it, so truekeys equips slots directly.	repo	none
+0x170	SELECT_WEAPON_SMG	Select weapon smg	combat	any	GTA V PC's weapon slot key; in the action table, but the console control set has no control for it, so truekeys equips slots directly.	repo	none
+0x171	SELECT_WEAPON_AUTO_RIFLE	Select weapon auto rifle	combat	any	GTA V PC's weapon slot key; in the action table, but the console control set has no control for it, so truekeys equips slots directly.	repo	none
+0x172	SELECT_WEAPON_SNIPER	Select weapon sniper	combat	any	GTA V PC's weapon slot key; in the action table, but the console control set has no control for it, so truekeys equips slots directly.	repo	none
+0x173	SELECT_WEAPON_HEAVY	Select weapon heavy	combat	any	GTA V PC's weapon slot key; in the action table, but the console control set has no control for it, so truekeys equips slots directly.	repo	none
+0x174	SELECT_WEAPON_SPECIAL	Select weapon special	combat	any	GTA V PC's weapon slot key; in the action table, but the console control set has no control for it, so truekeys equips slots directly.	repo	none
+0x175	SAVE_REPLAY_CLIP	Save replay clip	action	any			none
+0x176	SPECIAL_ABILITY_PC	Special ability PC	action	any			none
+0x177	CELLPHONE_CANCEL	Phone cancel	menu	phone			none
+0x178	SHOP_MENU_LEFT	Shop menu left	menu	menu	Left in shop menus (car shops).	ini	mapped
+0x179	SHOP_MENU_RIGHT	Shop menu right	menu	menu	Right in shop menus (car shops).	ini	mapped
+0x17a	SHOP_MENU_STICK_LEFT	Shop menu stick left	menu	menu	The left stick's left in shop menus.	ini	mapped
+0x17b	SHOP_MENU_STICK_RIGHT	Shop menu stick right	menu	menu	The left stick's right in shop menus.	ini	mapped
+0x17c	FRONTEND_DOWN	Menu down	menu	menu			mapped
+0x17d	FRONTEND_UP	Menu up	menu	menu			mapped
+0x17e	FRONTEND_LEFT	Menu left	menu	menu			mapped
+0x17f	FRONTEND_RIGHT	Menu right	menu	menu			mapped
+0x180	FRONTEND_RDOWN	Menu (A)	menu	menu	The pad's A in menus (accept).	ini	mapped
+0x181	FRONTEND_RUP	Menu (Y)	menu	menu			mapped
+0x182	FRONTEND_RLEFT	Menu (X)	menu	menu	The pad's X in menus.	ini	mapped
+0x183	FRONTEND_RRIGHT	Menu (B)	menu	menu	The pad's B in menus (back).	ini	mapped
+0x184	FRONTEND_AXIS_X	Menu axis X	menu	menu	The menus' left stick, left / right; not on a native key (both halves would need one source list), sent through @LS_*.	ini	mapped
+0x185	FRONTEND_AXIS_Y	Menu axis Y	menu	menu	The menus' left stick, up / down; sent through @LS_*.	ini	mapped
+0x186	FRONTEND_SCROLL_AXIS_X	Menu scroll axis X	menu	menu			none
+0x187	FRONTEND_SCROLL_AXIS_Y	Menu scroll axis Y	menu	menu			none
+0x188	FRONTEND_RIGHT_AXIS_X	Menu right axis X	menu	menu			mapped
+0x189	FRONTEND_RIGHT_AXIS_Y	Menu right axis Y	menu	menu			mapped
+0x18a	FRONTEND_PAUSE	Menu pause	menu	menu	Opens the pause menu.	ini	mapped
+0x18b	FRONTEND_PAUSE_ALTERNATE	Menu pause (alt)	menu	menu			unmapped
+0x18c	FRONTEND_ACCEPT	Menu accept	menu	menu	Accepts in menus and in-world screens (ATM, shops, pickers).	ini	mapped
+0x18d	FRONTEND_CANCEL	Menu cancel	menu	menu	Goes back in menus.	ini	mapped
+0x18e	FRONTEND_X	Menu X	menu	menu	A menu's X option (on the map: add a marker).	ini	mapped
+0x18f	FRONTEND_Y	Menu Y	menu	menu			mapped
+0x190	FRONTEND_LB	Menu LB	menu	menu	Previous menu tab (LB).	ini	mapped
+0x191	FRONTEND_RB	Menu RB	menu	menu	Next menu tab (RB).	ini	mapped
+0x192	FRONTEND_LT	Menu LT	menu	menu			mapped
+0x193	FRONTEND_RT	Menu RT	menu	menu			mapped
+0x194	FRONTEND_LS	Menu left stick	menu	menu	The left stick click in menus (map: recenter).	ini	mapped
+0x195	FRONTEND_RS	Menu right stick	menu	menu	The right stick click in menus (map: 2D view).	ini	mapped
+0x196	FRONTEND_LEADERBOARD	Menu leaderboard	menu	menu			mapped
+0x197	FRONTEND_SOCIAL_CLUB	Menu social club	menu	menu			mapped
+0x198	FRONTEND_SOCIAL_CLUB_SECONDARY	Menu social club secondary	menu	menu			mapped
+0x199	FRONTEND_DELETE	Menu delete	menu	menu	Deletes the selected entry (save slot, marker).	ini	mapped
+0x19a	FRONTEND_ENDSCREEN_ACCEPT	Menu endscreen accept	menu	menu			none
+0x19b	FRONTEND_ENDSCREEN_EXPAND	Menu endscreen expand	menu	menu			none
+0x19c	FRONTEND_SELECT	Menu select	menu	menu			mapped
+0x19d	FRONTEND_PHOTO_MODE	Menu photo mode	menu	menu			mapped
+0x19e	FRONTEND_NAV_UP	Menu navigate up	menu	menu	The menus' left stick up.	ini	mapped
+0x19f	FRONTEND_NAV_DOWN	Menu navigate down	menu	menu	The menus' left stick down.	ini	mapped
+0x1a0	FRONTEND_NAV_LEFT	Menu navigate left	menu	menu	The menus' left stick left.	ini	mapped
+0x1a1	FRONTEND_NAV_RIGHT	Menu navigate right	menu	menu	The menus' left stick right.	ini	mapped
+0x1a2	FRONTEND_MAP_NAV_UP	Menu map navigate up	menu	menu			mapped
+0x1a3	FRONTEND_MAP_NAV_DOWN	Menu map navigate down	menu	menu			mapped
+0x1a4	FRONTEND_MAP_NAV_LEFT	Menu map navigate left	menu	menu			mapped
+0x1a5	FRONTEND_MAP_NAV_RIGHT	Menu map navigate right	menu	menu			mapped
+0x1a6	FRONTEND_MAP_ZOOM	Menu map zoom	menu	menu	The map's zoom axis; the mouse wheel zooms the map instead, about the pointer.	repo	unmapped
+0x1a7	FRONTEND_MAP_ROTATE_UD	Menu map rotate up / down	menu	menu			mapped
+0x1a8	FRONTEND_MAP_ROTATE_LR	Menu map rotate left / right	menu	menu			mapped
+0x1a9	GAME_MENU_ACCEPT	Game menu accept	menu	menu	Accepts in the game's own menus and screens (ATM included).	ini	mapped
+0x1aa	GAME_MENU_CANCEL	Game menu cancel	menu	menu	Goes back in the game's own menus.	ini	mapped
+0x1ab	GAME_MENU_OPTION	Game menu option	menu	menu	A game menu's X option.	ini	mapped
+0x1ac	GAME_MENU_EXTRA_OPTION	Game menu extra option	menu	menu	A game menu's Y option.	repo	mapped
+0x1ad	GAME_MENU_UP	Game menu up	menu	menu			mapped
+0x1ae	GAME_MENU_DOWN	Game menu down	menu	menu			mapped
+0x1af	GAME_MENU_LEFT	Game menu left	menu	menu			mapped
+0x1b0	GAME_MENU_RIGHT	Game menu right	menu	menu			mapped
+0x1b1	GAME_MENU_TAB_LEFT	Game menu tab left	menu	menu	Previous tab (LB) in game menus.	ini	mapped
+0x1b2	GAME_MENU_TAB_RIGHT	Game menu tab right	menu	menu	Next tab (RB) in game menus.	ini	mapped
+0x1b3	GAME_MENU_TAB_LEFT_SECONDARY	Game menu tab left secondary	menu	menu			mapped
+0x1b4	GAME_MENU_TAB_RIGHT_SECONDARY	Game menu tab right secondary	menu	menu			mapped
+0x1b5	GAME_MENU_SCROLL_FORWARD	Game menu scroll forward	menu	menu			unmapped
+0x1b6	GAME_MENU_SCROLL_BACKWARD	Game menu scroll backward	menu	menu			unmapped
+0x1b7	GAME_MENU_STICK_UP	Game menu stick up	menu	menu	The game menus' left stick up.	ini	mapped
+0x1b8	GAME_MENU_STICK_DOWN	Game menu stick down	menu	menu	The game menus' left stick down.	ini	mapped
+0x1b9	GAME_MENU_STICK_LEFT	Game menu stick left	menu	menu	The game menus' left stick left.	ini	mapped
+0x1ba	GAME_MENU_STICK_RIGHT	Game menu stick right	menu	menu	The game menus' left stick right.	ini	mapped
+0x1bb	GAME_MENU_RIGHT_STICK_UP	Game menu right stick up	menu	menu			mapped
+0x1bc	GAME_MENU_RIGHT_STICK_DOWN	Game menu right stick down	menu	menu			mapped
+0x1bd	GAME_MENU_RIGHT_STICK_LEFT	Game menu right stick left	menu	menu			mapped
+0x1be	GAME_MENU_RIGHT_STICK_RIGHT	Game menu right stick right	menu	menu			mapped
+0x1bf	GAME_MENU_LS	Game menu left stick	menu	menu			mapped
+0x1c0	GAME_MENU_RS	Game menu right stick	menu	menu			mapped
+0x1c1	GAME_MENU_RIGHT_AXIS_X	Game menu right axis X	menu	menu			mapped
+0x1c2	GAME_MENU_RIGHT_AXIS_Y	Game menu right axis Y	menu	menu	The game menus' right stick axis, up / down; prompts treat it as the same input as the wheel's HUD_QUICK_SELECT_RIGHT_AXIS_Y.	repo	mapped
+0x1c3	GAME_MENU_LEFT_AXIS_X	Game menu left axis X	menu	menu	The game menus' left stick axis, left / right.	ini	mapped
+0x1c4	GAME_MENU_LEFT_AXIS_Y	Game menu left axis Y	menu	menu	The game menus' left stick axis, up / down; the club dance's hands read it while the right trigger is held.	ini	mapped
+0x1c5	GAME_MENU_TAB_LEFT_ALT	Game menu tab left (alt)	menu	menu			mapped
+0x1c6	GAME_MENU_TAB_RIGHT_ALT	Game menu tab right (alt)	menu	menu			mapped
+0x1c7	GAME_MENU_SELECT	Game menu select	menu	menu			mapped
+0x1c8	GAME_MENU_INCREASE_AMOUNT	Game menu increase amount	menu	menu	Raises an amount (ATM, shops).	repo	mapped
+0x1c9	GAME_MENU_DECREASE_AMOUNT	Game menu decrease amount	menu	menu	Lowers an amount (ATM, shops).	repo	mapped
+0x1ca	GAME_MENU_INCREASE_SLIDER	Game menu increase slider	menu	menu			mapped
+0x1cb	GAME_MENU_DECREASE_SLIDER	Game menu decrease slider	menu	menu			mapped
+0x1cc	QUIT	Quit	action	any			mapped
+0x1cd	DOCUMENT_PAGE_NEXT	Document page next	menu	menu			mapped
+0x1ce	DOCUMENT_PAGE_PREV	Document page previous	menu	menu			mapped
+0x1cf	DOCUMENT_SCROLL	Document scroll	menu	menu			mapped
+0x1d0	DOCUMENT_SCROLL_UP_ONLY	Document scroll up	menu	menu			unmapped
+0x1d1	DOCUMENT_SCROLL_DOWN_ONLY	Document scroll down	menu	menu			unmapped
+0x1d2	PREV_WEAPON	Previous weapon	combat	any			unmapped
+0x1d3	NEXT_WEAPON	Next weapon	combat	any			unmapped
+0x1d4	SNIPER_ZOOM_IN	Sniper zoom in	combat	any			none
+0x1d5	SNIPER_ZOOM_OUT	Sniper zoom out	combat	any			none
+0x1d6	SNIPER_ZOOM_IN_ALTERNATE	Sniper zoom in (alt)	combat	any			none
+0x1d7	SNIPER_ZOOM_OUT_ALTERNATE	Sniper zoom out (alt)	combat	any			none
+0x1d8	REPLAY_START_STOP_RECORDING	Replay start stop recording	menu	replay			none
+0x1d9	REPLAY_START_STOP_RECORDING_SECONDARY	Replay start stop recording secondary	menu	replay			none
+0x1da	REPLAY_MARKER_DELETE	Replay marker delete	menu	replay			none
+0x1db	REPLAY_CLIP_DELETE	Replay clip delete	menu	replay			none
+0x1dc	REPLAY_PAUSE	Replay pause	menu	replay			none
+0x1dd	REPLAY_REWIND	Replay rewind	menu	replay			none
+0x1de	REPLAY_FFWD	Replay ffwd	menu	replay			none
+0x1df	REPLAY_NEWMARKER	Replay newmarker	menu	replay			none
+0x1e0	REPLAY_RECORD	Replay record	menu	replay			none
+0x1e1	REPLAY_SCREENSHOT	Replay screenshot	menu	replay			none
+0x1e2	REPLAY_HIDEHUD	Replay hidehud	menu	replay			none
+0x1e3	REPLAY_STARTPOINT	Replay startpoint	menu	replay			none
+0x1e4	REPLAY_ENDPOINT	Replay endpoint	menu	replay			none
+0x1e5	REPLAY_ADVANCE	Replay advance	menu	replay			none
+0x1e6	REPLAY_BACK	Replay back	menu	replay			none
+0x1e7	REPLAY_TOOLS	Replay tools	menu	replay			none
+0x1e8	REPLAY_RESTART	Replay restart	menu	replay			none
+0x1e9	REPLAY_SHOWHOTKEY	Replay showhotkey	menu	replay			none
+0x1ea	REPLAY_CYCLEMARKERLEFT	Replay cycle marker left	menu	replay			none
+0x1eb	REPLAY_CYCLEMARKERRIGHT	Replay cycle marker right	menu	replay			none
+0x1ec	REPLAY_FOVINCREASE	Replay fovincrease	menu	replay			none
+0x1ed	REPLAY_FOVDECREASE	Replay fovdecrease	menu	replay			none
+0x1ee	REPLAY_CAMERAUP	Replay cameraup	menu	replay			none
+0x1ef	REPLAY_CAMERADOWN	Replay cameradown	menu	replay			none
+0x1f0	REPLAY_SAVE	Replay save	menu	replay			none
+0x1f1	REPLAY_TOGGLETIME	Replay toggle time	menu	replay			none
+0x1f2	REPLAY_TOGGLETIPS	Replay toggletips	menu	replay			none
+0x1f3	REPLAY_PREVIEW	Replay preview	menu	replay			none
+0x1f4	REPLAY_TOGGLE_TIMELINE	Replay toggle timeline	menu	replay			none
+0x1f5	REPLAY_TIMELINE_PICKUP_CLIP	Replay timeline pickup clip	menu	replay			none
+0x1f6	REPLAY_TIMELINE_DUPLICATE_CLIP	Replay timeline duplicate clip	menu	replay			none
+0x1f7	REPLAY_TIMELINE_PLACE_CLIP	Replay timeline place clip	menu	replay			none
+0x1f8	REPLAY_CTRL	Replay ctrl	menu	replay			none
+0x1f9	REPLAY_TIMELINE_SAVE	Replay timeline save	menu	replay			none
+0x1fa	REPLAY_PREVIEW_AUDIO	Replay preview audio	menu	replay			none
+0x200	VEH_DRIVE_LOOK	Vehicle drive look	vehicle	vehicle			none
+0x201	VEH_DRIVE_LOOK2	Vehicle drive look 2	vehicle	vehicle			none
+0x202	VEH_SLOWMO_UD	Vehicle slowmo up / down	vehicle	vehicle			mapped
+0x203	VEH_SLOWMO_UP_ONLY	Vehicle slowmo up	vehicle	vehicle			mapped
+0x204	VEH_SLOWMO_DOWN_ONLY	Vehicle slowmo down	vehicle	vehicle			mapped
+0x205	MAP_MENU_ACCEPT	Map menu accept	menu	map	Accepts on the map (set destination).	ini	mapped
+0x206	MAP_MENU_CANCEL	Map menu cancel	menu	map	Goes back on the map.	ini	mapped
+0x207	MAP_MENU_OPTION	Map menu option	menu	map	The map's X option (add a marker).	ini	mapped
+0x208	MAP_MENU_EXTRA_OPTION	Map menu extra option	menu	map			mapped
+0x209	MAP_MENU_LEFT	Map menu left	menu	map			mapped
+0x20a	MAP_MENU_RIGHT	Map menu right	menu	map			mapped
+0x20b	MAP_MENU_LS	Map menu left stick	menu	map	The left stick click on the map (recenter).	ini	mapped
+0x20c	MAP_MENU_RS	Map menu right stick	menu	map	The right stick click on the map (2D view).	ini	mapped
+0x20d	MAP_MENU_SELECT	Map menu select	menu	map			mapped
+0x20e	MAP_POI	Map point of interest	action	any			mapped
+0x20f	POI_CARD_CONTEXTUAL	Point of interest card contextual	action	any			mapped
+0x210	INTERACT_LOCKON	Interact lock-on	action	any	Locks on to the person in view (LT).	ini	mapped
+0x213	INTERACT_LOCKON_VEH	Interact lock-on vehicle	action	any	Locks on to a person from a vehicle (D-pad up).	ini	mapped
+0x214	INTERACT_LOCKON_NEG	Interact lock-on negative	action	any	The negative reply while locked on (the pad's X); the wardrobe's dress and the wheelchair QTE read it too.	ini	mapped
+0x215	INTERACT_LOCKON_POS	Interact lock-on positive	action	any	The positive reply while locked on (the pad's A).	ini	mapped
+0x216	INTERACT_LOCKON_NEG_ALTERNATE	Interact lock-on negative (alt)	action	any			mapped
+0x218	INTERACT_LOCKON_ROB	Interact lock-on rob	action	any			mapped
+0x219	INTERACT_LOCKON_Y	Interact lock-on Y	action	any	The Y option while locked on to a person.	ini	mapped
+0x21a	INTERACT_LOCKON_A	Interact lock-on A	action	any			mapped
+0x21d	INTERACT_NEG	Interact negative	action	any	The negative reply / X prompt when not locked on.	ini	mapped
+0x21e	INTERACT_POS	Interact positive	action	any	The positive reply / A prompt when not locked on.	ini	mapped
+0x21f	INTERACT_OPTION1	Interact option 1	action	any			mapped
+0x220	INTERACT_OPTION2	Interact option 2	action	any			mapped
+0x221	INTERACT_LOCKON_TRACK_ANIMAL	Interact lock-on track animal	action	any			mapped
+0x222	INTERACT_LOCKON_TARGET_INFO	Interact lock-on target info	action	any			mapped
+0x223	INTERACT_LOCKON_STUDY_BINOCULARS	Interact lock-on study binoculars	action	any			mapped
+0x224	INTERACT_WILD_ANIMAL	Interact wild animal	action	any			none
+0x225	INTERACT_MIDDLE_FINGER	Interact middle finger	action	any			mapped
+0x226	EMOTE_ACTION	Emote action	action	any			mapped
+0x227	EMOTE_TAUNT	Emote taunt	action	any			mapped
+0x228	EMOTE_GREET	Emote greet	action	any			mapped
+0x229	EMOTE_COMM	Emote comm	action	any			mapped
+0x22a	EMOTE_DANCE	Emote dance	action	any			mapped
+0x22b	EMOTE_TWIRL_GUN_HOLD	Emote twirl gun hold	action	any			none
+0x22c	EMOTE_TWIRL_GUN_VAR_A	Emote twirl gun var A	action	any			none
+0x22d	EMOTE_TWIRL_GUN_VAR_B	Emote twirl gun var B	action	any			none
+0x22e	EMOTE_TWIRL_GUN_VAR_C	Emote twirl gun var C	action	any			none
+0x22f	EMOTE_TWIRL_GUN_VAR_D	Emote twirl gun var D	action	any			none
+0x230	QUICK_EQUIP_ITEM	Quick equip item	action	any			mapped
+0x233	CURSOR_ACCEPT_DOUBLE_CLICK	Cursor accept double click	menu	menu			unmapped
+0x234	CURSOR_ACCEPT_HOLD	Cursor accept hold	menu	menu			unmapped
+0x235	CURSOR_ACCEPT	Cursor accept	menu	menu			unmapped
+0x236	CURSOR_CANCEL	Cursor cancel	menu	menu			unmapped
+0x237	CURSOR_CANCEL_DOUBLE_CLICK	Cursor cancel double click	menu	menu			unmapped
+0x238	CURSOR_CANCEL_HOLD	Cursor cancel hold	menu	menu			unmapped
+0x239	CURSOR_X	Cursor X	menu	menu			unmapped
+0x23a	CURSOR_Y	Cursor Y	menu	menu			unmapped
+0x23b	CURSOR_SCROLL_UP	Cursor scroll up	menu	menu			unmapped
+0x23c	CURSOR_SCROLL_DOWN	Cursor scroll down	menu	menu			unmapped
+0x23d	CURSOR_SCROLL_CLICK	Cursor scroll click	menu	menu			unmapped
+0x23e	CURSOR_SCROLL_DOUBLE_CLICK	Cursor scroll double click	menu	menu			unmapped
+0x23f	CURSOR_SCROLL_HOLD	Cursor scroll hold	menu	menu			unmapped
+0x240	CURSOR_FORWARD_CLICK	Cursor forward click	menu	menu			unmapped
+0x241	CURSOR_FORWARD_DOUBLE_CLICK	Cursor forward double click	menu	menu			unmapped
+0x242	CURSOR_FORWARD_HOLD	Cursor forward hold	menu	menu			unmapped
+0x243	CURSOR_BACKWARD_CLICK	Cursor backward click	menu	menu			unmapped
+0x244	CURSOR_BACKWARD_DOUBLE_CLICK	Cursor backward double click	menu	menu			unmapped
+0x245	CURSOR_BACKWARD_HOLD	Cursor backward hold	menu	menu			unmapped
+0x246	ENTER_CHEAT_CODE	Enter cheat code	action	any			none
+0x247	MP_TEXT_CHAT_ALL	Multiplayer text chat all	action	any			unmapped
+0x248	MP_TEXT_CHAT_TEAM	Multiplayer text chat team	action	any			none
+0x249	MP_TEXT_CHAT_FRIENDS	Multiplayer text chat friends	action	any			none
+0x24a	MP_TEXT_CHAT_CREW	Multiplayer text chat crew	action	any			none
+0x24b	PUSH_TO_TALK	Push to talk	action	any			unmapped
+0x24c	DROP	Drop	action	any			mapped
+0x24d	PICKUP_CARRIABLE	Pickup carriable	action	any			mapped
+0x24e	PICKUP_CARRIABLE2	Pickup carriable 2	action	any			mapped
+0x24f	PLACE_CARRIABLE_ONTO_PARENT	Place carriable onto parent	action	any			none
+0x250	PICKUP_CARRIABLE_FROM_PARENT	Pickup carriable from parent	action	any			none
+0x251	MERCY_KILL	Mercy kill	action	any			none
+0x252	REVIVE	Revive	action	any			mapped
+0x253	HOGTIE	Hogtie	action	any			none
+0x254	CARRIABLE_SUICIDE	Carriable suicide	action	any			none
+0x255	CARRIABLE_BREAK_FREE	Carriable break free	action	any			none
+0x256	INTERACT_HIT_CARRIABLE	Interact hit carriable	action	any			mapped
+0x257	LOOT	Loot	action	any	Loots a body or container (Y).	ini	mapped
+0x258	LOOT2	Loot 2	action	any			mapped
+0x259	LOOT3	Loot 3	action	any			mapped
+0x25b	LOOT_ALIVE_COMPONENT	Loot alive component	action	any			none
+0x25c	FEED_INTERACT	Feed interact	menu	menu			mapped
+0x25d	SHOP_BUY	Shop buy	menu	menu			mapped
+0x25e	SHOP_SELL	Shop sell	menu	menu			mapped
+0x25f	SHOP_SPECIAL	Shop special	menu	menu			mapped
+0x260	SHOP_BOUNTY	Shop bounty	menu	menu			mapped
+0x261	SHOP_INSPECT	Shop inspect	menu	menu			none
+0x262	SHOP_CHANGE_CURRENCY	Shop change currency	menu	menu			mapped
+0x263	QUICK_USE_ITEM	Quick use item	action	any			mapped
+0x264	QUICK_USE_ITEM_ALT	Quick use item (alt)	action	any			mapped
+0x265	PROMPT_PAGE_NEXT	Prompt page next	action	any	Shows the next page of on-screen prompts (RB).	repo	mapped
+0x266	CONSUMABLE_INFO_CARD	Consumable info card	action	any			mapped
+0x27a	MULTIPLAYER_INFO_PLAYERS	Multiplayer info players	action	any			none
+0x27b	MULTIPLAYER_DEAD_RESPAWN	Multiplayer dead respawn	action	any			none
+0x27c	MULTIPLAYER_DEAD_SWITCH_RESPAWN	Multiplayer dead switch respawn	action	any			none
+0x27d	MULTIPLAYER_RACE_RESPAWN	Multiplayer race respawn	action	any			none
+0x27f	MULTIPLAYER_LEADERBOARD_SCROLL_UD	Multiplayer leaderboard scroll up / down	action	any			none
+0x280	SPORTS_ALTERNATE_ATTACK	Sports (alt) attack	combat	any			mapped
+0x281	SPORTS_DETAIL_SIGHT	Sports detail sight	action	any			mapped
+0x282	SPORTS_LEFT_AXIS_X	Sports left axis X	action	any	A sports activity's left stick left / right.	ini	mapped
+0x283	SPORTS_LEFT_AXIS_Y	Sports left axis Y	action	any	A sports activity's left stick up / down.	ini	mapped
+0x284	SPORTS_RIGHT_AXIS_X	Sports right axis X	action	any			mapped
+0x285	SPORTS_RIGHT_AXIS_Y	Sports right axis Y	action	any			mapped
+0x286	SPORTS_DETAIL_SIGHT_ALT_POS	Sports detail sight (alt) positive	action	any			mapped
+0x287	SPORTS_DETAIL_SIGHT_ALT_NEG	Sports detail sight (alt) negative	action	any			mapped
+0x288	CATCH	Catch	action	any			mapped
+0x289	CATCH_HOLD	Catch hold	action	any			mapped
+0x28a	MINIGAME_QUIT	Minigame quit	minigame	minigame			mapped
+0x28b	MINIGAME_RETRY	Minigame retry	minigame	minigame			mapped
+0x28c	MINIGAME_FISHING_RESET_CAST	Minigame fishing reset cast	minigame	minigame	Fishing: reels in to cast again.	repo	mapped
+0x28d	MINIGAME_FISHING_RELEASE_FISH	Minigame fishing release fish	minigame	minigame			mapped
+0x28e	MINIGAME_FISHING_KEEP_FISH	Minigame fishing keep fish	minigame	minigame			mapped
+0x28f	MINIGAME_FISHING_HOOK	Minigame fishing hook	minigame	minigame	Fishing: casts and sets the hook (RT).	repo	mapped
+0x290	MINIGAME_FISHING_LEFT_AXIS_X	Minigame fishing left axis X	minigame	minigame	Fishing: the left stick's left / right, the A / D "Control" prompt while a hooked fish is reeled in; through @LS_*.	ini	mapped
+0x291	MINIGAME_FISHING_LEFT_AXIS_Y	Minigame fishing left axis Y	minigame	minigame	Fishing: the left stick's up / down.	ini	mapped
+0x292	MINIGAME_FISHING_RIGHT_AXIS_X	Minigame fishing right axis X	minigame	minigame	Fishing: the reel's horizontal right-stick axis, active after the cast and during the catch; the scroll wheel drives it.	repo	mapped
+0x293	MINIGAME_FISHING_RIGHT_AXIS_Y	Minigame fishing right axis Y	minigame	minigame	Fishing: the reel's vertical right-stick axis, active after the cast and during the catch; the scroll wheel drives it.	repo	mapped
+0x294	MINIGAME_FISHING_RIGHT_AXIS_DOWN_ONLY	Minigame fishing right axis down	minigame	minigame	Fishing: the down half of the reel's vertical axis (fishing.rs REEL_DOWN).	repo	mapped
+0x295	MINIGAME_FISHING_LEAN_LEFT	Minigame fishing lean left	minigame	minigame	Fishing: leans the rod left during the fight; the game binds it to LT.	repo	mapped
+0x296	MINIGAME_FISHING_LEAN_RIGHT	Minigame fishing lean right	minigame	minigame	Fishing: leans the rod right during the fight; the game binds it to RT.	repo	mapped
+0x297	MINIGAME_FISHING_QUICK_EQUIP	Minigame fishing quick equip	minigame	minigame			mapped
+0x298	MINIGAME_FISHING_REEL_SPEED_UP	Minigame fishing reel speed up	minigame	minigame			unmapped
+0x299	MINIGAME_FISHING_REEL_SPEED_DOWN	Minigame fishing reel speed down	minigame	minigame			unmapped
+0x29a	MINIGAME_FISHING_REEL_SPEED_AXIS	Minigame fishing reel speed axis	minigame	minigame			unmapped
+0x29b	MINIGAME_FISHING_MANUAL_REEL_IN	Minigame fishing manual reel in	minigame	minigame			mapped
+0x29c	MINIGAME_FISHING_MANUAL_REEL_OUT_MODIFER	Minigame fishing manual reel out modifer	minigame	minigame			mapped
+0x29d	MINIGAME_FISHING_CHANGE_LURE	Minigame fishing change lure	minigame	minigame			mapped
+0x29e	FEED_MESSAGE_ACCEPT	Feed message accept	menu	menu	Accepts a feed message.	repo	mapped
+0x29f	FEED_MESSAGE_BACK	Feed message back	menu	menu			mapped
+0x2a0	FEED_MESSAGE_X	Feed message X	menu	menu			mapped
+0x2a1	FEED_MESSAGE_Y	Feed message Y	menu	menu			mapped
+0x2a2	FEED_MESSAGE_START	Feed message start	menu	menu			mapped
+0x2a3	PC_FREE_LOOK	PC free look	camera	any			unmapped
+0x2a4	FRONTEND_KEYMAPPING_CANCEL	Menu keymapping cancel	menu	menu			none
+0x2a5	ID_2A5	Unnamed 2A5	other	foot	Unknown: in the game's binding table on the pad's Y on foot.	ini	mapped
+0x2a6	ID_2A6	Unnamed 2A6	other	foot	Unknown: in the game's binding table on the pad's A on foot.	ini	mapped
+0x2a7	ID_2A7	Unnamed 2A7	other	foot	Unknown: in the game's binding table on the pad's X on foot.	ini	mapped
+0x2a8	ID_2A8	Unnamed 2A8	other	foot	Unknown: in the game's binding table on the pad's Y on foot.	ini	mapped
+0x2a9	ID_2A9	Unnamed 2A9	other	foot	Unknown: in the game's binding table on the pad's A on foot.	ini	mapped
+0x2aa	ID_2AA	Unnamed 2AA	other	foot	Unknown: in the game's binding table on the pad's A on foot.	ini	mapped
+0x2ab	ID_2AB	Unnamed 2AB	other	foot	Unknown: in the game's binding table on the pad's X on foot.	ini	mapped
+0x2ac	ID_2AC	Unnamed 2AC	other	foot	Unknown: in the game's binding table on the pad's LT on foot.	ini	mapped
+0x2af	ID_2AF	Unnamed 2AF	other	foot	Unknown: in the game's binding table on the pad's View button on foot.	ini	mapped
+0x2b0	ID_2B0	Unnamed 2B0	other	foot	Unknown: in the game's binding table on the pad's A on foot.	ini	mapped
+0x2b1	ID_2B1	Unnamed 2B1	other	foot	Unknown: in the game's binding table on the pad's RT on foot.	ini	mapped
+0x2b2	ID_2B2	Unnamed 2B2	other	foot	Unknown: in the game's binding table on the pad's LT on foot.	ini	mapped
+0x2b3	ID_2B3	Unnamed 2B3	other	foot	Unknown: in the game's binding table on the pad's A on foot.	ini	mapped
+0x2b4	ID_2B4	Unnamed 2B4	other	foot	Unknown: in the game's binding table on the pad's RB on foot.	ini	mapped
+0x2b5	ID_2B5	Unnamed 2B5	other	foot	Unknown: in the game's binding table on the pad's RB on foot.	ini	mapped
+0x2b6	ID_2B6	Unnamed 2B6	other	foot	Unknown: in the game's binding table on the pad's Y on foot.	ini	mapped
+0x2b7	ID_2B7	Unnamed 2B7	other	foot	Unknown: in the game's binding table on the pad's X on foot.	ini	mapped
+0x2b8	ID_2B8	Unnamed 2B8	other	foot	Unknown: in the game's binding table on the pad's Y on foot.	ini	mapped
+0x2b9	SCRIPT_LEFT_AXIS_X	Script left axis X	minigame	script	A script activity's left stick left / right (meditation's left target).	repo	mapped
+0x2ba	SCRIPT_LEFT_AXIS_Y	Script left axis Y	minigame	script	A script activity's left stick up / down (meditation's left target).	repo	mapped
+0x2bb	SCRIPT_RIGHT_AXIS_X	Script right axis X	minigame	script	A script activity's right stick left / right (meditation's right target); the mouse moves it during meditation.	repo	mapped
+0x2bc	SCRIPT_RIGHT_AXIS_Y	Script right axis Y	minigame	script	A script activity's right stick up / down (meditation's right target); the mouse moves it during meditation.	repo	mapped
+0x2bd	SCRIPT_RUP	Script (Y)	minigame	script	The pad's Y as a script activity reads it (the safe cable's reset).	repo	mapped
+0x2be	SCRIPT_RDOWN	Script (A)	minigame	script			mapped
+0x2bf	SCRIPT_RLEFT	Script (X)	minigame	script			mapped
+0x2c0	SCRIPT_RRIGHT	Script (B)	minigame	script	The pad's B as a script activity reads it (the safe cable's exit).	repo	mapped
+0x2c1	SCRIPT_LB	Script LB	minigame	script			mapped
+0x2c2	SCRIPT_RB	Script RB	minigame	script			mapped
+0x2c3	SCRIPT_LT	Script LT	minigame	script	The left trigger as a script activity reads it (gym lifting, safe drill, meditation).	ini	mapped
+0x2c4	SCRIPT_RT	Script RT	minigame	script	The right trigger as a script activity reads it (gym lifting, safe drill, meditation).	ini	mapped
+0x2c5	SCRIPT_LS	Script left stick	minigame	script			mapped
+0x2c6	SCRIPT_RS	Script right stick	minigame	script	The right stick click as a script activity reads it (read by the safe cable).	repo	mapped
+0x2c7	SCRIPT_PAD_UP	Script pad up	minigame	script			mapped
+0x2c8	SCRIPT_PAD_DOWN	Script pad down	minigame	script			mapped
+0x2c9	SCRIPT_PAD_LEFT	Script pad left	minigame	script			mapped
+0x2ca	SCRIPT_PAD_RIGHT	Script pad right	minigame	script			mapped
+0x2cb	SCRIPT_SELECT	Script select	minigame	script			mapped
+0x2cc	SCRIPTED_FLY_UD	Scripted fly up / down	action	any			mapped
+0x2cd	SCRIPTED_FLY_LR	Scripted fly left / right	action	any			mapped
+0x2ce	SCRIPTED_FLY_ZUP	Scripted fly zup	action	any			mapped
+0x2cf	SCRIPTED_FLY_ZDOWN	Scripted fly zdown	action	any			mapped
+0x2d0	OPEN_POCKET_MENU	Open pocket menu	action	any			mapped
+0x2d1	ID_2D1	Unnamed 2D1	other	foot	Unknown: in the game's binding table on the pad's RB on foot.	ini	mapped
+0x2d2	ID_2D2	Unnamed 2D2	other	foot	Unknown: in the game's binding table on the D-pad left on foot; on the left arrow in the default.	ini	mapped
+0x2d3	ID_2D3	Unnamed 2D3	other	foot	Unknown: in the game's binding table on the D-pad right on foot; on the right arrow in the default.	ini	mapped
+0x2d4	DIVE_ASCEND	Dive ascend	move	any			mapped
+0x2d5	DANCE	Dance	action	any	The club dance on the right trigger; while it is held the hands follow the walk keys (GAME_MENU_LEFT_AXIS_Y).	ini	mapped
+0x2d6	DANCE_STRAFE	Dance strafe	action	any			mapped
+0x2d7	DANCE_LOCK_STATE	Dance lock state	action	any			mapped
+0x2d8	DANCE_TOGGLE_INTIMATE	Dance toggle intimate	action	any			mapped
+0x2d9	DANCE_FLOURISH	Dance flourish	action	any			mapped
+0x2da	DANCE_MOVE_A	Dance move A	action	any			mapped
+0x2db	DANCE_MOVE_B	Dance move B	action	any			mapped
+0x2dc	DANCE_MOVE_C	Dance move C	action	any			mapped
+0x2dd	DANCE_MOVE_D	Dance move D	action	any			mapped
+0x2de	DANCE_MOVE_E	Dance move E	action	any			mapped
+0x2df	MINIGAME_PUZZLE_LT	Minigame puzzle LT	minigame	minigame			mapped
+0x2e0	MINIGAME_PUZZLE_RT	Minigame puzzle RT	minigame	minigame			mapped
+0x2e1	MINIGAME_PUZZLE_RB	Minigame puzzle RB	minigame	minigame			mapped
+0x2e2	MINIGAME_PUZZLE_LB	Minigame puzzle LB	minigame	minigame			mapped
+0x2e4	MINIGAME_TOUCH_SWIPE_UP	Minigame touch swipe up	minigame	minigame			mapped
+0x2e5	MINIGAME_TOUCH_SWIPE_DOWN	Minigame touch swipe down	minigame	minigame			mapped
+0x2e6	MINIGAME_USE_PLUNGER	Minigame use plunger	minigame	minigame			mapped
+0x2e7	MINIGAME_USE_WRENCH	Minigame use wrench	minigame	minigame			mapped
+0x2e8	MINIGAME_LEFT_ACTION	Minigame left action	minigame	minigame			mapped
+0x2e9	MINIGAME_RIGHT_ACTION	Minigame right action	minigame	minigame			mapped
+0x2ea	MINIGAME_ARCADE_BEAT_EM_UP_PICKUP	Minigame arcade beat em up pickup	minigame	minigame			mapped
+0x2eb	MINIGAME_ARCADE_BEAT_EM_UP_DROP	Minigame arcade beat em up drop	minigame	minigame			mapped
+0x2ec	MINIGAME_ARCADE_BEAT_EM_UP_DEFEND	Minigame arcade beat em up defend	minigame	minigame			mapped
+0x2ed	MINIGAME_ARCADE_HUNTER_RELOAD	Minigame arcade hunter reload	minigame	minigame			mapped
+0x2ee	MINIGAME_ARCADE_HUNTER_SHOOT	Minigame arcade hunter shoot	minigame	minigame			mapped
+0x2ef	MINIGAME_ARCADE_HUNTER_CROSSHAIR_X	Minigame arcade hunter crosshair X	minigame	minigame			mapped
+0x2f0	MINIGAME_ARCADE_HUNTER_CROSSHAIR_Y	Minigame arcade hunter crosshair Y	minigame	minigame			mapped
+0x2f1	MINIGAME_ARCADE_HUNTER_WEAPON_NEXT	Minigame arcade hunter weapon next	minigame	minigame			mapped
+0x2f2	MINIGAME_ARCADE_HUNTER_WEAPON_PREV	Minigame arcade hunter weapon previous	minigame	minigame			mapped
+0x2f3	MINIGAME_ARCADE_TWINSHOOTER_RELOAD	Minigame arcade twinshooter reload	minigame	minigame			mapped
+0x2f4	MINIGAME_ARCADE_TWINSHOOTER_POWER	Minigame arcade twinshooter power	minigame	minigame			mapped
+0x2f5	MINIGAME_ARCADE_TWINSHOOTER_WEAPON_NEXT	Minigame arcade twinshooter weapon next	minigame	minigame			mapped
+0x2f6	MINIGAME_MOVE_LR	Minigame move left / right	minigame	minigame	Moves an object in a minigame (the on-screen W A S D prompt); the safe cable reads it.	repo	mapped
+0x2f7	MINIGAME_MOVE_UD	Minigame move up / down	minigame	minigame	Moves an object in a minigame; pushes and pulls the safe's camera cable.	repo	mapped
+0x2f8	ACTIVITY_SHOW_SCOREBOARD	Activity show scoreboard	action	any			mapped
+0x2f9	MINIGAME_BARBECUE_FLIP	Minigame barbecue flip	minigame	minigame			mapped
+0x2fa	MINIGAME_BARBECUE_PRESS	Minigame barbecue press	minigame	minigame			mapped
+0x2fb	MINIGAME_BARBECUE_FLOURISH	Minigame barbecue flourish	minigame	minigame			mapped
+0x2fc	MINIGAME_BARBECUE_SERVE	Minigame barbecue serve	minigame	minigame			mapped
+0x2fd	VEHICLE_RESET	Vehicle reset	vehicle	vehicle			mapped
+0x2fe	MINIGAME_POOL_REPOSITION_CUE_BALL_UD	Minigame pool reposition cue ball up / down	minigame	minigame	Pool: moves the cue ball while it is placed, and the point the cue hits while the cue is adjusted.	ini	mapped
+0x2ff	MINIGAME_POOL_REPOSITION_CUE_BALL_LR	Minigame pool reposition cue ball left / right	minigame	minigame	Pool: moves the cue ball while it is placed, and the point the cue hits while the cue is adjusted.	ini	mapped
+0x300	MINIGAME_POOL_SHOOT_UD	Minigame pool shoot up / down	minigame	minigame	Pool: the stick up / down that pulls the cue back and shoots on a pad; no key sends it, its prompt shows the MINIGAME_POOL_SET_POWER key.	repo	mapped
+0x301	MINIGAME_POOL_SET_CUE_BALL_POSITION	Minigame pool set cue ball position	minigame	minigame	Pool: starts placing the cue ball (Space).	repo	mapped
+0x302	MINIGAME_POOL_ADJUST_AIM_LR	Minigame pool adjust aim left / right	minigame	minigame	Pool: turns the cue's aim.	ini	mapped
+0x303	MINIGAME_POOL_RESET_SPIN	Minigame pool reset spin	minigame	minigame	Pool: resets the cue's spin in the shot's view.	repo	mapped
+0x304	MINIGAME_POOL_SET_POWER	Minigame pool set power	minigame	minigame	Pool: pulls the cue back to set the power.	repo	mapped
+0x305	HUD_QUICK_SELECT_RIGHT_AXIS_X	Wheel right axis X	menu	wheel	The weapon / radio wheel's right stick left / right; the mouse moves the pointer.	repo	mapped
+0x306	HUD_QUICK_SELECT_RIGHT_AXIS_Y	Wheel right axis Y	menu	wheel	The wheel's right stick up / down; the mouse moves the pointer, and the wheel steps the radio menu's rail and episode list.	ini	mapped
+0x307	HUD_QUICK_SELECT_NEXT_WHEEL	Wheel next wheel	menu	wheel	Switches the weapon wheel's view (RB).	ini	mapped
+0x308	HUD_QUICK_SELECT_NEXT_ITEM	Wheel next item	menu	wheel	Next weapon or item in the hovered wheel slot (RT).	ini	mapped
+0x309	HUD_QUICK_SELECT_PREV_ITEM	Wheel previous item	menu	wheel	Previous weapon or item in the hovered wheel slot (LT).	ini	mapped
+0x30a	HUD_QUICK_SELECT_QUICK_USE_PRIMARY	Wheel quick use primary	menu	wheel	The wheel's X: pills; On Demand episodes in the radio menu.	ini	mapped
+0x30b	HUD_QUICK_SELECT_QUICK_USE_SECONDARY	Wheel quick use secondary	menu	wheel	The wheel's Y: adrenaline.	ini	mapped
+0x30c	HUD_QUICK_SELECT_QUICK_USE_RDOWN	Wheel quick use (A)	menu	wheel	The wheel's A: equips the hovered item, or turns the radio on / off in the radio menu.	ini	mapped
+0x30d	HUD_QUICK_SELECT_QUICK_USE_RRIGHT	Wheel quick use (B)	menu	wheel			mapped
+0x30e	HUD_QUICK_SELECT_ENTER_MODIFY_MODE	Wheel enter modify mode	menu	wheel	Held on a wheel slot, opens weapon customization.	ini	mapped
+0x30f	HUD_QUICK_SELECT_EXIT_MODIFY_MODE	Wheel exit modify mode	menu	wheel			mapped
+0x310	HUD_QUICK_SELECT_DROP_TARGET	Wheel drop target	menu	wheel			mapped
+0x311	HUD_QUICK_SELECT_DROP_TARGET_LOOT	Wheel drop target loot	menu	wheel			mapped
+0x312	HUD_QUICK_SELECT_CHANGE_AMMO	Wheel change ammo	menu	wheel			mapped
+0x313	HUD_QUICK_SELECT_TOGGLE_FLASHLIGHT	Wheel toggle flashlight	menu	wheel			mapped
+0x314	HUD_QUICK_SELECT_TOGGLE_SUPPRESSOR	Wheel toggle suppressor	menu	wheel	Fits or removes a pistol's suppressor from the wheel.	ini	mapped
+0x315	HUD_QUICK_SELECT_TOGGLE_STATS	Wheel toggle stats	menu	wheel			mapped
+0x316	HUD_QUICK_SELECT_STOW_TARGET	Wheel stow target	menu	wheel			mapped
+0x317	HUD_QUICK_SELECT_TRAY_LEFT	Wheel tray left	menu	wheel			mapped
+0x318	HUD_QUICK_SELECT_TRAY_RIGHT	Wheel tray right	menu	wheel			mapped
+0x319	HUD_QUICK_SELECT_STICK_LEFT	Wheel stick left	menu	wheel			mapped
+0x31a	HUD_QUICK_SELECT_STICK_RIGHT	Wheel stick right	menu	wheel			mapped
+0x31b	HUD_QUICK_SELECT_STICK_UP	Wheel stick up	menu	wheel	The radio menu's stick up: moves the Vehicle / Radio / On Demand rail and the episode list.	ini	mapped
+0x31c	HUD_QUICK_SELECT_STICK_DOWN	Wheel stick down	menu	wheel	The radio menu's stick down: moves the Vehicle / Radio / On Demand rail and the episode list.	ini	mapped
+0x31d	MINIGAME_ACTION	Minigame action	minigame	minigame			mapped
+0x31e	HUD_STATS_PAGE_NEXT	HUD stats page next	camera	any			mapped
+0x31f	HUD_QUICK_SELECT_AUDIO_UP	Wheel audio up	menu	wheel			mapped
+0x320	HUD_QUICK_SELECT_AUDIO_DOWN	Wheel audio down	menu	wheel			mapped
+0x321	HUD_QUICK_SELECT_AUDIO_PLAY_PAUSE	Wheel audio play pause	menu	wheel			mapped
+0x322	BUDDY_WEAPON_HANDOVER	Buddy weapon handover	combat	any			mapped
+0x323	GAME_MENU_LEFT_ALT	Game menu left (alt)	menu	menu			mapped
+0x324	GAME_MENU_RIGHT_ALT	Game menu right (alt)	menu	menu			mapped
+0x325	GAME_MENU_UP_ALT	Game menu up (alt)	menu	menu			mapped
+0x326	GAME_MENU_DOWN_ALT	Game menu down (alt)	menu	menu			mapped
+0x327	MINIGAME_ARCADE_SURVIVOR_SPRINT	Minigame arcade survivor sprint	minigame	minigame			mapped
+0x328	MINIGAME_ARCADE_SURVIVOR_PICKUP	Minigame arcade survivor pickup	minigame	minigame			mapped
+0x329	MINIGAME_ARCADE_SURVIVOR_MEDKIT	Minigame arcade survivor medkit	minigame	minigame			mapped
+0x32a	MINIGAME_ARCADE_PAUSE	Minigame arcade pause	minigame	minigame			mapped
+0x32b	VEH_RADIO_ON_OFF	Vehicle radio on off	vehicle	vehicle			mapped
+0x32c	MINIGAME_ROTATE_LEFT_STICK_X	Minigame rotate left stick X	minigame	minigame	Rotates an object in a minigame with the left stick.	ini	mapped
+0x32d	MINIGAME_ROTATE_LEFT_STICK_Y	Minigame rotate left stick Y	minigame	minigame	Rotates an object in a minigame with the left stick.	ini	mapped
+0x32e	MINIGAME_ROTATE_RIGHT_STICK_X	Minigame rotate right stick X	minigame	minigame			mapped
+0x32f	MINIGAME_ROTATE_RIGHT_STICK_Y	Minigame rotate right stick Y	minigame	minigame			mapped
+0x330	POI_CARD_SWAP	Point of interest card swap	action	any			mapped
+0x331	HUD_CARD_NEXT	HUD card next	camera	any			mapped
+0x332	AMBIENT_INFO_INSPECT	Ambient info inspect	action	any			mapped
+0x333	AMBIENT_INFO_INSPECT_ZOOM	Ambient info inspect zoom	camera	any			mapped
+0x334	MINIGAME_TOPDOWN_AIM_UD	Minigame topdown aim up / down	minigame	minigame			mapped
+0x335	MINIGAME_TOPDOWN_AIM_LR	Minigame topdown aim left / right	minigame	minigame			mapped
+0x336	FRONTEND_MAP_MOVE_UD	Menu map move up / down	menu	menu	Pans the world map up or down.	ini	mapped
+0x337	FRONTEND_MAP_MOVE_LR	Menu map move left / right	menu	menu	Pans the world map left or right.	ini	mapped
+0x338	HUD_QUICK_SELECT_TOGGLE_STATS_ALT	Wheel toggle stats (alt)	menu	wheel			mapped
+0x339	HUD_QUICK_SELECT_AUDIO_VOLUME_DECREASE	Wheel audio volume decrease	menu	wheel			mapped
+0x33a	HUD_QUICK_SELECT_AUDIO_VOLUME_INCREASE	Wheel audio volume increase	menu	wheel			mapped
+0x33b	HUD_QUICK_SELECT_AUDIO_VOLUME_CYCLE	Wheel audio volume cycle	menu	wheel			mapped
+0x33c	HUD_QUICK_SELECT_AUDIO_SELECTION_PREV	Wheel audio selection previous	menu	wheel	Previous station in the radio menu.	ini	mapped
+0x33d	HUD_QUICK_SELECT_AUDIO_SELECTION_NEXT	Wheel audio selection next	menu	wheel	Next station in the radio menu.	ini	mapped
+0x33e	RACE_RESPAWN	Race respawn	action	any			mapped
+0x33f	RACE_QUIT	Race quit	action	any			mapped
+0x340	CONTEXT_ACTION_ALT	Context action (alt)	action	any			mapped
+0x341	LADDER_SLIDE	Ladder slide	action	any			mapped
+0x342	WEAPON_SPECIAL_THREE	Weapon special three	combat	any			mapped
+0x343	WEAPON_HOMING_NEW_TARGET	Weapon homing new target	combat	any			mapped
+0x344	SHOVE	Shove	action	any			mapped
+0x345	SCOPED_DETONATE	Scoped detonate	combat	any			mapped
+0x346	PHONE_NOTIFICATION_ACCEPT	Phone notification accept	action	any	Accepts a phone notification.	repo	mapped
+0x347	PHONE_NOTIFICATION_REJECT	Phone notification reject	action	any			mapped
+0x348	LOCKPICK_SINGLE_STICK_LR	Lockpick single stick left / right	minigame	minigame	A one-ring lock tool's stick, left / right; the mouse sets it.	repo	mapped
+0x349	LOCKPICK_SINGLE_STICK_UD	Lockpick single stick up / down	minigame	minigame	A one-ring lock tool's stick, up / down; the mouse sets it.	repo	mapped
+0x34a	INTERACT_LOCKON_STUDY_BINOCULARS_ALT	Interact lock-on study binoculars (alt)	action	any			mapped
+0x34b	ID_34B	Unnamed 34B	combat	foot	An unnamed LB action next to OPEN_WHEEL_MENU on Tab; the wheel may need it held to stay open.	ini	mapped
+0x34c	MINIGAME_SHAVE	Minigame shave	minigame	minigame			mapped
+0x34d	ROBBERY_INSPECT	Robbery inspect	action	any			mapped
+0x34e	ROBBERY_INSPECT_EXIT	Robbery inspect exit	action	any			mapped
+0x34f	HUD_QUICK_SELECT_AUDIO_TRACK_SKIP	Wheel audio track skip	menu	wheel	Skips to the next track from the radio menu or wheel.	repo	mapped
+0x350	HUD_QUICK_SELECT_AUDIO_TRACK_REVERSE	Wheel audio track reverse	menu	wheel			mapped
+0x351	VEH_INDICATOR_LEFT	Vehicle indicator left	vehicle	vehicle			mapped
+0x352	VEH_INDICATOR_RIGHT	Vehicle indicator right	vehicle	vehicle			mapped
+0x353	VEH_HEADLIGHT_NEXT	Vehicle headlight next	vehicle	vehicle	Steps the headlights (the pad's B tap).	ini	mapped
+0x354	ON_FOOT_NEXT_RADIO	On foot next radio	action	any			mapped
+0x355	ON_FOOT_RADIO_ON_OFF	On foot radio on off	action	any			mapped
+0x356	POI_CYCLE_NEXT	Point of interest cycle next	action	any			mapped
+0x357	POI_CYCLE_PREV	Point of interest cycle previous	action	any			mapped

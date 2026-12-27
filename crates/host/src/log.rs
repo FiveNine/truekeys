@@ -1,6 +1,12 @@
-//! The runtime's log: `truekeys.log` in the game's folder (opened at a first guess, then moved by
-//! [`settle`] once [`crate::sys::exe_dir`] has found the folder), each line stamped with milliseconds since start-up. Lines are formatted into a
-//! fixed buffer (no allocator) and written with one `WriteFile` each.
+//! The runtime's log: `truekeys.log` in the game's folder, each line stamped with milliseconds since
+//! start-up. Lines are formatted into a fixed buffer (no allocator) and written with one `WriteFile`
+//! each.
+//!
+//! File and debugger output wait for `log = on` in truekeys.ini. Until the settings are read
+//! ([`set_enabled`]) lines are kept in memory (the first 8 KiB), then written to the file (on) or
+//! dropped (off, and a `truekeys.log` from an earlier run is deleted). When the runtime stays off
+//! without reading the settings, or panics, it switches the log on itself so the reason is written.
+//! The folder is a first guess ([`open`]) until [`settle`] has the game's.
 
 use core::fmt::Write;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -16,14 +22,16 @@ const CREATE_ALWAYS: u32 = 2;
 const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
 const INVALID: usize = usize::MAX;
 
-/// Lines written before the game folder is known (replayed into the log there): 8 KiB.
-static EARLY: crate::lock::Lock<Early> = crate::lock::Lock::new(Early { b: [0; 8192], n: 0, on: true });
+/// The first lines (written into the file when it is opened): 8 KiB.
+static EARLY: crate::lock::Lock<Early> = crate::lock::Lock::new(Early { b: [0; 8192], n: 0 });
 
 struct Early {
     b: [u8; 8192],
     n: usize,
-    on: bool,
 }
+
+/// Whether truekeys.ini wants the log: 0 not read yet, 1 on, 2 off.
+static WANTED: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 
 fn create(path: *const u16) -> usize {
     let create = win::CREATE_FILE_W.get();
@@ -57,48 +65,99 @@ fn write(h: usize, b: &[u8]) {
     }
 }
 
-/// Moves the log into the game's folder `dir` (with its separator), once that is known: the
-/// early guess may be a folder the host can't write, or not the game's. Lines so far are kept.
-pub fn settle(dir: &[u16]) {
-    let mut path = [0u16; 600];
+/// The path the log goes to (units without the terminating 0, length): the guess, then the
+/// game's folder.
+static PATH: crate::lock::Lock<([u16; 600], usize)> = crate::lock::Lock::new(([0; 600], 0));
+
+/// Sets the log's path to `dir` (with its separator) + `truekeys.log`; false when too long.
+fn set_path(dir: &[u16]) -> bool {
     let name = "truekeys.log";
-    if dir.len() + name.len() + 1 > path.len() {
-        EARLY.lock().on = false;
-        return;
+    if dir.len() + name.len() + 1 > 600 {
+        return false;
     }
-    path[..dir.len()].copy_from_slice(dir);
+    let mut p = PATH.lock();
+    p.0[..dir.len()].copy_from_slice(dir);
     for (i, c) in name.encode_utf16().enumerate() {
-        path[dir.len() + i] = c;
+        p.0[dir.len() + i] = c;
     }
-    path[dir.len() + name.len()] = 0;
-    let same = {
-        let o = OPENED.lock();
-        o.0[..o.1] == path[..dir.len() + name.len()]
-    };
-    let mut early = EARLY.lock();
-    if !same || HANDLE.load(Ordering::Acquire) == INVALID {
-        let h = create(path.as_ptr());
-        if h != INVALID {
-            write(h, &early.b[..early.n]);
-            let old = HANDLE.swap(h, Ordering::AcqRel);
-            let close = win::CLOSE_HANDLE.get();
-            if old != INVALID && close != 0 {
-                // SAFETY: CloseHandle on the handle this module opened.
-                unsafe { core::mem::transmute::<usize, extern "system" fn(usize) -> i32>(close)(old) };
-            }
-        }
-    }
-    early.on = false;
+    p.0[dir.len() + name.len()] = 0;
+    p.1 = dir.len() + name.len();
+    true
 }
 
-/// The path the log was opened at (units, length), to skip reopening it.
-static OPENED: crate::lock::Lock<([u16; 600], usize)> = crate::lock::Lock::new(([0; 600], 0));
+/// Opens the file at the current path (replacing it) with the first lines in it, and closes the
+/// one open before.
+fn reopen() {
+    let path = *PATH.lock();
+    if path.1 == 0 {
+        return;
+    }
+    let h = create(path.0.as_ptr());
+    if h == INVALID {
+        return;
+    }
+    {
+        let early = EARLY.lock();
+        write(h, &early.b[..early.n]);
+    }
+    close(HANDLE.swap(h, Ordering::AcqRel));
+}
 
-/// Opens (replaces) the log at a first guess of the game's folder ([`settle`] moves it).
+fn close(h: usize) {
+    let close = win::CLOSE_HANDLE.get();
+    if h != INVALID && close != 0 {
+        // SAFETY: CloseHandle on a handle this module opened.
+        unsafe { core::mem::transmute::<usize, extern "system" fn(usize) -> i32>(close)(h) };
+    }
+}
+
+/// The game's folder `dir` (with its separator), once known: the first guess may be a folder the
+/// host can't write, or not the game's. An open log moves there.
+pub fn settle(dir: &[u16]) {
+    let same = {
+        let p = PATH.lock();
+        p.1 == dir.len() + "truekeys.log".len() && p.0[..dir.len()] == *dir
+    };
+    if same || !set_path(dir) {
+        return;
+    }
+    if WANTED.load(Ordering::Acquire) == 1 {
+        reopen();
+    }
+}
+
+/// What truekeys.ini says about the log (each time it is read): on opens the file with the lines
+/// so far; off closes it and deletes it, so no truekeys.log is left in the game's folder.
+pub fn set_enabled(on: bool) {
+    let (was, n) = {
+        let mut early = EARLY.lock();
+        let was = WANTED.swap(if on { 1 } else { 2 }, Ordering::AcqRel);
+        if !on {
+            // A later live reload must not replay lines from an earlier session.
+            early.n = 0;
+        }
+        (was, early.n)
+    };
+    if on && was != 1 {
+        reopen();
+        if was == 0 && n != 0 {
+            debug_startup(n);
+        }
+    } else if !on && was != 2 {
+        close(HANDLE.swap(INVALID, Ordering::AcqRel));
+        let path = *PATH.lock();
+        if path.1 != 0 {
+            let _ = crate::sys::delete_file(&crate::sys::WidePath::from_units(&path.0[..path.1]));
+        }
+    }
+}
+
+/// Starts the clock and takes a first guess of the game's folder ([`settle`] moves it); nothing is
+/// written until [`set_enabled`].
 pub fn open() {
     T0.store(win::now_ms(), Ordering::Relaxed);
     let gmfn = win::GET_MODULE_FILE_NAME_W.get();
-    if gmfn == 0 || win::CREATE_FILE_W.get() == 0 {
+    if gmfn == 0 {
         return;
     }
     let mut path = [0u16; 600];
@@ -116,19 +175,7 @@ pub fn open() {
         return;
     }
     let cut = path[..n].iter().rposition(|&c| c == b'\\' as u16 || c == b'/' as u16).map_or(0, |i| i + 1);
-    let name = "truekeys.log";
-    for (i, c) in name.encode_utf16().enumerate() {
-        path[cut + i] = c;
-    }
-    path[cut + name.len()] = 0;
-    let h = create(path.as_ptr());
-    if h != INVALID {
-        let mut o = OPENED.lock();
-        let len = cut + name.len();
-        o.0[..len].copy_from_slice(&path[..len]);
-        o.1 = len;
-        HANDLE.store(h, Ordering::Release);
-    }
+    set_path(&path[..cut]);
 }
 
 struct Buf {
@@ -150,6 +197,9 @@ impl Write for Buf {
 
 /// Writes one line (also to the debugger output, which some hosts show in their log).
 pub fn line(args: core::fmt::Arguments<'_>) {
+    if WANTED.load(Ordering::Acquire) == 2 {
+        return;
+    }
     let mut buf = Buf { b: [0; 512], n: 0 };
     let t = win::now_ms().saturating_sub(T0.load(Ordering::Relaxed));
     let _ = write!(buf, "{:>6}.{:03} ", t / 1000, t % 1000);
@@ -157,21 +207,55 @@ pub fn line(args: core::fmt::Arguments<'_>) {
     let _ = buf.write_str("\n");
     {
         let mut early = EARLY.lock();
-        if early.on {
-            let n = early.n;
-            let take = buf.n.min(early.b.len() - n);
-            early.b[n..n + take].copy_from_slice(&buf.b[..take]);
-            early.n += take;
+        let mode = WANTED.load(Ordering::Acquire);
+        if mode == 2 {
+            return;
+        }
+        let n = early.n;
+        let take = buf.n.min(early.b.len() - n);
+        early.b[n..n + take].copy_from_slice(&buf.b[..take]);
+        early.n += take;
+        if mode == 0 {
+            return;
         }
     }
     write(HANDLE.load(Ordering::Acquire), &buf.b[..buf.n]);
+    debug(&buf.b);
+}
+
+// Only at initial opt-in. Do not call a debugger with the spin lock held.
+#[inline(never)]
+fn debug_startup(n: usize) {
+    let mut snapshot = [0; 8193];
+    snapshot[..n].copy_from_slice(&EARLY.lock().b[..n]);
+    debug(&snapshot);
+}
+
+fn debug(z: &[u8]) {
     let ods = win::OUTPUT_DEBUG_STRING_A.get();
-    if ods != 0 {
-        let mut z = buf;
-        if z.n < z.b.len() {
-            z.b[z.n] = 0;
-        }
+    if ods != 0 && z.last() == Some(&0) {
         // SAFETY: OutputDebugStringA takes a null-terminated string.
-        unsafe { core::mem::transmute::<usize, extern "system" fn(*const u8)>(ods)(z.b.as_ptr()) };
+        unsafe { core::mem::transmute::<usize, extern "system" fn(*const u8)>(ods)(z.as_ptr()) };
+    }
+}
+
+#[cfg(test)]
+mod logging_tests {
+    #[test]
+    fn disabled_logging_does_not_buffer_or_format_messages() {
+        struct MustNotFormat;
+        impl core::fmt::Display for MustNotFormat {
+            fn fmt(&self, _: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                panic!("disabled log formatted a message");
+            }
+        }
+        use core::sync::atomic::Ordering;
+        let previous = super::WANTED.swap(0, Ordering::AcqRel);
+        super::line(format_args!("before the settings"));
+        assert!(super::EARLY.lock().n > 0);
+        super::set_enabled(false);
+        super::line(format_args!("{}", MustNotFormat));
+        assert_eq!(super::EARLY.lock().n, 0);
+        super::WANTED.store(previous, Ordering::Release);
     }
 }

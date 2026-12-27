@@ -8,9 +8,13 @@ static MOVE_FILE_EX_W: Lazy = Lazy::new("kernel32.dll", "MoveFileExW");
 static DELETE_FILE_W: Lazy = Lazy::new("kernel32.dll", "DeleteFileW");
 static FLUSH_FILE_BUFFERS: Lazy = Lazy::new("kernel32.dll", "FlushFileBuffers");
 static GET_ENVIRONMENT_VARIABLE_W: Lazy = Lazy::new("kernel32.dll", "GetEnvironmentVariableW");
+static FIND_FIRST_FILE_W: Lazy = Lazy::new("kernel32.dll", "FindFirstFileW");
+static FIND_NEXT_FILE_W: Lazy = Lazy::new("kernel32.dll", "FindNextFileW");
+static FIND_CLOSE: Lazy = Lazy::new("kernel32.dll", "FindClose");
 
 const GENERIC_WRITE: u32 = 0x4000_0000;
 const FILE_SHARE_READ: u32 = 1;
+const CREATE_NEW: u32 = 1;
 const CREATE_ALWAYS: u32 = 2;
 const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
 const INVALID: usize = usize::MAX;
@@ -94,6 +98,7 @@ pub fn exe_dir() -> Vec<u16> {
 }
 
 static EXE_DIR: crate::lock::Lock<Option<Vec<u16>>> = crate::lock::Lock::new(None);
+static SYS_GET_LAST_ERROR: Lazy = Lazy::new("kernel32.dll", "GetLastError");
 static SYS_GET_MODULE_FILE_NAME_W: Lazy = Lazy::new("kernel32.dll", "GetModuleFileNameW");
 static GET_COMMAND_LINE_W: Lazy = Lazy::new("kernel32.dll", "GetCommandLineW");
 static GET_CURRENT_DIRECTORY_W: Lazy = Lazy::new("kernel32.dll", "GetCurrentDirectoryW");
@@ -108,6 +113,15 @@ fn find_game_dir() -> Vec<u16> {
             cands.push(d);
         }
     };
+    #[cfg(feature = "larp-game-dir")]
+    if let Some(d) = larp_game_dir() {
+        // A recorded path by itself is not an installation. Never make
+        // an empty or stale directory the first fallback for new files.
+        let attr = win::GET_FILE_ATTRIBUTES_EX_W.get();
+        if exists(attr, &d, "truekeys.ini") || exists(attr, &d, "input_icons_truekeys.gfx") {
+            add(d);
+        }
+    }
     let own = own_base();
     for f in [win::GET_MODULE_FILE_NAME_W.get(), SYS_GET_MODULE_FILE_NAME_W.get()] {
         for m in [crate::hooks::game_base(), 0, own] {
@@ -154,6 +168,52 @@ fn find_game_dir() -> Vec<u16> {
     cands.into_iter().next().unwrap_or_default()
 }
 
+/// LMB 0.9.0 direct launch uses the explicit folder, then a UTF-8
+/// record beside the executable. Leave ambiguous paths to ordinary discovery.
+#[cfg(feature = "larp-game-dir")]
+fn larp_game_dir() -> Option<Vec<u16>> {
+    let exe = module_dir(SYS_GET_MODULE_FILE_NAME_W.get(), 0);
+    larp_folder(env_var("LARP_GAME_DIR"), |name| {
+        if exe.is_empty() || !exists(win::GET_FILE_ATTRIBUTES_EX_W.get(), &exe, name) {
+            return None;
+        }
+        Some(read_file(&WidePath::join(&[&exe], name), 128 * 1024).unwrap_or_default())
+    })
+}
+
+#[cfg(any(feature = "larp-game-dir", test))]
+fn larp_folder(env: Option<Vec<u16>>, mut record: impl FnMut(&str) -> Option<Vec<u8>>) -> Option<Vec<u16>> {
+    let mut dir = match env.filter(|s| !s.is_empty()) {
+        Some(dir) => dir,
+        None => {
+            let bytes = record("larp-game-dir.txt").or_else(|| record("native-vi-game-dir.txt"))?;
+            core::str::from_utf8(&bytes).ok()?.trim_end_matches(['\r', '\n']).encode_utf16().collect()
+        }
+    };
+    let sep = |u| u == b'\\' as u16 || u == b'/' as u16;
+    if dir.len() < 3 || !u8::try_from(dir[0]).ok()?.is_ascii_alphabetic()
+        || dir[1] != b':' as u16 || !sep(dir[2]) || dir.contains(&0) {
+        return None;
+    }
+    if !sep(*dir.last()?) { dir.push(b'\\' as u16); }
+    Some(dir)
+}
+
+#[cfg(test)]
+#[test]
+fn lmb_paths_require_an_absolute_drive_and_follow_host_precedence() {
+    let wide = |s: &str| s.encode_utf16().collect::<Vec<_>>();
+    assert_eq!(larp_folder(Some(wide(r"D:\Games")), |_| panic!()), Some(wide("D:\\Games\\")));
+    assert_eq!(larp_folder(None, |name| {
+        assert_eq!(name, "larp-game-dir.txt");
+        Some("E:\\游戏\r\n".as_bytes().to_vec())
+    }), Some(wide("E:\\游戏\\")));
+    assert_eq!(larp_folder(None, |name| (name == "native-vi-game-dir.txt").then(|| b"E:/Data/".to_vec())), Some(wide("E:/Data/")));
+    for bad in [b"".as_slice(), b"relative", b"C:relative", b"C:/game\0wrong", b"C:/game\xff"] {
+        assert!(larp_folder(None, |_| Some(bad.to_vec())).is_none());
+    }
+}
+
 trait WideEq {
     fn eq_ignore_ascii_case_w(&self, o: &[u16]) -> bool;
 }
@@ -172,8 +232,17 @@ fn dir_of(p: &[u16]) -> Vec<u16> {
     }
 }
 
+/// The path of the process's exe (the host's, not the game's), from the system. Empty if unknown.
+pub fn process_exe() -> Vec<u16> {
+    module_path(SYS_GET_MODULE_FILE_NAME_W.get(), 0)
+}
+
 /// The folder of module `m` (0 = the process) through the `GetModuleFileNameW` at `f`.
 fn module_dir(f: usize, m: usize) -> Vec<u16> {
+    dir_of(&module_path(f, m))
+}
+
+fn module_path(f: usize, m: usize) -> Vec<u16> {
     if f == 0 {
         return Vec::new();
     }
@@ -183,7 +252,7 @@ fn module_dir(f: usize, m: usize) -> Vec<u16> {
     if n == 0 || n >= buf.len() {
         return Vec::new();
     }
-    dir_of(&buf[..n])
+    buf[..n].to_vec()
 }
 
 /// The base of the image holding this code (the stand-in DLL, or the game for a patched exe).
@@ -280,6 +349,10 @@ pub struct File(usize);
 impl File {
     /// Creates (or truncates) the file.
     pub fn create(path: &WidePath) -> Option<File> {
+        Self::open_for_write(path, CREATE_ALWAYS)
+    }
+
+    fn open_for_write(path: &WidePath, disposition: u32) -> Option<File> {
         let f = win::CREATE_FILE_W.get();
         if f == 0 {
             return None;
@@ -291,12 +364,12 @@ impl File {
                 GENERIC_WRITE,
                 FILE_SHARE_READ,
                 0,
-                CREATE_ALWAYS,
+                disposition,
                 FILE_ATTRIBUTE_NORMAL,
                 0,
             )
         };
-        (h != INVALID && h != 0).then_some(File(h))
+        (h != INVALID && h != 0).then(|| File(h))
     }
 
     /// Writes all of `data`.
@@ -372,6 +445,36 @@ pub fn read_file(path: &WidePath, max: usize) -> Option<Vec<u8>> {
     crate::fs::read_path(path.as_ptr(), max)
 }
 
+/// For user-owned settings. Never truncate the target on a failed rename.
+/// None means create only, including when the first read could not establish
+/// whether a file exists. The comparison narrows races but is not a lock.
+pub fn write_file_checked(path: &WidePath, previous: Option<&[u8]>, data: &[u8]) -> bool {
+    let mv = MOVE_FILE_EX_W.get();
+    if mv == 0 {
+        return false;
+    }
+    let tmp = path.with_suffix(".truekeys-runtime-tmp");
+    let Some(mut file) = File::open_for_write(&tmp, CREATE_NEW) else {
+        return false;
+    };
+    let written = file.write(data);
+    file.flush();
+    drop(file);
+    let matches = written && read_file(&tmp, data.len()).as_deref() == Some(data)
+        && previous.is_none_or(|old| read_file(path, old.len()).as_deref() == Some(old));
+    // MOVEFILE_WRITE_THROUGH, plus MOVEFILE_REPLACE_EXISTING only for a file
+    // that we successfully read and rechecked.
+    let flags = if previous.is_some() { 8 | 1 } else { 8 };
+    // SAFETY: MoveFileExW's documented signature. Both paths are NUL terminated.
+    if matches && unsafe {
+        core::mem::transmute::<usize, extern "system" fn(*const u16, *const u16, u32) -> i32>(mv)(tmp.as_ptr(), path.as_ptr(), flags)
+    } != 0 {
+        return true;
+    }
+    delete_file(&tmp);
+    false
+}
+
 /// Writes `data` to a temporary file and moves it over `path` (else writes `path` directly).
 pub fn write_file_atomic(path: &WidePath, data: &[u8]) -> bool {
     let tmp = path.with_suffix(".tmp");
@@ -398,6 +501,44 @@ pub fn write_file_atomic(path: &WidePath, data: &[u8]) -> bool {
     })
 }
 
+/// Deletes the file; false when it couldn't.
+pub fn delete_file(path: &WidePath) -> bool {
+    let del = DELETE_FILE_W.get();
+    // SAFETY: DeleteFileW(path).
+    del != 0 && unsafe { core::mem::transmute::<usize, extern "system" fn(*const u16) -> i32>(del)(path.as_ptr()) } != 0
+}
+
+/// The names of the files in `dir` (with its separator) that match `pattern` (`*` / `?`).
+pub fn file_names(dir: &[u16], pattern: &str) -> Vec<alloc::string::String> {
+    let (first, next, close) = (FIND_FIRST_FILE_W.get(), FIND_NEXT_FILE_W.get(), FIND_CLOSE.get());
+    let mut out = Vec::new();
+    if first == 0 || next == 0 || close == 0 {
+        return out;
+    }
+    let path = WidePath::join(&[dir], pattern);
+    // WIN32_FIND_DATAW: attributes at 0, cFileName (260 units) at 44; 592 bytes.
+    let mut data = [0u8; 592];
+    // SAFETY: FindFirstFileW(pattern, &data), FindNextFileW(handle, &data), FindClose(handle).
+    unsafe {
+        let h = core::mem::transmute::<usize, extern "system" fn(*const u16, *mut u8) -> usize>(first)(path.as_ptr(), data.as_mut_ptr());
+        if h == INVALID || h == 0 {
+            return out;
+        }
+        loop {
+            const DIRECTORY: u32 = 0x10;
+            if u32::from_le_bytes([data[0], data[1], data[2], data[3]]) & DIRECTORY == 0 {
+                let units: Vec<u16> = data[44..44 + 520].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+                out.push(alloc::string::String::from_utf16_lossy(&units));
+            }
+            if core::mem::transmute::<usize, extern "system" fn(usize, *mut u8) -> i32>(next)(h, data.as_mut_ptr()) == 0 {
+                break;
+            }
+        }
+        core::mem::transmute::<usize, extern "system" fn(usize) -> i32>(close)(h);
+    }
+    out
+}
+
 /// GetFileAttributesExW's data: attributes, creation, access, write time, size (36 bytes).
 fn attributes_ex(path: &WidePath) -> Option<[u8; 36]> {
     let f = win::GET_FILE_ATTRIBUTES_EX_W.get();
@@ -408,6 +549,28 @@ fn attributes_ex(path: &WidePath) -> Option<[u8; 36]> {
     // SAFETY: GetFileAttributesExW(path, GetFileExInfoStandard, &data).
     let ok = unsafe { core::mem::transmute::<usize, extern "system" fn(*const u16, u32, *mut u8) -> i32>(f)(path.as_ptr(), 0, data.as_mut_ptr()) };
     (ok != 0).then_some(data)
+}
+
+/// Resolve a host settings path only through the system's file APIs. Only a
+/// definite file/path-not-found permits trying a lower-priority location.
+pub fn regular_file(path: &WidePath) -> Option<bool> {
+    let (attr, error) = (win::GET_FILE_ATTRIBUTES_EX_W.get(), SYS_GET_LAST_ERROR.get());
+    if attr == 0 || error == 0 || !win::system_files() {
+        return None;
+    }
+    let mut data = [0u8; 36];
+    // SAFETY: GetFileAttributesExW(path, GetFileExInfoStandard, &data) and
+    // GetLastError() immediately after the failed call, on this thread.
+    unsafe {
+        let get = core::mem::transmute::<usize, extern "system" fn(*const u16, u32, *mut u8) -> i32>(attr);
+        let last = core::mem::transmute::<usize, extern "system" fn() -> u32>(error);
+        if get(path.as_ptr(), 0, data.as_mut_ptr()) == 0 {
+            return matches!(last(), 2 | 3).then_some(false);
+        }
+    }
+    let flags = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+    // FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT
+    (flags & (0x10 | 0x400) == 0).then_some(true)
 }
 
 /// The file's attributes (`None` when it doesn't exist).
@@ -426,6 +589,8 @@ pub fn file_stamp(path: &WidePath) -> Option<(u64, u64)> {
 #[derive(Clone, Copy, Debug)]
 pub struct Region {
     pub base: usize,
+    /// AllocationBase: for a MEM_IMAGE region, the owning module.
+    pub allocation_base: usize,
     pub size: usize,
     pub committed: bool,
     pub protect: u32,
@@ -458,7 +623,7 @@ pub fn query(addr: usize) -> Option<Region> {
     }
     let u64_at = |o: usize| u64::from_le_bytes(m[o..o + 8].try_into().unwrap()) as usize;
     let u32_at = |o: usize| u32::from_le_bytes(m[o..o + 4].try_into().unwrap());
-    Some(Region { base: u64_at(0), size: u64_at(24), committed: u32_at(32) == 0x1000, protect: u32_at(36), kind: u32_at(40) })
+    Some(Region { base: u64_at(0), allocation_base: u64_at(8), size: u64_at(24), committed: u32_at(32) == 0x1000, protect: u32_at(36), kind: u32_at(40) })
 }
 
 /// Whether the memory at `addr` can be read.

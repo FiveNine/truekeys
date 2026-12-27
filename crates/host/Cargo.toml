@@ -7,6 +7,8 @@ license.workspace = true
 publish.workspace = true
 
 [features]
+# Only the standalone LMB plugin may prefer the host game directory.
+larp-game-dir = []
 # Test builds only: every hook goes through a jump stub in the game image, as when the DLL is
 # loaded out of a call's reach (hook.rs reach).
 force-stubs = []

@@ -24,23 +24,36 @@ const STICK_ICONS: [u32; 18] = [12, 13, 14, 15, 17, 18, 19, 20, 58, 21, 22, 23, 
 /// The library's left-stick pictures with Z Q S D on them (tools/build_icon_library.py ZQSD_BASE):
 /// the game's numbers hold W A S D ones.
 pub const ZQSD_BASE: u32 = 5000;
+/// Multi-direction left-stick pictures for the US Dvorak walk keys (comma, A, O, E).
+pub const DVORAK_BASE: u32 = 6000;
 /// The left-stick icons with walk keys on them: one way (up, down, left, right), then several.
 const WALK_STICKS: [u32; 9] = [12, 13, 14, 15, 17, 18, 19, 20, 58];
 /// The walk keys (up, down, left, right) the library has stick pictures for: the game's numbers
 /// show W A S D, ZQSD_BASE + the number Z Q S D (AZERTY: keys follow the label).
 const WASD: [Option<u16>; 4] = [Some(0x57), Some(0x53), Some(0x41), Some(0x44)];
+const DVORAK: [Option<u16>; 4] = [Some(0xBC), Some(0x4F), Some(0x41), Some(0x45)];
 const ZQSD: [Option<u16>; 4] = [Some(0x5A), Some(0x53), Some(0x51), Some(0x44)];
+
+/// Older libraries have no Dvorak symbols. Require each full exported class name.
+pub fn has_dvorak_sticks(lib: &[u8]) -> bool {
+    WALK_STICKS[4..].iter().all(|n| {
+        let class = alloc::format!("platform_xbsx.input_icons.Main_Button_{}\0", DVORAK_BASE + n);
+        lib.windows(class.len()).any(|w| w == class.as_bytes())
+    })
+}
 
 /// The picture for a left-stick icon while the keyboard is in use, from the player's walk keys
 /// (`Config::walk_keys`): W A S D keep the game's number, Z Q S D get the library's Z Q S D
 /// pictures (when it has them). Any other walk keys: a one-way icon gets that key's keycap; the
-/// icons for several ways keep W A S D (no picture for those keys).
-pub fn walk_stick_icon(icon: u32, walk: [Option<u16>; 4], keycaps: &[u16], zqsd_pictures: bool) -> u32 {
+/// icons for several ways use the Dvorak art for comma A O E, otherwise keep W A S D.
+pub fn walk_stick_icon(icon: u32, walk: [Option<u16>; 4], keycaps: &[u16], zqsd_pictures: bool, dvorak_pictures: bool) -> u32 {
     let Some(at) = WALK_STICKS.iter().position(|&n| n == icon) else { return icon };
     if walk == WASD {
         icon
     } else if walk == ZQSD && zqsd_pictures {
         ZQSD_BASE + icon
+    } else if at >= 4 && walk == DVORAK && dvorak_pictures {
+        DVORAK_BASE + icon
     } else if at < 4 {
         walk[at].and_then(|key| keycaps.iter().position(|&c| c == key)).map_or(icon, |i| KEYCAP_BASE + i as u32)
     } else {
@@ -138,7 +151,7 @@ pub fn primary(state: &str, button: &str) -> &'static [&'static str] {
         ("vehicle", "LS_DOWN") => &["VEH_MOVE_DOWN_ONLY"],
         ("vehicle", "LS_LEFT") => &["VEH_MOVE_LEFT_ONLY", "VEH_CAR_TURN_LEFT_ONLY"],
         ("vehicle", "LS_RIGHT") => &["VEH_MOVE_RIGHT_ONLY", "VEH_CAR_TURN_RIGHT_ONLY"],
-        ("bicycle", "A") => &["VEH_PUSHBIKE_SPRINT"],
+        ("bicycle", "A") => &["VEH_PUSHBIKE_SPRINT", "VEH_PUSHBIKE_SPRINT_ALT"],
         ("bicycle", "B") => &["VEH_PUSHBIKE_JUMP"],
         ("bicycle", "Y") => &["VEH_EXIT"],
         ("bicycle", "LT") => &["VEH_PUSHBIKE_FRONT_BRAKE", "VEH_PUSHBIKE_REAR_BRAKE"],
@@ -243,6 +256,25 @@ pub fn key_for_action(cfg: &Config, state: &str, action: &str) -> Option<u16> {
         }
     }
     let native = cfg.keybind.iter().find(|(n, _)| n == action).map(|&(_, k)| k)?;
+    // The tractor tutorial labels the action COVER, but the car reads
+    // VEH_CAR_ATTACK. Never advertise the radio key as the attack key.
+    // Leave explicit COVER bindings and other states alone.
+    if state == "car" && action == "COVER" {
+        let chain = cfg.chain(state, false);
+        let radio = cfg.lookup(&chain, native).is_some_and(|targets| {
+            targets.iter().any(|t| matches!(&t.what, What::Layer(layer) if layer == "radio"))
+        });
+        if radio {
+            if let Some(key) = key_for_action(cfg, state, "VEH_CAR_ATTACK") {
+                // A custom layer may have replaced the native attack key too.
+                if key != native && cfg.lookup(&chain, key).is_none_or(|targets| {
+                    targets.iter().any(|t| matches!(&t.what, What::Action(n, _, v) if n == "VEH_CAR_ATTACK" && *v > 0.0))
+                }) {
+                    return Some(key);
+                }
+            }
+        }
+    }
     // The observation sequence keeps the passenger state. Mirror the
     // conditional wheel route for its zoom prompts, without relabelling
     // regular passenger controls or the player's custom wheel bindings.
@@ -278,9 +310,9 @@ pub fn axis_keys(cfg: &Config, state: &str, action: &str) -> Option<[u16; 2]> {
 }
 
 /// Axes whose prompt names both keys (the stash's left / right, the claw vehicle's "MOVE ARM"
-/// up / down: ID_132, next to VEH_ARTICULATED_ARM_*), rather than keeping the stick picture.
+/// up / down: VEH_ARTICULATED_ARM_MOVE_UD, once ID_132), rather than keeping the stick picture.
 pub fn is_paired_axis(action: &str) -> bool {
-    matches!(action, "GAME_MENU_LEFT_AXIS_X" | "ID_132")
+    matches!(action, "GAME_MENU_LEFT_AXIS_X" | "VEH_ARTICULATED_ARM_MOVE_UD")
 }
 
 /// The shop's previous / next tab keys: [menu]'s previous-tab key (Q) and the [native] key of
@@ -353,14 +385,20 @@ pub fn key_for_action_anywhere(cfg: &Config, action: &str) -> Option<u16> {
         .find_map(|state| key_for_action(cfg, state, action))
 }
 
+/// Look up a resolved host key in the library's fixed order.
+pub fn keycap(cfg: &Config, keycaps: &[u16], key: u16) -> Option<u32> {
+    let label = cfg.prompt_key(key);
+    keycaps.iter().position(|&c| c == label).map(|i| KEYCAP_BASE + i as u32)
+}
+
 /// (Xbox icon number, keycap icon number) for every button with a key in `state`.
 /// `keycaps` lists the key code of keycap i (glyphs.bin order).
 pub fn icon_map(cfg: &Config, state: &str, keycaps: &[u16]) -> Vec<(u32, u32)> {
     let mut out = Vec::new();
     for &(n, pad, name) in BUTTONS {
         if let Some(k) = key_for(cfg, state, pad, name) {
-            if let Some(i) = keycaps.iter().position(|&c| c == k) {
-                out.push((n, KEYCAP_BASE + i as u32));
+            if let Some(icon) = keycap(cfg, keycaps, k) {
+                out.push((n, icon));
             }
         }
     }
@@ -373,24 +411,25 @@ pub fn is_script_trigger(action: &str) -> bool {
 }
 
 /// The action whose key a pool prompt shows instead of `action`'s. The cue is pulled back with a
-/// button (MINIGAME_POOL_SET_POWER) or, on a pad, the left stick down too: ID_300 in the ring,
+/// button (MINIGAME_POOL_SET_POWER) or, on a pad, the left stick down too: MINIGAME_POOL_SHOOT_UD
+/// (once ID_300) in the ring,
 /// MOVE_DOWN_ONLY in the help line. No key sends that one, so both show the button's key.
 pub fn pool_pull_action(action: &str, near_table: bool) -> Option<&'static str> {
-    (action == "ID_300" || (near_table && action == "MOVE_DOWN_ONLY")).then_some("MINIGAME_POOL_SET_POWER")
+    (action == "MINIGAME_POOL_SHOOT_UD" || (near_table && action == "MOVE_DOWN_ONLY")).then_some("MINIGAME_POOL_SET_POWER")
 }
 
 /// The two axes of the pool table's "adjust cue" (the mouse: pool.rs in the controls). Placing the
 /// ball is the same two, but its prompt asks for INPUTGROUP_MOVE.
 pub fn is_pool_cue_axis(action: &str) -> bool {
-    matches!(action, "ID_2FE" | "ID_2FF")
+    matches!(action, "MINIGAME_POOL_REPOSITION_CUE_BALL_UD" | "MINIGAME_POOL_REPOSITION_CUE_BALL_LR")
 }
 
 /// The fishing reel prompt names one or both of its right-stick axes.
 pub fn fishing_reel_hint(token: &str) -> bool {
     let is_axis = |name: &str| {
         let name = name.trim().trim_matches('~');
-        name.eq_ignore_ascii_case("INPUTHC_0x4fd4e558") // ID_292, horizontal
-            || name.eq_ignore_ascii_case("INPUTHC_0x95f2f193") // ID_293, vertical
+        name.eq_ignore_ascii_case("INPUTHC_0x4fd4e558") // MINIGAME_FISHING_RIGHT_AXIS_X (once ID_292), horizontal
+            || name.eq_ignore_ascii_case("INPUTHC_0x95f2f193") // MINIGAME_FISHING_RIGHT_AXIS_Y (once ID_293), vertical
     };
     let token = token.split('|').next().unwrap_or("");
     match token.split_once(',') {
@@ -423,26 +462,89 @@ mod tests {
         let qwerty = Config::parse(include_str!("../../../config/truekeys.ini")).0;
         let wasd = qwerty.walk_keys();
         for n in WALK_STICKS {
-            assert_eq!(walk_stick_icon(n, wasd, &keycaps, true), n, "{n}");
+            assert_eq!(walk_stick_icon(n, wasd, &keycaps, true, true), n, "{n}");
         }
         // AZERTY: walking on Z Q S D.
         let azerty = Config::parse("[foot]\nZ = MOVE_UP_ONLY\nQ = MOVE_LR*-1\nS = MOVE_DOWN_ONLY\nD = MOVE_LR\n").0;
         let zqsd = azerty.walk_keys();
         assert_eq!(zqsd, ZQSD);
         for n in WALK_STICKS {
-            assert_eq!(walk_stick_icon(n, zqsd, &keycaps, true), ZQSD_BASE + n, "{n}");
+            assert_eq!(walk_stick_icon(n, zqsd, &keycaps, true, true), ZQSD_BASE + n, "{n}");
         }
         // An older library without the Z Q S D pictures: the one-way icons get the keycaps.
-        assert_eq!(walk_stick_icon(12, zqsd, &keycaps, false), cap(0x5A));
-        assert_eq!(walk_stick_icon(14, zqsd, &keycaps, false), cap(0x51));
+        assert_eq!(walk_stick_icon(12, zqsd, &keycaps, false, false), cap(0x5A));
+        assert_eq!(walk_stick_icon(14, zqsd, &keycaps, false, false), cap(0x51));
         // Other walk keys (E S D F): one-way icons get those keycaps, the rest stay.
         let esdf = [Some(0x45), Some(0x44), Some(0x53), Some(0x46)];
-        assert_eq!([12, 13, 14, 15].map(|n| walk_stick_icon(n, esdf, &keycaps, true)), [cap(0x45), cap(0x44), cap(0x53), cap(0x46)]);
-        assert_eq!(walk_stick_icon(17, esdf, &keycaps, true), 17);
+        assert_eq!([12, 13, 14, 15].map(|n| walk_stick_icon(n, esdf, &keycaps, true, true)), [cap(0x45), cap(0x44), cap(0x53), cap(0x46)]);
+        assert_eq!(walk_stick_icon(17, esdf, &keycaps, true, true), 17);
         // Not a left-stick icon with keys on it: unchanged.
         for icon in [26, 30, 1004, 2000] {
-            assert_eq!(walk_stick_icon(icon, zqsd, &keycaps, true), icon);
+            assert_eq!(walk_stick_icon(icon, zqsd, &keycaps, true, true), icon);
         }
+    }
+
+    #[test]
+    fn dvorak_sticks_require_all_five_export_names() {
+        let mut exports = Vec::new();
+        for n in [6017, 6018, 6019, 6020, 60580, 6058] {
+            assert!(!has_dvorak_sticks(&exports));
+            exports.extend_from_slice(alloc::format!("platform_xbsx.input_icons.Main_Button_{n}\0").as_bytes());
+        }
+        assert!(has_dvorak_sticks(&exports));
+    }
+
+    #[test]
+    fn dvorak_multi_direction_prompts_follow_the_actual_walk_keys() {
+        let (cfg, notes) = Config::parse("[foot]\nComma = MOVE_UP_ONLY\nO = MOVE_DOWN_ONLY\nA = MOVE_LR*-1\nE = MOVE_LR\n");
+        assert!(notes.is_empty(), "{notes:?}");
+        let walk = cfg.walk_keys();
+        let caps = [0xBC, 0x4F, 0x41, 0x45];
+        assert_eq!(walk, caps.map(Some));
+        for icon in [17, 18, 19, 20, 58] {
+            assert_eq!(walk_stick_icon(icon, walk, &caps, false, true), DVORAK_BASE + icon);
+            assert_eq!(walk_stick_icon(icon, walk, &caps, true, false), icon);
+        }
+        for (i, icon) in [12, 13, 14, 15].into_iter().enumerate() {
+            assert_eq!(walk_stick_icon(icon, walk, &caps, true, true), KEYCAP_BASE + i as u32);
+        }
+        for icon in [21, 30, 1004, 2000] {
+            assert_eq!(walk_stick_icon(icon, walk, &caps, true, true), icon);
+        }
+    }
+
+    #[test]
+    fn car_cover_hint_follows_the_attack_key_when_radio_owns_the_foot_key() {
+        let ini = include_str!("../../../config/truekeys.ini");
+        let (cfg, notes) = Config::parse(ini);
+        assert!(notes.is_empty());
+        let hint = |c: &Config, state: &str| key_for_action(c, state, "COVER");
+        assert_eq!(hint(&cfg, "car"), key_code("Mouse1"));
+        for other in ["foot", "passenger", "heli", "plane", "motorbike", "menu"] {
+            assert_eq!(hint(&cfg, other), key_code("Q"), "{other}");
+        }
+        let alternate = ini.replacen("Mouse1 = VEH_ATTACK VEH_CAR_ATTACK", "Mouse4 = VEH_ATTACK VEH_CAR_ATTACK", 1);
+        assert_eq!(hint(&Config::parse(&alternate).0, "car"), key_code("Mouse4"));
+        let car = |action: &str| {
+            let ini = ini.replacen("[car : vehicle]", &alloc::format!("[car : vehicle]\n{action}"), 1);
+            let (cfg, notes) = Config::parse(&ini);
+            assert!(notes.is_empty(), "{notes:?}");
+            hint(&cfg, "car")
+        };
+        assert_eq!(car("P = VEH_CAR_ATTACK"), key_code("P"));
+        assert_eq!(car("T = COVER"), key_code("T"));
+        assert_eq!(car("Q ="), key_code("Q"));
+        assert_eq!(car("Q = VEH_HORN"), key_code("Q"));
+        assert_eq!(car("Mouse1 = VEH_HORN"), key_code("Q"));
+    }
+
+    #[test]
+    fn grate_prompt_follows_remapped_foot_groups() {
+        let ini = include_str!("../../../config/truekeys.ini");
+        let stock = Config::parse(ini).0;
+        assert_eq!(axis_keys(&stock, "foot", "MOVE_LR"), Some([0x41, 0x44]));
+        let custom = ini.replacen("A = @LS_LEFT ", "J = @LS_LEFT ", 1).replacen("D = @LS_RIGHT ", "L = @LS_RIGHT ", 1);
+        assert_eq!(axis_keys(&Config::parse(&custom).0, "foot", "MOVE_LR"), Some([0x4A, 0x4C]));
     }
 
     #[test]
@@ -461,22 +563,22 @@ mod tests {
     #[test]
     fn claw_arm_prompt_shows_the_numpad_keys() {
         let (c, _) = Config::parse(include_str!("../../../config/truekeys.ini"));
-        assert!(is_paired_axis("ID_132"));
-        assert_eq!(axis_keys(&c, "car", "ID_132"), Some([key_code("Num8").unwrap(), key_code("Num5").unwrap()]));
+        assert!(is_paired_axis("VEH_ARTICULATED_ARM_MOVE_UD"));
+        assert_eq!(axis_keys(&c, "car", "VEH_ARTICULATED_ARM_MOVE_UD"), Some([key_code("Num8").unwrap(), key_code("Num5").unwrap()]));
     }
 
     #[test]
     fn pulling_the_cue_back_shows_the_button() {
         let (c, _) = Config::parse(include_str!("../../../config/truekeys.ini"));
-        for (asked, near) in [("ID_300", false), ("ID_300", true), ("MOVE_DOWN_ONLY", true)] {
+        for (asked, near) in [("MINIGAME_POOL_SHOOT_UD", false), ("MINIGAME_POOL_SHOOT_UD", true), ("MOVE_DOWN_ONLY", true)] {
             let action = pool_pull_action(asked, near).expect("a pool prompt");
             assert_eq!(key_for_action(&c, "foot", action), key_code("Mouse1"), "{asked}");
         }
         assert_eq!(pool_pull_action("MOVE_DOWN_ONLY", false), None);
         assert_eq!(pool_pull_action("MOVE_UP_ONLY", true), None);
-        // Nothing sends ID_300: if a key ever does, its prompts should show that key.
-        assert_eq!(key_for_action_anywhere(&c, "ID_300"), None);
-        assert!(is_pool_cue_axis("ID_2FE") && is_pool_cue_axis("ID_2FF") && !is_pool_cue_axis("ID_300"));
+        // Nothing sends MINIGAME_POOL_SHOOT_UD: if a key ever does, its prompts should show that key.
+        assert_eq!(key_for_action_anywhere(&c, "MINIGAME_POOL_SHOOT_UD"), None);
+        assert!(is_pool_cue_axis("MINIGAME_POOL_REPOSITION_CUE_BALL_UD") && is_pool_cue_axis("MINIGAME_POOL_REPOSITION_CUE_BALL_LR") && !is_pool_cue_axis("MINIGAME_POOL_SHOOT_UD"));
     }
 
     #[test]
@@ -491,6 +593,22 @@ mod tests {
 
     use crate::config::key_code;
 
+
+    #[test]
+    fn bicycle_sprint_prompt_follows_its_own_key() {
+        let caps = ["LShift", "I", "Num8", "K"].map(|name| key_code(name).unwrap());
+        let sprint = |text: &str| {
+            let (cfg, notes) = Config::parse(text);
+            assert!(notes.is_empty(), "{notes:?}");
+            icon_map(&cfg, "bicycle", &caps).into_iter().find(|&(id, _)| id == 30).map(|(_, key)| key)
+        };
+        assert_eq!(sprint(include_str!("../../../config/truekeys.ini")), Some(KEYCAP_BASE));
+        let split = "[native]\nLShift = SPRINT\nI = VEH_PUSHBIKE_SPRINT_ALT\n";
+        assert_eq!(sprint(split), Some(KEYCAP_BASE + 1));
+        assert_eq!(sprint(&split.replace("I =", "Num8 =")), Some(KEYCAP_BASE + 2));
+        assert_eq!(sprint(&format!("{split}K = VEH_PUSHBIKE_SPRINT\n")), Some(KEYCAP_BASE + 3));
+        assert_eq!(sprint("[native]\nLShift = SPRINT\n"), None);
+    }
 
     #[test]
     fn default_bindings_give_pc_keys_per_state() {

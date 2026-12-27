@@ -103,6 +103,9 @@ const SAME_INPUT: &[(&str, &str)] = &[("GAME_MENU_RIGHT_AXIS_Y", "HUD_QUICK_SELE
 fn group_icon(text: &str) -> Option<u32> {
     let name = text.trim_start_matches('~');
     let name = &name[..name.find(['~', '|', ',']).unwrap_or(name.len())];
+    if name.eq_ignore_ascii_case("INPUTHC_0xf5139d55") {
+        truekeys_controls::runtime::note_photo_hint();
+    }
     let icon = GROUP_ICONS.iter().find(|(t, _)| t.eq_ignore_ascii_case(name)).map(|&(_, i)| i)?;
     Some(if icon == ARROWS_UD_ICON { style_switch_icon(truekeys_controls::runtime::wheel_open()) } else { icon })
 }
@@ -133,6 +136,7 @@ struct State {
     cfg: Config,
     ini_stamp: u64,
     state: &'static str,
+    on_map: bool,
     keycaps: Vec<u16>,
     /// (Xbox icon number, keycap icon number) for `state`.
     map: Vec<(u32, u32)>,
@@ -143,6 +147,34 @@ struct State {
     caps: alloc::collections::BTreeMap<(String, &'static str), Option<u32>>,
     /// Tokens logged once.
     logged_tokens: Vec<String>,
+}
+
+impl State {
+    fn keycap(&self, key: u16) -> Option<u32> {
+        icons::keycap(&self.cfg, &self.keycaps, key)
+    }
+
+    /// The revving ring has key + wheel art for W and Z only. A different key keeps its own cap.
+    fn throttle_icon(&self, cap: u32, zqsd: bool) -> u32 {
+        let label = cap.checked_sub(icons::KEYCAP_BASE).and_then(|i| self.keycaps.get(i as usize).copied());
+        let Some(key) = label else { return cap };
+        if Some(key) != icons::wheel_level_key(&self.cfg, self.state).map(|k| self.cfg.prompt_key(k)) {
+            return cap;
+        }
+        match key {
+            0x57 => W_SCROLL_ICON,
+            0x5A if zqsd => Z_SCROLL_ICON,
+            _ => cap,
+        }
+    }
+
+    fn replace_settings(&mut self, stamp: u64, cfg: Config) {
+        self.ini_stamp = stamp;
+        self.cfg = cfg;
+        // The same action and state can have a different key, or no key,
+        // after a reload. Drop both hits and misses from the old layout.
+        self.caps.clear();
+    }
 }
 
 static STATE: Lock<Option<State>> = Lock::new(None);
@@ -212,21 +244,24 @@ fn refresh(st: &mut State) {
     let stamp = fs::stamp(INI);
     let mut changed = false;
     if stamp != st.ini_stamp {
-        st.ini_stamp = stamp;
         if let Some(bytes) = fs::read(INI, 1 << 20) {
-            let (cfg, notes) = Config::parse(&String::from_utf8_lossy(&bytes));
+            let (cfg, notes) = Config::parse_for_host(&String::from_utf8_lossy(&bytes), truekeys_host::native::on());
+            // truekeys.log only with `log = on` (the run log follows the same setting).
+            log::set_enabled(cfg.log || cfg.log_reads);
             log::line(format_args!("settings: {INI} read ({} problem lines)", notes.len()));
-            st.cfg = cfg;
-            set_walk_stick_icons(st);
+            st.replace_settings(stamp, cfg);
             changed = true;
         }
     }
     let base = game_base();
     // SAFETY: the supported image; the reads the controls make every frame.
     let state = unsafe { player_state(base, &st.cfg) };
-    if state != st.state || changed {
+    let on_map = state == "menu" && truekeys_controls::runtime::layer_on("map");
+    if state != st.state || st.on_map != on_map || changed {
         st.state = state;
+        st.on_map = on_map;
         st.map = icons::icon_map(&st.cfg, state, &st.keycaps);
+        set_walk_stick_icons(st);
         if !st.logged_states.contains(&state) {
             st.logged_states.push(state);
             let mut line = String::new();
@@ -321,6 +356,7 @@ pub unsafe fn install(base: usize) {
         cfg: Config::parse("").0,
         ini_stamp: 0,
         state: "menu",
+        on_map: false,
         keycaps: keycap_codes(),
         map: Vec::new(),
         url: None,
@@ -338,13 +374,13 @@ pub unsafe fn install(base: usize) {
             PAD_PICTURES.store(lib.windows(class.len()).any(|w| w == class.as_bytes()), Ordering::Relaxed);
             let class = alloc::format!("Main_Button_{}", icons::ZQSD_BASE + 12);
             ZQSD_PICTURES.store(lib.windows(class.len()).any(|w| w == class.as_bytes()), Ordering::Relaxed);
+            DVORAK_PICTURES.store(icons::has_dvorak_sticks(lib), Ordering::Relaxed);
             log::line(format_args!("library: {LIBRARY} loaded ({} bytes), {} keycaps", lib.len(), st.keycaps.len()));
         }
         Some(_) => log::line(format_args!("library: {LIBRARY} is not a movie; the game's is used")),
         None => log::line(format_args!("library: no {LIBRARY}; the game's is used")),
     }
     refresh(&mut st);
-    set_walk_stick_icons(&st);
     *STATE.lock() = Some(st);
     let a = hook::redirect(base, UI_FIND_CALL, UI_FIND, ui_find as *const () as usize);
     let b = hook::redirect(base, ICON_LIST_CALL, ICON_LIST, icon_list as *const () as usize);
@@ -464,7 +500,7 @@ fn atm_amount_icons() -> Option<[u32; 2]> {
         ("GAME_MENU_INCREASE_AMOUNT", remapped[1], walk[1]),
     ].map(|(action, moved, replacement)| {
         let key = if moved { Some(replacement) } else { key_now(st, action) }?;
-        st.keycaps.iter().position(|&code| code == key).map(|i| icons::KEYCAP_BASE + i as u32)
+        st.keycap(key)
     });
     Some([left?, right?])
 }
@@ -487,14 +523,15 @@ fn key_now(st: &State, action: &str) -> Option<u16> {
 }
 
 /// Axes whose prompt shows both keys side by side (negative, then positive): the stash's
-/// horizontal axis and the claw's arm.
+/// horizontal axis, the claw arm and the grate cutter.
 fn stash_axis_icons(st: &State, action: &str) -> Option<[u32; 2]> {
-    if !icons::is_paired_axis(action) {
+    if st.state == "foot" && action == "MOVE_LR" {
+        truekeys_controls::runtime::note_grate_prompt(action);
+    } else if !icons::is_paired_axis(action) {
         return None;
     }
     let [left, right] = icons::axis_keys(&st.cfg, st.state, action)?;
-    let icon = |key| st.keycaps.iter().position(|&code| code == key).map(|i| icons::KEYCAP_BASE + i as u32);
-    Some([icon(left)?, icon(right)?])
+    Some([st.keycap(left)?, st.keycap(right)?])
 }
 
 /// A picture for a token naming several actions (`INPUTHC_0x..,INPUTHC_0x..`) pressed together,
@@ -527,21 +564,46 @@ static PAD_PICTURES: core::sync::atomic::AtomicBool = core::sync::atomic::Atomic
 
 /// The library loaded has the Z Q S D stick pictures and Z + wheel (icons::ZQSD_BASE, EXTRA 2010).
 static ZQSD_PICTURES: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// The loaded library includes all five Dvorak combinations.
+static DVORAK_PICTURES: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 /// What each left-stick icon with keys on it shows for the player's walk keys (icons::walk_sticks
-/// order; 0: the game's number), worked out when the settings are read.
+/// order; 0: the game's number), refreshed with the button map.
 static WALK_STICK_ICONS: [AtomicU32; 9] = [const { AtomicU32::new(0) }; 9];
 
-fn set_walk_stick_icons(st: &State) {
-    let walk = st.cfg.walk_keys();
+/// Menus have their own native navigation keys. Use the same keys as their
+/// one-way prompts. On the world map the controls pan with the walk keys instead.
+fn stick_keys(st: &mut State) -> [Option<u16>; 4] {
+    // Like the button map below, stick pictures use the labels on the keys.
+    let walk = if st.on_map { st.cfg.map_pan_keys() } else { st.cfg.walk_keys() };
+    let mut keys = walk.map(|key| key.map(|k| st.cfg.prompt_key(k)));
+    if st.state != "menu" {
+        return keys;
+    }
+    for (button, icon) in &mut st.map {
+        let Some(i) = icons::walk_sticks()[..4].iter().position(|n| n == button) else { continue };
+        if st.on_map {
+            if let Some(index) = keys[i].and_then(|key| st.keycaps.iter().position(|&k| k == key)) {
+                *icon = icons::KEYCAP_BASE + index as u32;
+            }
+        } else if let Some(&key) = icon.checked_sub(icons::KEYCAP_BASE).and_then(|idx| st.keycaps.get(idx as usize)) {
+            keys[i] = Some(key);
+        }
+    }
+    keys
+}
+
+fn set_walk_stick_icons(st: &mut State) {
+    let walk = stick_keys(st);
     let zqsd = ZQSD_PICTURES.load(Ordering::Relaxed);
+    let dvorak = DVORAK_PICTURES.load(Ordering::Relaxed);
     for (slot, n) in WALK_STICK_ICONS.iter().zip(icons::walk_sticks()) {
-        let to = icons::walk_stick_icon(n, walk, &st.keycaps, zqsd);
+        let to = icons::walk_stick_icon(n, walk, &st.keycaps, zqsd, dvorak);
         slot.store(if to == n { 0 } else { to }, Ordering::Relaxed);
     }
 }
 
 /// The picture for a game icon number while the keyboard is in use: a left-stick icon shows the
-/// player's walk keys (W A S D in the library, Z Q S D on AZERTY).
+/// player's walk keys, including the combined AZERTY and Dvorak pictures.
 fn kbm_icon(icon: u32) -> u32 {
     icons::walk_sticks()
         .iter()
@@ -574,6 +636,12 @@ fn pad_icon(icon: u32) -> u32 {
 
 /// The keycap icon for `action` in the current state (None: no key, or no keycap for it).
 fn keycap_for(st: &mut State, action: &str, token: &str) -> Option<u32> {
+    if st.state == "foot" && action == "ATTACK" {
+        truekeys_controls::runtime::note_grate_prompt(action);
+    }
+    if st.state == "foot" && !token.contains(',') {
+        truekeys_controls::runtime::note_door_hint(action);
+    }
     if icons::fishing_reel_hint(token) {
         log_once("fishing reel hint", format_args!("keycaps: fishing reel {token} -> scroll icon {SCROLL_ICON}"));
         return Some(SCROLL_ICON);
@@ -585,12 +653,12 @@ fn keycap_for(st: &mut State, action: &str, token: &str) -> Option<u32> {
     if let Some(shown) = icons::pool_pull_action(action, near_table) {
         let key = key_now(st, shown)?;
         log_once(&alloc::format!("pool {action}"), format_args!("keycaps: pool prompt {token} ({action}) -> {}", crate::config::key_name(key)));
-        return st.keycaps.iter().position(|&c| c == key).map(|i| icons::KEYCAP_BASE + i as u32);
+        return st.keycap(key);
     }
 
     if matches!(action, "VEH_ACCELERATE" | "VEH_CAR_ACCELERATE") {
         if let Some(key) = truekeys_controls::runtime::shop_throttle_key() {
-            return st.keycaps.iter().position(|&vk| vk == key).map(|i| icons::KEYCAP_BASE + i as u32);
+            return st.keycap(key);
         }
     }
     let state = st.state;
@@ -611,7 +679,7 @@ fn keycap_for(st: &mut State, action: &str, token: &str) -> Option<u32> {
         return if key == crate::config::WHEEL_UP || key == crate::config::WHEEL_DOWN {
             Some(SCROLL_ICON)
         } else {
-            st.keycaps.iter().position(|&c| c == key).map(|i| icons::KEYCAP_BASE + i as u32)
+            st.keycap(key)
         };
     }
     if let Some(icon) = combined_icon(st, token) {
@@ -619,7 +687,7 @@ fn keycap_for(st: &mut State, action: &str, token: &str) -> Option<u32> {
     }
     let (tabs, _) = truekeys_controls::runtime::shop_hints();
     if let Some(key) = icons::shop_hint_key(action, tabs, icons::shop_tab_keys(&st.cfg)) {
-        return st.keycaps.iter().position(|&c| c == key).map(|i| icons::KEYCAP_BASE + i as u32);
+        return st.keycap(key);
     }
     if let Some(&c) = st.caps.get(&(String::from(action), state)) {
         return c;
@@ -627,7 +695,7 @@ fn keycap_for(st: &mut State, action: &str, token: &str) -> Option<u32> {
     // A key for the action in this state; else in any state (a minigame can take the player's
     // controls while its prompt is up: the rev ring asks for the car's accelerate in "foot").
     let key = icons::key_for_action(&st.cfg, state, action).or_else(|| icons::key_for_action_anywhere(&st.cfg, action));
-    let cap = key.and_then(|k| st.keycaps.iter().position(|&c| c == k)).map(|i| icons::KEYCAP_BASE + i as u32);
+    let cap = key.and_then(|k| st.keycap(k));
     if st.caps.len() > 2000 {
         st.caps.clear();
     }
@@ -677,9 +745,15 @@ unsafe fn icon_resolve_keys(this: usize, token: *const u8, list: *mut u32) -> u8
     if icons::is_script_trigger(&action) {
         truekeys_controls::runtime::note_trigger_hint();
     }
+    // The prompt builder may run before the first widget update. Do not
+    // count a size query from icon_source_keys or an unrelated gauge.
     let count_at = list.cast::<u8>().add(0x18).cast::<u32>();
     let kind_at = list.cast::<u8>().add(0x1C).cast::<u32>();
     let count = (count_at.read() as usize).min(6);
+    if truekeys_controls::runtime::watch_interactions() {
+        let ring = count > 1 && (1..count).all(|i| list.add(i).read() == list.read());
+        truekeys_controls::runtime::note_interaction_icons(&text, ring);
+    }
     let cap = {
         let Some(mut guard) = STATE.try_lock() else { return r };
         let Some(st) = guard.as_mut() else { return r };
@@ -741,18 +815,9 @@ unsafe extern "system" fn button_icon(input: u32, a: u8, b: u8) -> i32 {
     if st.url.is_none() {
         return id;
     }
-    let Some(&(_, mut to)) = st.map.iter().find(|(from, _)| *from == id as u32) else { return kbm_icon(id as u32) as i32 };
+    let Some(&(_, to)) = st.map.iter().find(|(from, _)| *from == id as u32) else { return kbm_icon(id as u32) as i32 };
     let state = st.state;
-    // The throttle key (W, whose wheel sets the level; Z on AZERTY): "W + wheel" on the prompts
-    // built here (the revving ring). The library has that picture for those two keys.
-    let key = to.checked_sub(icons::KEYCAP_BASE).and_then(|i| st.keycaps.get(i as usize).copied());
-    if key.is_some() && key == icons::wheel_level_key(&st.cfg, state) {
-        match key {
-            Some(0x57) => to = W_SCROLL_ICON,
-            Some(0x5A) if ZQSD_PICTURES.load(Ordering::Relaxed) => to = Z_SCROLL_ICON,
-            _ => {}
-        }
-    }
+    let to = st.throttle_icon(to, ZQSD_PICTURES.load(Ordering::Relaxed));
     drop(guard);
     // How often prompts are built here (once, or every frame while shown): the first calls, timed.
     static CALLS: AtomicU32 = AtomicU32::new(0);
@@ -1041,6 +1106,10 @@ fn refresh_confirmation_hint(widget: usize, token: &str, fingerprint: u64, now: 
     true
 }
 
+fn visible_hint(flags: u32, visible: u8, icons: i32) -> bool {
+    visible == 1 && flags & 0x400 == 0 && icons > 0
+}
+
 unsafe extern "system" fn hint_pre_update(w: usize, b: usize) -> u64 {
     let base = game_base();
     let orig: unsafe extern "system" fn(usize, usize) -> u64 = core::mem::transmute(base + HINT_PRE_UPDATE as usize);
@@ -1051,6 +1120,24 @@ unsafe extern "system" fn hint_pre_update(w: usize, b: usize) -> u64 {
     // Widget: token C string at +0x160, flags +0x14C, icon count +0x1C8.
     let flags = (w as *const u8).add(0x14C).cast::<u32>().read_unaligned();
     let count = (w as *const u8).add(0x1C8).cast::<i32>().read_unaligned();
+    // At this call site the widget may still have zero icons. Remember
+    // candidates now, then validate the finished widget at input time.
+    let visibility = (w as *const u8).add(0x148).cast::<u32>().read_unaligned();
+    let enabled = (w as *const u8).add(0x155).read();
+    let token = (w as *const u8).add(0x160).cast::<usize>().read_unaligned();
+    if token >= 0x10000 {
+        let mut bytes = [0; 48];
+        if truekeys_host::os::read_memory(token, &mut bytes) {
+            let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+            if let Ok(text) = core::str::from_utf8(&bytes[..end]) {
+                let vtable = (w as *const usize).read_unaligned();
+                truekeys_controls::runtime::remember_interaction_widget(w, vtable, text);
+                if visible_hint(visibility, enabled, count) && truekeys_controls::runtime::watch_interactions() {
+                    truekeys_controls::runtime::note_interaction_hint(text);
+                }
+            }
+        }
+    }
     let now = win::now_ms();
     let last = CONFIRM_HINTS_LAST_ACTIVE.load(Ordering::Relaxed);
     let atm = truekeys_controls::runtime::atm_hints();
@@ -1107,6 +1194,106 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pengvin_yz_prompts_follow_the_host_and_reload_without_rebinding() {
+        let stock = include_str!("../../../config/truekeys.ini");
+        let on = alloc::format!("{stock}\n[options]\npengvin_swap_yz_prompts = on\n");
+        let mut st = State {
+            cfg: Config::default(), state: "foot", on_map: false, keycaps: keycap_codes(), ini_stamp: 0,
+            url: None, map: Vec::new(), logged_states: Vec::new(), caps: Default::default(), logged_tokens: Vec::new(),
+        };
+        for (text, pengvin, radar, menu) in [(stock, true, 1025, 1024), (&on, true, 1024, 1025), (&on, false, 1025, 1024)] {
+            let (cfg, notes) = Config::parse_for_host(text, pengvin);
+            assert!(notes.is_empty(), "{notes:?}");
+            st.replace_settings(st.ini_stamp + 1, cfg);
+            for (state, action, key, button, cap) in [("foot", "SELECT_RADAR_MODE", 0x5A, 5, radar), ("menu", "FRONTEND_Y", 0x59, 33, menu)] {
+                st.state = state;
+                st.map = icons::icon_map(&st.cfg, state, &st.keycaps);
+                assert_eq!(icons::key_for_action(&st.cfg, state, action), Some(key));
+                assert!(st.map.contains(&(button, cap)));
+                assert_eq!(keycap_for(&mut st, action, action), Some(cap));
+                assert_eq!(icons::walk_stick_icon(17, stick_keys(&mut st), &st.keycaps, true, true), 17);
+            }
+        }
+    }
+
+    #[test]
+    fn pengvin_yz_labels_apply_once_to_pairs_sticks_and_wheel() {
+        let (cfg, notes) = Config::parse_for_host(
+            "[options]\npengvin_swap_yz_prompts = on\n[foot]\nY = MOVE_UP_ONLY GAME_MENU_LEFT_AXIS_X*-1\n\
+             Z = GAME_MENU_LEFT_AXIS_X\nS = MOVE_DOWN_ONLY\nQ = MOVE_LR*-1\nD = MOVE_LR\n\
+             [car : -]\nY = layer:level\n[boat : -]\nZ = layer:level\n[level]\nWheelUp = level:+0.05\n\
+             [native]\nZ = FRONTEND_NAV_UP\n[menu : -]\n[map]\n", true,
+        );
+        assert!(notes.is_empty(), "{notes:?}");
+        let mut st = State {
+            cfg, state: "foot", on_map: false, keycaps: keycap_codes(), ini_stamp: 0,
+            url: None, map: Vec::new(), logged_states: Vec::new(), caps: Default::default(), logged_tokens: Vec::new(),
+        };
+        assert_eq!(stash_axis_icons(&st, "GAME_MENU_LEFT_AXIS_X"), Some([1025, 1024]));
+        assert_eq!(st.cfg.walk_keys()[0], Some(0x59));
+        for (state, map, up) in [("foot", false, 0x5A), ("menu", false, 0x59), ("menu", true, 0x5A)] {
+            st.state = state;
+            st.on_map = map;
+            st.map = icons::icon_map(&st.cfg, state, &st.keycaps);
+            let walk = stick_keys(&mut st);
+            assert_eq!(walk[0], Some(up));
+            if up == 0x5A {
+                assert_eq!(icons::walk_stick_icon(17, walk, &st.keycaps, true, true), 5017);
+            } else {
+                assert_eq!(icons::walk_stick_icon(12, walk, &st.keycaps, true, true), 1024);
+            }
+        }
+        st.state = "car";
+        assert_eq!(st.throttle_icon(1025, true), Z_SCROLL_ICON);
+        assert_eq!(st.throttle_icon(1025, false), 1025);
+        st.state = "boat";
+        assert_eq!(st.throttle_icon(1024, true), 1024);
+        assert_eq!(st.throttle_icon(1025, true), 1025);
+    }
+
+    #[test]
+    fn reloading_bindings_invalidates_cached_keys_and_misses_in_every_state() {
+        let mut st = State {
+            cfg: Config::parse("[foot]\nJ = JUMP\n[car : -]\nG = JUMP\n").0,
+            ini_stamp: 1,
+            state: "foot",
+            on_map: false,
+            keycaps: keycap_codes(),
+            map: Vec::new(),
+            url: None,
+            logged_states: Vec::new(),
+            caps: Default::default(),
+            logged_tokens: Vec::new(),
+        };
+        let shown = |s: &mut State, action: &str| {
+            let id = keycap_for(s, action, &alloc::format!("INPUT_{action}"))?;
+            s.keycaps.get((id - icons::KEYCAP_BASE) as usize).copied()
+        };
+        let key = crate::config::key_code;
+        assert_eq!(shown(&mut st, "JUMP"), key("J"));
+        assert_eq!(shown(&mut st, "COVER"), None);
+        st.state = "car";
+        assert_eq!(shown(&mut st, "JUMP"), key("G"));
+        st.replace_settings(2, Config::parse("[foot]\nK = JUMP\nR = COVER\n[car : -]\nH = JUMP\n").0);
+        assert_eq!(shown(&mut st, "JUMP"), key("H"));
+        st.state = "foot";
+        assert_eq!(shown(&mut st, "JUMP"), key("K"));
+        assert_eq!(shown(&mut st, "COVER"), key("R"));
+        st.replace_settings(3, Config::parse("[foot]\nK =\n").0);
+        assert_eq!(shown(&mut st, "JUMP"), None);
+        assert_eq!(shown(&mut st, "COVER"), None);
+    }
+
+    #[test]
+    fn only_a_populated_visible_hint_refreshes_the_click_context() {
+        assert!(visible_hint(0, 1, 1));
+        assert!(!visible_hint(0x400, 1, 1));
+        assert!(!visible_hint(0, 0, 1));
+        assert!(!visible_hint(0, 1, 0));
+        assert!(!visible_hint(0, 1, -1));
+    }
+
+    #[test]
     fn the_snap_guns_actions_by_hash() {
         // The names match the game's hashes (Jenkins one-at-a-time of the lower-case name).
         let hash = |name: &str| {
@@ -1123,6 +1310,34 @@ mod tests {
             let h = action_hash(id).unwrap();
             assert_eq!(h, hash(&alloc::format!("INPUT_{name}")));
             assert_eq!(action_by_hash(h).as_deref(), Some(name));
+        }
+    }
+
+    #[test]
+    fn menu_directions_and_map_pan_can_use_different_keys() {
+        let (cfg, notes) = Config::parse(
+            "[native]\nW = FRONTEND_NAV_UP\nS = FRONTEND_NAV_DOWN\nA = FRONTEND_NAV_LEFT\nD = FRONTEND_NAV_RIGHT\n\
+             [foot]\nComma = MOVE_UD*-1\nO = MOVE_UD\nA = MOVE_LR*-1\nE = MOVE_LR\n[menu : -]\n[map]\n",
+        );
+        assert!(notes.is_empty(), "{notes:?}");
+        let mut st = State {
+            cfg, state: "menu", on_map: false, keycaps: keycap_codes(), ini_stamp: 0,
+            url: None, map: Vec::new(), logged_states: Vec::new(), caps: Default::default(), logged_tokens: Vec::new(),
+        };
+        let walk = [0xBC, 0x4F, 0x41, 0x45].map(Some);
+        let menu = [0x57, 0x53, 0x41, 0x44].map(Some);
+        for (state, on_map, expected) in [("foot", false, walk), ("menu", false, menu), ("menu", true, walk), ("menu", false, menu)] {
+            st.state = state;
+            st.on_map = on_map;
+            st.map = icons::icon_map(&st.cfg, state, &st.keycaps);
+            let keys = stick_keys(&mut st);
+            assert_eq!(keys, expected, "{state} map={on_map}");
+            for (i, icon) in [12, 13, 14, 15].into_iter().enumerate() {
+                if let Some(&(_, cap)) = st.map.iter().find(|&&(from, _)| from == icon) {
+                    assert_eq!(Some(st.keycaps[(cap - icons::KEYCAP_BASE) as usize]), keys[i]);
+                }
+            }
+            assert_eq!(icons::walk_stick_icon(17, keys, &st.keycaps, true, true), if keys == walk { 6017 } else { 17 });
         }
     }
 
