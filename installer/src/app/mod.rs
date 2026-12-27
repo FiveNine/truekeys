@@ -9,5 +9,8 @@ pub mod engine;
 pub mod files;
 pub mod game;
 pub mod hotkeys;
+#[allow(dead_code)]
+#[path = "../../../crates/controls/src/live_frame.rs"]
+pub(crate) mod live_frame;
 pub mod profiles;
 pub mod share;
