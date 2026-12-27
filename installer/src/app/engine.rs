@@ -419,6 +419,39 @@ mod tests {
     }
 
     #[test]
+    fn an_old_preset_can_change_a_native_binding_without_editing_native_lines() {
+        let (d, mut req) = setup("legacy-source");
+        let path = req.folder.join("truekeys.ini");
+        let old = "[options]\nkeybind = COVER:H\n[native]\nJ = JUMP\n";
+        let next = old.replace("COVER:H", "COVER:K");
+        std::fs::write(&path, old).unwrap();
+        req.preset = true;
+        req.text = next.clone();
+        req.running = true;
+        let out = apply(&req);
+        assert!(out.error.is_none() && !out.changed);
+        assert_eq!(out.staged.as_ref(), Some(&next));
+        assert!(out.native_added.is_empty() && out.native_removed.is_empty());
+        assert_eq!(out.describe(), (binding_wait("Bindings"), true));
+        assert_eq!(read_checked(&path).unwrap(), old);
+        assert!(backups::list(&req.backups_dir).is_empty());
+
+        req.expected = Some(crate::hash::bytes(old.as_bytes()).unwrap());
+        req.running = false;
+        std::fs::write(&path, format!("{old}# external edit\n")).unwrap();
+        assert!(apply(&req).error.is_some());
+        assert_eq!(read_checked(&path).unwrap(), format!("{old}# external edit\n"));
+        std::fs::write(&path, old).unwrap();
+        let done = apply(&req);
+        assert!(done.error.is_none() && done.changed && done.staged.is_none());
+        assert_eq!(read_checked(&path).unwrap(), next);
+        let backup = backups::list(&req.backups_dir);
+        assert_eq!(backup.len(), 1);
+        assert_eq!(read_checked(&backup[0].path).unwrap(), old);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn a_preset_cannot_swap_a_live_primary_key_and_its_combo_partner() {
         let (d, mut req) = setup("native-order");
         let path = req.folder.join("truekeys.ini");
