@@ -124,6 +124,16 @@ pub fn apply(req: &Request) -> Outcome {
         }
     }
     let plan = swap::plan_swap(current.as_deref(), target, req.running);
+    // The old native block can be larger than the new one. Never install
+    // a temporary live file that the editor cannot read back or back up.
+    if plan.write.len() > super::files::MAX_BYTES || target.len() > super::files::MAX_BYTES {
+        out.error = Some("file exceeds 4 MiB".into());
+        return out;
+    }
+    if plan.staged.as_ref().is_some_and(|text| text.trim().is_empty()) {
+        out.error = Some(tr("The waiting bindings are damaged or belong to another folder.").into());
+        return out;
+    }
     out.staged = plan.staged.clone();
     (out.native_added, out.native_removed) = plan.diff.clone();
     out.changed = current.as_deref() != Some(plan.write.as_str());

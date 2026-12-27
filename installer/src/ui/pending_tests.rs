@@ -286,3 +286,42 @@ fn an_external_edit_during_a_sharing_violation_is_not_overwritten_on_retry() {
     assert!(!temp.exists());
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn pending_headers_leave_room_for_a_full_ini_but_not_an_oversized_live_merge() {
+    let (root, a, _, mut s) = fixture("limit");
+    let mut full = A.to_owned() + "#";
+    full.push_str(&"x".repeat((4 << 20) - full.len()));
+    fs::write(a.join(crate::core::INI), &full).unwrap();
+    let target = full.replace("Space", "Enter");
+    s.apply(target.clone(), "first", None);
+    finish(&mut s);
+    assert!(s.pending().is_some_and(|t| t == target));
+    // Swapping the old five-byte name back into this valid draft would
+    // produce a live file four bytes too large for the editor to read.
+    let short_key = full.replace("Space", "F") + "xxxx";
+    s.apply(short_key, "second", None);
+    finish(&mut s);
+    assert!(s.last_outcome.as_ref().unwrap().error.is_some());
+    assert!(s.pending().is_some_and(|t| t == target));
+    assert!(read(&a) == full);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn neither_an_empty_edit_nor_a_valid_save_can_replace_a_damaged_record() {
+    let (root, a, _, mut s) = fixture("damaged");
+    queue(&mut s, A_NEXT);
+    let path = s.data_dir.join("pending.ini");
+    let record = fs::read_to_string(&path).unwrap();
+    for replacement in ["", "[native]\nH = JUMP\n"] {
+        let torn = record.strip_suffix(A_NEXT).unwrap();
+        fs::write(&path, torn).unwrap();
+        s.apply(replacement.into(), "Bindings", None);
+        finish(&mut s);
+        assert!(s.last_outcome.as_ref().unwrap().error.is_some());
+        assert_eq!(fs::read_to_string(&path).unwrap(), torn);
+        assert_eq!(read(&a), A);
+    }
+    fs::remove_dir_all(root).unwrap();
+}

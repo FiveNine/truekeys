@@ -6,6 +6,7 @@ use super::{engine::{self, Outcome, Request}, files};
 use crate::{hash, i18n::tr};
 use std::{fs, io, path::{Path, PathBuf}};
 
+const HEADER_LIMIT: usize = 4096;
 const TAG: &str = "# truekeys pending v1\t";
 
 pub struct Pending {
@@ -21,7 +22,7 @@ impl Pending {
 }
 
 fn read(path: &Path) -> io::Result<Option<String>> {
-    match files::read_checked(path) {
+    match files::read_checked_limit(path, files::MAX_BYTES + HEADER_LIMIT) {
         Ok(text) => Ok(Some(text)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
@@ -29,7 +30,7 @@ fn read(path: &Path) -> io::Result<Option<String>> {
 }
 
 pub fn legacy(dir: &Path) -> Option<String> {
-    read(&engine::pending_path(dir)).ok().flatten()
+    files::read_checked(&engine::pending_path(dir)).ok()
         .filter(|s| !s.starts_with(TAG) && !s.trim().is_empty())
 }
 
@@ -65,7 +66,10 @@ impl Slot {
         let base = fields.next().ok_or_else(invalid)?;
         let digest = fields.next().ok_or_else(invalid)?;
         let label = fields.next().ok_or_else(invalid)?;
-        if owner != self.folder || hash::bytes(text.as_bytes())? != digest {
+        if raw.len() - text.len() > HEADER_LIMIT || text.len() > files::MAX_BYTES || text.trim().is_empty()
+            || owner != self.folder || base.len() != 64 || !base.bytes().all(|b| b.is_ascii_hexdigit())
+            || hash::bytes(text.as_bytes())? != digest
+        {
             return Err(invalid());
         }
         Ok(Some(Pending { label: label.into(), text: text.into(), base: base.into() }))
@@ -91,8 +95,8 @@ impl Slot {
         let digest = hash::bytes(text.as_bytes())?;
         let label = out.label.replace(['\r', '\n'], " ");
         let data = format!("{TAG}{}\t{base}\t{digest}\t{label}\n{text}", self.folder);
-        if data.len() > 4 << 20 {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "file exceeds 4 MiB"));
+        if data.len() - text.len() > HEADER_LIMIT {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, tr("The waiting bindings are damaged or belong to another folder.")));
         }
         fs::create_dir_all(self.path.parent().unwrap())?;
         if self.before.is_some() {
