@@ -416,6 +416,65 @@ fn the_key_that_opened_it_is_not_the_answer() {
 }
 
 #[test]
+fn only_the_first_fresh_tap_after_release_reaches_the_visible_question() {
+    let tap = Tap::new();
+    let key = code("1");
+    let press = || tap.message(0x0100, usize::from(key), 0);
+    let mut p = Pc::stock();
+    p.down.push(code("Mouse1"));
+    p.accept(row(0, "Move Forward"));
+    tap.listen(p.d.listens_for_taps(&p.ui, p.now));
+    press();
+    assert_eq!(tap.first(), None);
+    p.down.clear();
+    p.run(2);
+    tap.listen(p.d.listens_for_taps(&p.ui, p.now));
+    tap.message(0x0100, usize::from(key), 1 << 30);
+    tap.message(0x0104, usize::from(key), 1 << 29);
+    tap.message(0x0101, usize::from(key), 0);
+    for bad in ["LAlt", "F13", "Mouse1"] {
+        tap.message(0x0100, usize::from(code(bad)), 0);
+    }
+    assert_eq!(tap.first(), None);
+    press();
+    tap.message(0x0101, usize::from(key), 0);
+    tap.message(0x0100, usize::from(code("2")), 0);
+    tap.listen(true);
+    assert_eq!(tap.first(), Some(key));
+    p.down.extend(tap.first());
+    p.run(1);
+    tap.listen(p.d.listens_for_taps(&p.ui, p.now));
+    assert_eq!(tap.first(), None);
+    p.down.clear();
+    p.run(2);
+    assert_eq!(p.alert.as_ref().unwrap().title, "Swap the two keys?");
+    assert_eq!(p.writes, 0);
+    press();
+    assert_eq!(tap.first(), None);
+}
+
+#[test]
+fn tap_candidates_follow_the_same_named_keyboard_keys_as_polling() {
+    for key in 0u16..=255 {
+        let tap = Tap::new();
+        tap.listen(true);
+        tap.message(0x0100, usize::from(key), 0);
+        let expected = candidates().find(|&k| k == key && !crate::config::is_mouse_button(k) && !matches!(k, 0xA0..=0xA5));
+        assert_eq!(tap.first(), expected);
+    }
+}
+
+#[test]
+fn a_tap_is_forgotten_on_focus_loss() {
+    let tap = Tap::new();
+    tap.listen(true);
+    tap.message(0x0100, usize::from(code("1")), 0);
+    tap.listen(false);
+    tap.listen(true);
+    assert_eq!(tap.first(), None);
+}
+
+#[test]
 fn an_answer_is_not_a_press_on_the_row() {
     let mut p = Pc::stock();
     let jump = row(0, "Jump / Climb");

@@ -10,7 +10,7 @@
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU8, Ordering::{Acquire, Release}};
+use core::sync::atomic::{AtomicU8, AtomicU16, Ordering::{Acquire, Release}};
 
 use crate::config::{key_code, key_name, Config, Mouse, WHEEL_DOWN, WHEEL_UP};
 use crate::rebind::{self, spare, table::ROWS, table::TABS, Plan};
@@ -245,6 +245,49 @@ fn us_sign(key: u16) -> &'static str {
 /// spare keys. The left / right modifiers have their own codes.
 pub fn candidates() -> impl Iterator<Item = u16> {
     (1u16..0xFF).filter(|&c| !spare(c) && key_code(&key_name(c)) == Some(c))
+}
+
+/// The first key pressed and possibly released between two samples. The
+/// window thread publishes a single key only while the prompt is listening.
+pub struct Tap(AtomicU16);
+
+impl Tap {
+    const LISTEN: u16 = u16::MAX;
+
+    pub const fn new() -> Self {
+        Self(AtomicU16::new(0))
+    }
+
+    pub fn listen(&self, ready: bool) {
+        if ready {
+            // Don't overwrite a press that arrived during the step.
+            let _ = self.0.compare_exchange(0, Self::LISTEN, Release, Acquire);
+        } else if self.0.load(Acquire) != 0 {
+            self.0.store(0, Release);
+        }
+    }
+
+    pub fn message(&self, msg: u32, w: usize, l: isize) {
+        // WM_KEYDOWN and WM_SYSKEYDOWN only. Leave modifiers to the normal
+        // sample so Alt+Tab and chords don't bind a modifier before focus loss.
+        if !matches!(msg, 0x0100 | 0x0104) || l & (3 << 29) != 0 || self.0.load(Acquire) != Self::LISTEN {
+            return;
+        }
+        let Ok(c @ 0x08..=0xFE) = u16::try_from(w) else { return };
+        // Only named keys. Avoid allocating a key label on the window thread.
+        if !matches!(c, 0xA0..=0xA5) && (matches!(c, 0x30..=0x39 | 0x41..=0x5A | 0x70..=0x7B)
+            || crate::config::key_codes::KEYS.iter().any(|&(_, k)| c == k))
+        {
+            let _ = self.0.compare_exchange(Self::LISTEN, c, Release, Acquire);
+        }
+    }
+
+    pub fn first(&self) -> Option<u16> {
+        match self.0.load(Acquire) {
+            0 | Self::LISTEN => None,
+            c => Some(c),
+        }
+    }
 }
 
 /// A setting's value in `m`, as the page has it.
@@ -681,6 +724,11 @@ impl Driver {
     /// The game gets no key now: the player's next one is for the page.
     pub fn capturing(&mut self, now: u64) -> bool {
         self.wait.on(now)
+    }
+
+    pub fn listens_for_taps(&self, ui: &Ui, now: u64) -> bool {
+        self.wait.armed && self.wait.heard.is_none() && ui.up(now)
+            && self.wait.row.is_some_and(|r| ui.shown == Some(About::Press(r)))
     }
 
     /// `row` on `key`, or the question that comes first.

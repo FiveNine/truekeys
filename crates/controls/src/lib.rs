@@ -115,6 +115,27 @@ fn a_click_before_focus_loss_cannot_take_the_game_back_from_the_controller() {
     assert!(!device.pad);
 }
 
+/// A busy key page gets another frame to read its notch. Leave the whole
+/// sample in place so focus loss can still discard it, along with any clicks.
+fn sample_wheel(wheel: &core::sync::atomic::AtomicU64, busy: bool, capturing: bool) -> u64 {
+    if busy && capturing { 0 } else { wheel.swap(0, core::sync::atomic::Ordering::Relaxed) }
+}
+
+#[test]
+fn a_busy_key_page_defers_its_wheel_only_during_capture() {
+    use core::sync::atomic::{AtomicU64, Ordering};
+    let notch = ((-120i64 as u64) << 32) | u64::from(u32::MAX);
+    let wheel = AtomicU64::new(notch);
+    for _ in 0..3 {
+        assert_eq!(sample_wheel(&wheel, true, true), 0);
+    }
+    assert_eq!(sample_wheel(&wheel, false, true), notch);
+    assert_eq!(sample_wheel(&wheel, false, false), 0);
+    wheel.store(notch, Ordering::Relaxed);
+    assert_eq!(sample_wheel(&wheel, true, false), notch);
+    assert_eq!(sample_wheel(&wheel, false, true), 0);
+}
+
 /// Drop a previous page's wheel keys and release them for one frame.
 /// Keep only a fresh sample taken on the frame that changed pages.
 fn discard_old_wheel(
@@ -836,6 +857,7 @@ mod game {
     static WHEEL: AtomicU64 = AtomicU64::new(0);
     // Real focus can come and go between steps while the key page already has the camera asleep.
     static PAGE_FOCUS_LOST: AtomicBool = AtomicBool::new(false);
+    static PAGE_TAP: crate::keymenu::Tap = crate::keymenu::Tap::new();
     /// How long the game's reads are kept before they tell whether the safe drill is on.
     const DRILL_WATCH_MS: u64 = 120;
     /// The same for the pool table's modes (pool.rs).
@@ -865,6 +887,7 @@ mod game {
         if msg == host::os::WM_KILLFOCUS || (msg == host::os::WM_ACTIVATE && wparam & 0xFFFF == 0) {
             camera::set_focused(false);
             PAGE_FOCUS_LOST.store(true, Ordering::Release);
+            PAGE_TAP.listen(false);
             crate::discard_window_input(&WHEEL);
         } else if msg == host::os::WM_SETFOCUS || msg == host::os::WM_ACTIVATE {
             camera::set_focused(true);
@@ -874,6 +897,9 @@ mod game {
         let overlay = crate::overlay::on();
         let in_front = || HOOKED_HWND.load(Ordering::Acquire) == hwnd as isize && host::os::in_front(hwnd);
         if overlay && matches!(msg, 0x0100 | 0x0104 | 0x0201..=0x020D) && in_front() {
+            if !crate::overlay::external() {
+                PAGE_TAP.message(msg, wparam, lparam);
+            }
             crate::confine::overlay_message(msg, wparam, lparam);
         }
         if msg == camera::WM_INPUT && !overlay && camera::window_focused() {
@@ -1107,16 +1133,22 @@ mod game {
         }
 
         /// One frame of the key page (keymenu.rs): the key it waits for, and what goes into the file.
-        fn key_page_step(&mut self, now: u64, down: &dyn Fn(Option<u16>) -> Option<u16>, wheel: i32) {
+        /// Return the same wheel sample for the game when the page is not listening.
+        fn key_page_step(&mut self, now: u64, down: &dyn Fn(Option<u16>) -> Option<u16>) -> u64 {
             let letters = || crate::rebind::letters(host::os::letter_keys());
             let name = |c: u16| crate::keymenu::page_label(&self.cfg, c, host::os::key_sign);
-            // The game's screen has it now: next frame.
-            let Some(mut ui) = crate::keymenu::UI.try_lock() else { return };
+            let ui = crate::keymenu::UI.try_lock();
+            let wheel = crate::sample_wheel(&WHEEL, ui.is_none(), crate::keymenu::capturing());
+            let Some(mut ui) = ui else { return wheel };
             if PAGE_FOCUS_LOST.load(Ordering::Acquire) && PAGE_FOCUS_LOST.swap(false, Ordering::AcqRel) {
                 ui.lost_focus();
             }
             let accept = self.accept_down;
-            let change = self.key_page.step(&mut ui, now, accept, down, wheel, &letters, &name);
+            let tap = self.key_page.listens_for_taps(&ui, now).then(|| PAGE_TAP.first()).flatten();
+            // A tap can start a choice. Only the live sample can keep it down.
+            let sample = |key: Option<u16>| if key.is_none() { tap.or_else(|| down(key)) } else { down(key) };
+            let change = self.key_page.step(&mut ui, now, accept, &sample, wheel as i32, &letters, &name);
+            PAGE_TAP.listen(self.key_page.listens_for_taps(&ui, now));
             let notes = core::mem::take(&mut ui.notes);
             drop(ui);
             for l in notes {
@@ -1137,6 +1169,7 @@ mod game {
             if self.key_page.take_new() {
                 self.key_page_show();
             }
+            wheel
         }
 
         /// Writes the key page's change, unless the file changed since it was read.
@@ -2196,8 +2229,7 @@ mod game {
             }
         }
         // One sample for both paths. A notch arriving after this swap belongs to the next step.
-        let wheel_sample = WHEEL.swap(0, Ordering::Relaxed);
-        {
+        let wheel_sample = {
             let page_focus = switch_focus && !crate::overlay::external();
             if !page_focus {
                 PAGE_FOCUS_LOST.store(true, Ordering::Release);
@@ -2209,8 +2241,8 @@ mod game {
                     None => crate::keymenu::candidates().find(is),
                 }
             };
-            k.key_page_step(now, &down, wheel_sample as i32);
-        }
+            k.key_page_step(now, &down)
+        };
         let overlay = crate::overlay::on();
         if was_overlay || overlay {
             let key = k.overlay.exit_key(k.cfg.overlay_key).filter(|_| switch_focus && !host::native::on());
