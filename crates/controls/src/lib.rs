@@ -2288,10 +2288,9 @@ mod game {
                 k.map_pointer = Default::default();
             }
             if let Some(hwnd) = focus.filter(|_| !pad_mode) {
-                let client = match host::os::cursor_in_client(hwnd) {
-                    Some((x, y, true)) if !host::os::cursor_pinned() => Some((x, y)),
-                    _ => None,
-                };
+                let absolute = camera::ABSOLUTE.load(Ordering::Relaxed);
+                let client = k.map_pointer.sample_client(button, host::os::cursor_in_client(hwnd),
+                    absolute, moved.0 != 0, host::os::clip_now);
                 if k.map_pointer.button(button, client, k.cfg.map_click_slop) {
                     map_click = Some(0x01);
                 }

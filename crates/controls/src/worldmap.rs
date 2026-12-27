@@ -200,6 +200,7 @@ pub fn exp(x: f32) -> f32 {
 /// Use just one source per frame. A newly visible cursor sets a baseline, not a drag.
 #[derive(Default)]
 pub struct MapPointer {
+    absolute: Option<(i32, (f32, f32))>,
     client: Option<(f32, f32)>,
     down: bool,
     moved: f32,
@@ -207,6 +208,35 @@ pub struct MapPointer {
 }
 
 impl MapPointer {
+    /// Some hosts hide the Windows cursor on the map, even with an absolute mouse.
+    /// Only follow it on a fresh absolute event. A host recenter is not mouse motion.
+    pub fn sample_client(&mut self, down: bool, point: Option<(f32, f32, bool)>, sequence: i32, relative: bool,
+                         clip: impl FnOnce() -> Option<[i32; 4]>) -> Option<(f32, f32)> {
+        let previous = self.absolute.take();
+        let (x, y, visible) = point?;
+        if visible {
+            if clip().is_some_and(crate::confine::pinned) {
+                return None;
+            }
+        } else {
+            if relative {
+                return None;
+            }
+            let (last, from) = previous.unwrap_or((sequence, (x, y)));
+            if last == sequence {
+                // A quick move before the button went down must not count towards a drag.
+                self.absolute = Some((sequence, if down && !self.down { (x, y) } else { from }));
+                return None;
+            }
+            if crate::confine::pinned(clip()?) {
+                return None;
+            }
+            self.client = Some(from);
+        }
+        self.absolute = Some((sequence, (x, y)));
+        Some((x, y))
+    }
+
     fn track(&mut self, dx: f32, dy: f32, slop: i32) {
         if self.down && !self.dragging {
             self.moved += dx.abs() + dy.abs();
@@ -238,7 +268,7 @@ impl MapPointer {
         click
     }
 
-    /// A hidden, pinned or unavailable cursor uses counts and the configured pointer speed.
+    /// Without a client sample, use counts and the configured pointer speed.
     pub fn relative(&mut self, counts: (i32, i32), speed: f32, slop: i32) {
         if self.client.is_some() || counts == (0, 0) {
             return;
@@ -605,6 +635,51 @@ mod tests {
         p.button(true, x(0.2), 30);
         assert_eq!(super::cursor().unwrap().0[0], at, "first absolute sample is a new baseline");
         assert!(!p.button(false, x(0.2), 30));
+        super::clear();
+    }
+
+    #[test]
+    fn hidden_absolute_motion_drags_on_release_and_preserves_a_click() {
+        let _guard = CURSOR_TEST.lock().unwrap();
+        super::clear();
+        let mut p = super::MapPointer::default();
+        let mut sample = |seq, down, x| {
+            let point = p.sample_client(down, Some((x, 0.414, false)), seq, false, || Some([0, 0, 1920, 1080]));
+            p.button(down, point, 30)
+        };
+        sample(7, false, 0.5);
+        sample(8, false, 0.817);
+        sample(8, true, 0.817);
+        assert!(!sample(9, false, 0.606));
+        assert_eq!(super::DRAG_ON.swap(0, super::Ordering::Acquire), 1);
+        let x = |slot: &super::AtomicU32| f32::from_bits(slot.load(super::Ordering::Acquire));
+        assert!((x(&super::DRAG_FROM_X) - 0.817).abs() < 1e-5);
+        assert!((x(&super::DRAG_TO_X) - 0.606).abs() < 1e-5);
+        sample(10, true, 0.348);
+        assert!(sample(10, false, 0.348));
+        assert_eq!(super::DRAG_ON.load(super::Ordering::Acquire), 0);
+        super::clear();
+    }
+
+    #[test]
+    fn hidden_cursor_ignores_recentering_pins_and_relative_motion() {
+        let _guard = CURSOR_TEST.lock().unwrap();
+        super::clear();
+        let mut p = super::MapPointer::default();
+        let mut sample = |x, seq, raw, clip| {
+            let point = p.sample_client(false, Some((x, 0.5, false)), seq, raw, || clip);
+            assert!(point.is_none());
+            p.button(false, point, 30);
+        };
+        sample(0.25, 1, false, None);
+        sample(0.5, 1, false, None);
+        sample(0.6, 2, false, Some([100, 20, 101, 21]));
+        sample(0.7, 3, false, None);
+        sample(0.8, 4, false, None);
+        sample(0.9, 5, true, Some([0, 0, 1920, 1080]));
+        assert!(super::cursor().is_none());
+        p.relative((48, 0), 2.0, 30);
+        assert!((super::cursor().unwrap().0[0] - 0.55).abs() < 1e-5);
         super::clear();
     }
 
