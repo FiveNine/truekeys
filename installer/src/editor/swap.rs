@@ -2,7 +2,7 @@
 //! except the [native] lines: those are set up at start-up, and changing them mid-game can crash the
 //! game (README / CONTRIBUTING). During play, the native keys and the menu shortcut that
 //! follows the extra option stay together. If the walk keys would conflict with the old native
-//! actions, the whole change waits until the game closes.
+//! actions, or a forwarded action moves to a direct key, the whole change waits until exit.
 //!
 //! Ported from ClearW0lf's truekeys editor (GPL-3.0-or-later, used here under GPL-3.0).
 
@@ -83,7 +83,7 @@ pub fn with_native_from(target: &str, current: &str) -> (String, bool) {
 /// A new walk key can still have its old native cover or radar action until
 /// restart. Do not mix those layouts, including when switching back or editing
 /// a waiting preset. Ignore unrelated native edits and existing overlaps.
-pub fn movement_conflict(current: &str, target: &str, removed: &[String]) -> bool {
+fn movement_conflict(current: &str, target: &str, removed: &[String]) -> bool {
     use super::model::{action_of, state};
     let keys: Vec<_> = removed.iter().filter_map(|pair| {
         let (key, action) = pair.split_once('|')?;
@@ -99,6 +99,38 @@ pub fn movement_conflict(current: &str, target: &str, removed: &[String]) -> boo
     });
     let (before, after) = (Model::build(&Doc::parse(current)), Model::build(&Doc::parse(target)));
     keys.into_iter().any(|key| moves(&after, key) && !moves(&before, key))
+}
+
+/// Keep both sides of an edit together when an action moves between an
+/// internal native key and a direct assignment. Otherwise a live save can
+/// give the action two keys, or temporarily leave it without one.
+pub fn wait_together(current: &str, target: &str, added: &[String], removed: &[String]) -> bool {
+    if movement_conflict(current, target, removed) { return true; }
+    let affected: BTreeSet<_> = added.iter().chain(removed).filter_map(|pair| {
+        let (key, action) = pair.split_once('|')?;
+        if !super::keys::is_internal_key(key) { return None; }
+        Some(super::actions::find(action)?.index)
+    }).collect();
+    if affected.is_empty() { return false; }
+    let direct = |text: &str| {
+        let model = Model::build(&Doc::parse(text));
+        let mut routes = BTreeSet::new();
+        for section in &model.sections {
+            let mut seen = BTreeSet::new();
+            for bind in section.binds.iter().rev() {
+                if !seen.insert(&bind.key) { continue; }
+                for word in model.expand_words(&bind.words) {
+                    let Some(name) = super::model::action_of(&word) else { continue };
+                    let Some(action) = super::actions::find(&name) else { continue };
+                    if affected.contains(&action.index) {
+                        routes.insert((section.name.clone(), bind.key.clone(), action.index));
+                    }
+                }
+            }
+        }
+        routes
+    };
+    direct(current) != direct(target)
 }
 
 /// What to write.
@@ -123,7 +155,7 @@ pub fn plan_swap(current: Option<&str>, target: &str, game_running: bool) -> Swa
     if !game_running || native_same {
         return SwapPlan { write: target.to_string(), staged: None, native_same, diff };
     }
-    let merged = if movement_conflict(current, target, &diff.1) {
+    let merged = if wait_together(current, target, &diff.0, &diff.1) {
         current.to_owned()
     } else {
         with_native_from(target, current).0
@@ -196,6 +228,34 @@ mod tests {
         let p = plan_swap(Some(CUR), "[options]\nx = 3\n[native]\nF = input_enter  # c\nSpace = JUMP\n[foot]\n", true);
         assert!(p.native_same && p.staged.is_none());
         assert!(plan_swap(None, CUR, true).staged.is_none());
+    }
+
+    #[test]
+    fn a_move_between_a_hidden_interaction_and_a_section_waits_in_both_directions() {
+        let original = crate::editor::default_ini();
+        let moved = original.replacen("TALK INTERACT_LOCKON_Y DYNAMIC_SCENARIO", "TALK DYNAMIC_SCENARIO", 1)
+            .replacen("[foot]\n", "[foot]\nF = INTERACT_LOCKON_Y\n", 1);
+        for (live, proposed) in [(original, moved.as_str()), (moved.as_str(), original)] {
+            let plan = plan_swap(Some(live), proposed, true);
+            assert!(plan.write == live, "the interaction must keep exactly one route");
+            assert_eq!(plan.staged.as_deref(), Some(proposed));
+            let closed = plan_swap(Some(live), proposed, false);
+            assert_eq!((closed.write.as_str(), closed.staged), (proposed, None));
+        }
+    }
+
+    #[test]
+    fn interaction_staging_recognizes_old_names_and_leaves_unrelated_keys_live() {
+        let start = "[native]\nF24 = INPUT_ID_005A CONTEXT\n[foot]\nJ = key:F24\n[car]\nK = VEH_HORN\n";
+        let next = start.replace("INPUT_ID_005A ", "").replace("[foot]", "[foot]\nU = @REPLY");
+        let next = format!("{next}[groups]\n@REPLY = tap:TALK\n");
+        assert_eq!(plan_swap(Some(start), &next, true).write, start);
+        let other = start.replace("INPUT_ID_005A ", "").replace("K = VEH_HORN", "L = VEH_HORN");
+        assert_eq!(plan_swap(Some(start), &other, true).write, start.replace("K = VEH_HORN", "L = VEH_HORN"));
+        let masked = next.replace("U = @REPLY", "U = @REPLY\nU =");
+        assert_eq!(plan_swap(Some(start), &masked, true).write, with_native_from(&masked, start).0);
+        let live = next.replace("U = @REPLY", "I = @REPLY");
+        assert_eq!(plan_swap(Some(&next), &live, true).write, live);
     }
 
     #[test]

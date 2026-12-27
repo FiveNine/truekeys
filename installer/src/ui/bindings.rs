@@ -51,6 +51,29 @@ impl DiffCache {
     }
 }
 
+/// The pending banner can be visible on every repaint. Recheck the two
+/// documents only when either changes, and translate the result at display time.
+#[derive(Default)]
+struct WaitingCache {
+    live: String,
+    target: String,
+    count: Option<usize>,
+}
+
+impl WaitingCache {
+    /// None means all changes wait together.
+    fn count(&mut self, live: &str, target: &str) -> Option<usize> {
+        if self.live != live || self.target != target {
+            let (added, removed) = crate::editor::swap::native_diff(live, target);
+            self.count = (!crate::editor::swap::wait_together(live, target, &added, &removed))
+                .then_some(added.len() + removed.len());
+            live.clone_into(&mut self.live);
+            target.clone_into(&mut self.target);
+        }
+        self.count
+    }
+}
+
 /// The file being edited and its history.
 struct Editor {
     doc: Doc,
@@ -207,6 +230,7 @@ pub struct BindingsTab {
     loaded_generation: u64,
     loaded_profile: String,
     next_file_check: Instant,
+    waiting: WaitingCache,
     saved_diff: DiffCache,
     default_diff: DiffCache,
     state: &'static State,
@@ -317,6 +341,7 @@ impl BindingsTab {
             loaded_generation: u64::MAX,
             loaded_profile: String::new(),
             next_file_check: Instant::now(),
+            waiting: WaitingCache::default(),
             saved_diff: DiffCache::default(),
             default_diff: DiffCache::default(),
             state: &STATES[0],
@@ -1044,6 +1069,7 @@ impl BindingsTab {
         let Some(poll) = &shared.last_poll else { return };
         let mut review = None;
         let mut export = None;
+        let ready = self.ed.is_some() && !self.dirty() && !shared.busy();
         let mut recover = |ui: &mut egui::Ui, note: &str, text: &str| {
             ui.add_space(8.0);
             ui.label(RichText::new(note).color(theme::WARN));
@@ -1051,7 +1077,6 @@ impl BindingsTab {
                 ui.monospace(path.display().to_string());
             }
             ui.horizontal(|ui| {
-                let ready = self.ed.is_some() && !self.dirty() && !shared.busy();
                 if ui.add_enabled(ready, egui::Button::new(tr("Open for review"))).clicked() {
                     review = Some(text.to_owned());
                 }
@@ -1062,13 +1087,11 @@ impl BindingsTab {
         };
         if let Some(p) = &poll.waiting {
             if let Some(ed) = self.ed.as_ref().filter(|ed| shared.busy() || (shared.running && ed.queued.as_ref() == Some(&p.text) && p.matches(&ed.base))) {
-                let (added, removed) = crate::editor::swap::native_diff(&ed.base, &p.text);
-                let n = added.len() + removed.len();
                 ui.add_space(8.0);
-                let message = if crate::editor::swap::movement_conflict(&ed.base, &p.text, &removed) {
-                    crate::app::engine::movement_wait(&p.label)
-                } else {
+                let message = if let Some(n) = self.waiting.count(&ed.base, &p.text) {
                     tr_format!("{n} native key change{} from \"{}\" will be written when the game closes (changing them mid-game can crash it).", if n == 1 { "" } else { "s" }, p.label, n = n)
+                } else {
+                    crate::app::engine::binding_wait(&p.label)
                 };
                 banner(ui, theme::ACCENT, &message, None);
             } else {
@@ -2143,6 +2166,19 @@ fn banner(ui: &mut egui::Ui, color: Color32, text: &str, buttons: Option<&mut dy
 mod live_cache_tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn waiting_notice_tracks_either_side_of_a_move() {
+        let mut cache = WaitingCache::default();
+        let start = "[native]\nF21 = PICKUP\n[foot]\nE = key:F21\n";
+        let other = "[native]\n[foot]\nE = key:F21\n";
+        let moved = "[native]\n[foot]\nK = PICKUP\n";
+        assert_eq!(cache.count(start, other), Some(1));
+        assert_eq!(cache.count(start, moved), None);
+        assert_eq!(cache.count(start, moved), None);
+        assert_eq!(cache.count(other, moved), Some(0));
+        assert_eq!(cache.count(moved, start), None);
+    }
 
     #[test]
     fn changes_follow_edits_undo_redo_and_new_baselines() {
