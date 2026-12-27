@@ -151,7 +151,7 @@ pub fn primary(state: &str, button: &str) -> &'static [&'static str] {
         ("vehicle", "LS_DOWN") => &["VEH_MOVE_DOWN_ONLY"],
         ("vehicle", "LS_LEFT") => &["VEH_MOVE_LEFT_ONLY", "VEH_CAR_TURN_LEFT_ONLY"],
         ("vehicle", "LS_RIGHT") => &["VEH_MOVE_RIGHT_ONLY", "VEH_CAR_TURN_RIGHT_ONLY"],
-        ("bicycle", "A") => &["VEH_PUSHBIKE_SPRINT"],
+        ("bicycle", "A") => &["VEH_PUSHBIKE_SPRINT", "VEH_PUSHBIKE_SPRINT_ALT"],
         ("bicycle", "B") => &["VEH_PUSHBIKE_JUMP"],
         ("bicycle", "Y") => &["VEH_EXIT"],
         ("bicycle", "LT") => &["VEH_PUSHBIKE_FRONT_BRAKE", "VEH_PUSHBIKE_REAR_BRAKE"],
@@ -587,6 +587,22 @@ mod tests {
 
     use crate::config::key_code;
 
+
+    #[test]
+    fn bicycle_sprint_prompt_follows_its_own_key() {
+        let caps = ["LShift", "I", "Num8", "K"].map(|name| key_code(name).unwrap());
+        let sprint = |text: &str| {
+            let (cfg, notes) = Config::parse(text);
+            assert!(notes.is_empty(), "{notes:?}");
+            icon_map(&cfg, "bicycle", &caps).into_iter().find(|&(id, _)| id == 30).map(|(_, key)| key)
+        };
+        assert_eq!(sprint(include_str!("../../../config/truekeys.ini")), Some(KEYCAP_BASE));
+        let split = "[native]\nLShift = SPRINT\nI = VEH_PUSHBIKE_SPRINT_ALT\n";
+        assert_eq!(sprint(split), Some(KEYCAP_BASE + 1));
+        assert_eq!(sprint(&split.replace("I =", "Num8 =")), Some(KEYCAP_BASE + 2));
+        assert_eq!(sprint(&format!("{split}K = VEH_PUSHBIKE_SPRINT\n")), Some(KEYCAP_BASE + 3));
+        assert_eq!(sprint("[native]\nLShift = SPRINT\n"), None);
+    }
 
     #[test]
     fn default_bindings_give_pc_keys_per_state() {
