@@ -232,6 +232,28 @@ fn external_edit_before_worker_completion_is_not_the_base_of_the_queued_file() {
 }
 
 #[test]
+fn rollback_never_undoes_a_newer_file_or_replaces_the_waiting_draft() {
+    let (root, a, _, mut s) = fixture("rollback");
+    queue(&mut s, A_NEXT);
+    s.settings.auto_rollback = true;
+    s.apply(B_NEXT.into(), "Bindings", None);
+    let start = Instant::now();
+    while read(&a) == A {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let newer = A.replace("Space", "F7");
+    fs::write(a.join(crate::core::INI), &newer).unwrap();
+    fs::write(a.join(game::STATUS_FILE), "loads 1\nproblems 1\nnote invalid key\n").unwrap();
+    finish(&mut s);
+    let out = s.last_outcome.as_ref().unwrap();
+    assert_eq!(read(&a), newer);
+    assert_eq!(s.pending().as_deref(), Some(A_NEXT));
+    assert!(out.error.is_some() && !out.rolled_back && out.written.is_none() && !out.describe().1);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn the_only_close_transition_can_happen_before_the_first_save_finishes() {
     let (root, a, _, mut s) = fixture("late-close");
     let target = A_NEXT.replace("W = MOVE_UD*-1", "S = MOVE_UD");

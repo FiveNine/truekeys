@@ -193,6 +193,9 @@ pub struct Mouse {
     /// Vehicles: the follow camera's auto-center (camera.rs): 0 on (the game's), 1 off, 2 auto
     /// (held for a moment after the mouse moves).
     pub vehicle_auto_center: u8,
+    /// Planes: the mouse is the stick, pitch and rudder (plane.rs).
+    pub plane_steer: bool,
+    pub plane_sensitivity: f32,
 }
 
 impl Default for Mouse {
@@ -223,6 +226,8 @@ impl Default for Mouse {
             arcade_fire_key: Some(0x01),
             arcade_aim_log: false,
             vehicle_auto_center: 1,
+            plane_steer: false,
+            plane_sensitivity: 1.0,
         }
     }
 }
@@ -246,6 +251,8 @@ impl Default for CarThrottleSettings {
 pub struct Config {
     pub sections: Vec<Section>,
     pub aim_key: Option<u16>,
+    /// While held in a plane steered by the mouse (`[mouse] plane_steer`), the mouse looks around.
+    pub plane_look_key: Option<u16>,
     /// Modifier held with on-foot aim to steer a scripted tool with the look actions.
     pub aim_look_key: Option<u16>,
     pub tap_ms: u64,
@@ -320,7 +327,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { sections: Vec::new(), aim_key: None, aim_look_key: None, tap_ms: 120, hold_ms: 220, wheel_ms: 120, wheel_gap_ms: 130, host_pad: HostPad::Auto, log: false, log_reads: false, pressure_key: Some(0xA4), pressure_counts: 500.0, pressure_note: true, pengvin_swap_yz_prompts: false, vodka: false, overlay_key: None, pressure_actions: Vec::new(), car_throttle: Default::default(), map_pan_speed: 600.0, map_cursor_speed: 1.0, map_click_slop: 30, write_watch: false, map_drag_invert: false, map_wheel_invert: false, write_actions: Vec::new(), snap_action: None, caller_action: None, watch_action: None, scan_action: None, rebind: Vec::new(), memscan_action: None, rebind_copy: Vec::new(), native_actions: Vec::new(), keybind: Vec::new(), kinds: Vec::new(), mouse: Mouse::default() }
+        Config { sections: Vec::new(), aim_key: None, plane_look_key: None, aim_look_key: None, tap_ms: 120, hold_ms: 220, wheel_ms: 120, wheel_gap_ms: 130, host_pad: HostPad::Auto, log: false, log_reads: false, pressure_key: Some(0xA4), pressure_counts: 500.0, pressure_note: true, pengvin_swap_yz_prompts: false, vodka: false, overlay_key: None, pressure_actions: Vec::new(), car_throttle: Default::default(), map_pan_speed: 600.0, map_cursor_speed: 1.0, map_click_slop: 30, write_watch: false, map_drag_invert: false, map_wheel_invert: false, write_actions: Vec::new(), snap_action: None, caller_action: None, watch_action: None, scan_action: None, rebind: Vec::new(), memscan_action: None, rebind_copy: Vec::new(), native_actions: Vec::new(), keybind: Vec::new(), kinds: Vec::new(), mouse: Mouse::default() }
     }
 }
 
@@ -478,19 +485,39 @@ fn parse_target(word: &str, groups: &[(String, Vec<Target>)], out: &mut Vec<Targ
 /// The game's action table (index, name hash, INPUT_ name where known).
 const ACTION_TABLE: &str = include_str!("../../../data/actions.tsv");
 
+/// Action IDs in the supported build, in the order of data/actions.tsv.
+pub const ACTION_COUNT: usize = 0x35a;
+
+/// Start of each row. Looking up an unnamed ID used to parse the entire table
+/// every time, including on every reload of an unchanged binding.
+static ACTION_ROWS: [u16; ACTION_COUNT] = {
+    let bytes = ACTION_TABLE.as_bytes();
+    assert!(bytes.len() <= u16::MAX as usize);
+    let mut rows = [0; ACTION_COUNT];
+    let (mut row, mut i) = (0, 0);
+    while i < bytes.len() {
+        if i == 0 || bytes[i - 1] == b'\n' {
+            rows[row] = i as u16;
+            row += 1;
+        }
+        i += 1;
+    }
+    assert!(row == ACTION_COUNT);
+    rows
+};
+
 /// An action name as the code compares it, upper case: `ID_<hex>` (an action by its index) becomes
 /// the action's name when data/actions.tsv has one, so `ID_132` and `VEH_ARTICULATED_ARM_MOVE_UD`
 /// are the same action everywhere (files written before the name was known keep working).
 pub fn canonical_action(name: &str) -> String {
     let up = name.trim_start_matches("INPUT_").to_ascii_uppercase();
     let Some(index) = up.strip_prefix("ID_").and_then(|h| usize::from_str_radix(h, 16).ok()) else { return up };
-    ACTION_TABLE
-        .lines()
-        .find_map(|line| {
-            let mut f = line.split('\t');
-            let i = usize::from_str_radix(f.next()?.trim_start_matches("0x"), 16).ok()?;
-            (i == index).then(|| f.nth(1).map(str::trim).and_then(|n| n.strip_prefix("INPUT_")).filter(|n| !n.is_empty()).map(String::from))?
-        })
+    let Some(&start) = ACTION_ROWS.get(index) else { return up };
+    ACTION_TABLE[usize::from(start)..].lines().next()
+        .and_then(|line| line.split('\t').nth(2))
+        .and_then(|name| name.trim().strip_prefix("INPUT_"))
+        .filter(|name| !name.is_empty())
+        .map(String::from)
         .unwrap_or(up)
 }
 
@@ -698,6 +725,10 @@ impl Config {
         match key {
             "aim_key" if value.is_empty() => self.aim_key = None,
             "aim_key" => self.aim_key = Some(key_code(value).ok_or_else(|| alloc::format!("unknown key {value}"))?),
+            "plane_look_key" if value.is_empty() => self.plane_look_key = None,
+            "plane_look_key" => self.plane_look_key = Some(key_code(value)
+                .filter(|&key| key < WHEEL_UP)
+                .ok_or_else(|| alloc::format!("{key}: expected a keyboard key or mouse button, not {value}"))?),
             "aim_look_key" if value.is_empty() => self.aim_look_key = None,
             "aim_look_key" => {
                 self.aim_look_key = Some(key_code(value).filter(|&k| k < WHEEL_UP)
@@ -925,6 +956,8 @@ impl Config {
             "arcade_fire_key" => m.arcade_fire_key = Some(key_code(value).ok_or_else(|| alloc::format!("unknown key {value}"))?),
             "arcade_aim_log" => m.arcade_aim_log = flag()?,
             "zoom_scale" => m.zoom_scale = flag()?,
+            "plane_steer" => m.plane_steer = flag()?,
+            "plane_sensitivity" => m.plane_sensitivity = num(0.05, 10.0)?,
             "vehicle_auto_center" => {
                 m.vehicle_auto_center = match value.to_ascii_lowercase().as_str() {
                     "on" | "true" | "1" | "yes" => 0,
@@ -1169,6 +1202,9 @@ impl Config {
         if let Some(a) = self.aim_key {
             v.push(a);
         }
+        if let Some(l) = self.plane_look_key {
+            v.push(l);
+        }
         v.extend(self.aim_look_key);
         if let Some(p) = self.pressure_key {
             v.push(p);
@@ -1323,6 +1359,55 @@ Space = VEH_HANDBRAKE
 [aim : -]
 WheelUp = SNIPER_ZOOM_IN_SECONDARY
 "#;
+
+    #[test]
+    fn plane_steering_leaves_native_yaw_and_keyboard_roll_in_place() {
+        let (cfg, notes) = Config::parse(include_str!("../../../config/truekeys.ini"));
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(!cfg.mouse.plane_steer);
+        assert_eq!(cfg.plane_look_key, Some(4));
+        for (side, letter, num) in [("LEFT", b'A', 0x64), ("RIGHT", b'D', 0x66)] {
+            for prefix in ["VEH_FLY", "VEH_PLANE"] {
+                let yaw = alloc::format!("{prefix}_YAW_{side}");
+                assert!(cfg.keybind.iter().any(|(name, key)| name == &yaw && *key == letter as u16));
+            }
+            for state in ["plane", "heli"] {
+                let chain = cfg.chain(state, false);
+                let bindings = cfg.lookup(&chain, num).unwrap();
+                assert!(bindings.iter().any(|t| matches!(&t.what, What::Action(name, _, _) if name == "VEH_FLY_ROLL_LR")));
+                assert!(cfg.lookup(&chain, letter as u16).unwrap().is_empty());
+                assert!(cfg.lookup(&chain, 4).is_none_or(|targets| targets.is_empty()));
+            }
+        }
+        let (cfg, notes) = Config::parse("[options]\nplane_look_key = WheelDown\n");
+        assert_eq!(cfg.plane_look_key, None);
+        assert_eq!(notes.len(), 1);
+    }
+
+    #[test]
+    fn plane_steering_options() {
+        let (c, notes) = Config::parse("");
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(!c.mouse.plane_steer, "off unless the file says otherwise");
+        assert_eq!(c.plane_look_key, None, "no key in the code");
+        let (c, notes) = Config::parse("[options]
+plane_look_key = Mouse3
+[mouse]
+plane_steer = on
+plane_sensitivity = 1.5
+");
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(c.mouse.plane_steer);
+        assert_eq!(c.mouse.plane_sensitivity, 1.5);
+        assert_eq!(c.plane_look_key, Some(0x04));
+        assert!(c.keys().contains(&0x04), "the look key is polled");
+        assert_eq!(Config::parse("[options]
+plane_look_key =
+").0.plane_look_key, None);
+        assert_eq!(Config::parse("[mouse]
+plane_sensitivity = 0
+").1.len(), 1);
+    }
 
     #[test]
     fn pressure_options() {
@@ -1750,6 +1835,22 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
                 }
             }
         }
+    }
+
+    #[test]
+    fn every_numeric_alias_matches_the_shipped_action_table() {
+        for (i, line) in ACTION_TABLE.lines().enumerate() {
+            let mut fields = line.split('\t');
+            let number = fields.next().unwrap().trim_start_matches("0x");
+            assert_eq!(usize::from_str_radix(number, 16), Ok(i));
+            let name = fields.nth(1).and_then(|n| n.trim().strip_prefix("INPUT_")).filter(|n| !n.is_empty());
+            let id = format!("ID_{i:03X}");
+            assert_eq!(canonical_action(&id), name.unwrap_or(&id), "{id}");
+        }
+        assert_eq!(canonical_action("INPUT_ID_00132"), "VEH_ARTICULATED_ARM_MOVE_UD");
+        assert_eq!(canonical_action("id_0034b"), "ID_0034B");
+        assert_eq!(canonical_action("id_35a"), "ID_35A");
+        assert_eq!(canonical_action("id_ffff"), "ID_FFFF");
     }
 
     #[test]
