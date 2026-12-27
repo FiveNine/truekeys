@@ -130,8 +130,7 @@ fn write(path: &Path, text: &str) -> std::io::Result<()> {
     // Through a link (dotfiles kept elsewhere), so that it stays one.
     let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let tmp = path.with_extension("toml.truekeys-tmp");
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, &path)
+    crate::core::write_staged(&path, &tmp, text.as_bytes())
 }
 
 fn read(path: &Path) -> Result<String, String> {
@@ -231,5 +230,31 @@ mod tests {
         switch_back(&p, &mut log).unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "");
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_busy_staging_path_does_not_destroy_a_profile_or_another_file() {
+        let d = std::env::temp_dir().join(format!("truekeys-pengvin-staging-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let path = d.join("config.toml");
+        let tmp = d.join("config.toml.truekeys-tmp");
+        let other = d.join("other.toml");
+        let mine = "[input]\nkeyboard_mouse = true\n";
+        std::fs::write(&path, mine).unwrap();
+        std::fs::write(&other, "unrelated").unwrap();
+        for op in [switch_off, switch_back] {
+            let before = std::fs::read(&path).unwrap();
+            std::fs::hard_link(&other, &tmp).unwrap();
+            let result = op(&path, &mut vec![]);
+            assert_eq!(std::fs::read_to_string(&other).unwrap(), "unrelated");
+            assert_eq!(std::fs::read_to_string(&tmp).unwrap(), "unrelated");
+            assert!(result.is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+            std::fs::remove_file(&tmp).unwrap();
+            op(&path, &mut vec![]).unwrap();
+            assert!(!tmp.exists());
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), mine);
+        std::fs::remove_dir_all(d).unwrap();
     }
 }
