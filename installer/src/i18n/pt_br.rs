@@ -865,7 +865,7 @@ macro_rules! pt_format {
     ("{name} (edited)") => { "{name} (editado)" };
     ("{n} is written as an inline table") => { "{n} usa o formato de tabela em linha" };
     ("{n} issue{}") => { "{n} problema{}" };
-    ("All changes from \"{}\" will apply when the game closes to avoid a movement key conflict.") => { "Para evitar conflitos nas teclas de movimento, todas as alterações de \"{}\" serão aplicadas ao fechar o jogo." };
+    ("All changes from \"{}\" will apply together when the game closes to avoid a key conflict.") => { "Para evitar conflitos de teclas, todas as alterações de \"{}\" serão aplicadas ao fechar o jogo." };
     ("{n} native key change{} from \"{}\" will be written when the game closes (changing them mid-game can crash it).") => { "Ao fechar o jogo, o truekeys aplicará {n} mudança{} de tecla nativa de \"{}\". Alterá-las durante o jogo pode causar travamentos." };
     ("{n} {unit}{} ago") => { "há {n} {unit}{}" };
     ("{n}: already in place.") => { "{n} já está em uso." };

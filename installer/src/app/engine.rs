@@ -51,8 +51,8 @@ pub struct Outcome {
     pub preset_warning: Option<String>,
 }
 
-pub fn movement_wait(label: &str) -> String {
-    tr_format!("All changes from \"{}\" will apply when the game closes to avoid a movement key conflict.", label)
+pub fn binding_wait(label: &str) -> String {
+    tr_format!("All changes from \"{}\" will apply together when the game closes to avoid a key conflict.", label)
 }
 
 impl Outcome {
@@ -73,8 +73,8 @@ impl Outcome {
             return (tr_format!("{n}: truekeys found problems in the new file, so the old one was put back{first}.", n = n, first = first), false);
         }
         if let (Some((_, live)), Some(target)) = (&self.written, &self.staged) {
-            if !self.changed && swap::movement_conflict(live, target, &self.native_removed) {
-                return (movement_wait(n), true);
+            if !self.changed && swap::wait_together(live, target, &self.native_added, &self.native_removed) {
+                return (binding_wait(n), true);
             }
         }
         let waiting = self.native_added.len() + self.native_removed.len();
