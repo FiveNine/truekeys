@@ -151,11 +151,16 @@ pub fn set_focused(focused: bool) {
     let focused = focused && !crate::overlay::on();
     let was = RAW_FOCUSED.swap(focused, Ordering::Relaxed);
     if was && !focused {
-        RAW_DELTA.clear();
-        MOVED.store(0, Ordering::Relaxed);
+        discard_motion();
         // A window can lose and regain focus between two input frames.
         FOCUS_LOST.store(true, Ordering::Release);
     }
+}
+
+/// Discard both pending look movement and the counts used to wake the keyboard.
+pub fn discard_motion() {
+    RAW_DELTA.clear();
+    MOVED.store(0, Ordering::Relaxed);
 }
 
 /// Returns `(state, thread_events)` where state is 0=idle, 1=starting, 2=active, 3=fallback.

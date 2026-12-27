@@ -1945,7 +1945,8 @@ mod game {
         // Discard clicks, motion and wheel input from the last frame owned by the overlay.
         let presses = if was_overlay { 0 } else { presses };
         if was_overlay && !overlay {
-            let _ = camera::take();
+            // A native host polled the overlay's last motion before the switch.
+            camera::discard_motion();
         }
         let focus = window.filter(|_| !overlay);
         camera::set_focused(focus.is_some());
