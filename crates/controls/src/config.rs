@@ -520,9 +520,9 @@ impl Config {
         }
     }
 
-    /// The label shared by the pressure meter and its help message.
-    pub fn pressure_label(&self) -> Option<String> {
-        self.pressure_key.map(|key| key_name(self.prompt_key(key)))
+    /// The label in the overlay and pressure help messages and the pressure meter.
+    pub fn prompt_label(&self, key: Option<u16>) -> Option<String> {
+        key.map(|k| key_name(self.prompt_key(k)))
     }
 
     /// The configuration in `text`, and one note per line not understood ("line N: why"). Lines
@@ -1267,11 +1267,13 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
     #[test]
     fn pengvin_yz_only_changes_two_prompt_labels() {
         for (value, pengvin, enabled) in [("on", true, true), ("off", true, false), ("on", false, false), ("bad", true, false)] {
-            let text = alloc::format!("[options]\npressure_key = Y\npengvin_swap_yz_prompts = {value}\n");
+            let text = alloc::format!("[options]\npressure_key = Y\noverlay_key = Z\npengvin_swap_yz_prompts = {value}\n");
             let (cfg, notes) = Config::parse_for_host(&text, pengvin);
             assert_eq!(notes.len(), usize::from(value == "bad"));
             assert_eq!(cfg.pressure_key, Some(0x59));
-            assert_eq!(cfg.pressure_label().as_deref(), Some(if enabled { "Z" } else { "Y" }));
+            assert_eq!(cfg.overlay_key, Some(0x5A));
+            assert_eq!(cfg.prompt_label(cfg.pressure_key).as_deref(), Some(if enabled { "Z" } else { "Y" }));
+            assert_eq!(cfg.prompt_label(cfg.overlay_key).as_deref(), Some(if enabled { "Y" } else { "Z" }));
             for key in 0..=WHEEL_DOWN {
                 assert_eq!(cfg.prompt_key(key) != key, enabled && matches!(key, 0x59 | 0x5A));
                 assert_eq!(cfg.prompt_key(cfg.prompt_key(key)), key);
