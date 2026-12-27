@@ -247,6 +247,7 @@ pub(super) fn text(en: &str) -> &str {
         "Puts truekeys in your app menu and its icon in the taskbar: a .desktop file and icon in ~/.local/share." => "将快捷方式与图标放到 ~/.local/share，使 truekeys 出现在应用菜单和任务栏中。",
         "Radio episodes" => "电台节目",
         "This radio binding is shared. Move the radio menu in this layout to keep the other layouts unchanged." => "这是多个布局共用的电台绑定。请在当前布局中移动电台菜单，以免影响其他布局。",
+        "Another key has a custom aiming binding. Move it back or remove that row before resetting this key." => "另一按键有自定义瞄准绑定。请先移回该动作或移除对应行，再重置此键。",
         "Another key has a custom pickup binding. Move it back or remove that row before resetting this key." => "另一个按键有自定义拾取绑定。请先将其移回或移除该行，再重置此键。",
         "Another key opens the radio menu. Move the menu back or remove that row before resetting this key." => "另一个按键也能打开电台菜单。请先将菜单移回，或移除另一个按键的电台菜单行，再重置此键。",
         "The radio menu uses that key. Choose another key to open it." => "电台菜单已使用该键。请选择其他按键打开菜单。",

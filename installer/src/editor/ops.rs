@@ -858,6 +858,64 @@ fn check_radio_reset(d: &Doc, m: &Model, dm: &Model, state: &State, key: &str) -
     Ok(())
 }
 
+/// A shoulder or sight row moved onto an occupied key leaves an empty
+/// override and an appended alias. Only undo that exact pair of edits.
+fn reset_aim_copy(d: &mut Doc, default: &Doc, m: &Model, dm: &Model, state: &State, key: &str) -> Result<bool, String> {
+    use super::doc::rebuild_bind;
+    if state.id != "aim" { return Ok(false); }
+    let (Some(sec), Some(stock)) = (m.section("aim"), dm.section("aim")) else { return Ok(false) };
+    let Some(source) = stock.binds.iter().rev().find(|b| b.key == key) else { return Ok(false) };
+    let [word] = source.words.as_slice() else { return Ok(false) };
+    let Some(helper) = alias_target(word).filter(|k| super::keys::is_internal_key(k)) else { return Ok(false) };
+    let native = |model: &Model| model.native.iter().filter(|n| n.key == helper).flat_map(|n| n.words.clone()).collect::<Vec<_>>();
+    let actions = native(dm);
+    if !matches!(actions.as_slice(), [a] if matches!(a.as_str(), "SWITCH_SHOULDER" | "ACCURATE_AIM")) { return Ok(false); }
+    let current: Vec<_> = sec.binds.iter().filter(|b| b.key == key).collect();
+    if matches!(current.as_slice(), [b] if b.words == source.words) { return Ok(false); }
+
+    let conflict = || tr("Another key has a custom aiming binding. Move it back or remove that row before resetting this key.").to_owned();
+    let from = default.bind_at(source.idx).ok_or_else(conflict)?;
+    let uses = |model: &Model, words: &[String]| model.expand_words(words).into_iter()
+        .filter(|w| alias_target(w).as_ref() == Some(&helper)).collect::<Vec<_>>();
+    let mut copy = None;
+    for b in sec.binds.iter().filter(|b| b.key != key) {
+        let aliases = uses(m, &b.words);
+        if aliases.is_empty() { continue; }
+        let old = stock.binds.iter().rev().find(|old| old.key == b.key);
+        // The wheel's tap to the sight key is already in the default.
+        if old.is_some_and(|old| uses(dm, &old.words) == aliases) { continue; }
+        if copy.is_some() || sec.binds.iter().filter(|other| other.key == b.key).count() != 1 || native(m) != actions {
+            return Err(conflict());
+        }
+        copy = Some((b, old));
+    }
+    let Some((b, old)) = copy else { return Ok(false) };
+    let raw = &d.lines[b.idx].raw;
+    // Plain copies and whole-key renames are handled by the usual reset.
+    if b.words == source.words && (*raw == format_bind(&b.key, word) || *raw == rebuild_bind(from, Some(&b.key), None)) {
+        return Ok(false);
+    }
+    if !matches!(current.as_slice(), [s] if d.lines[s.idx].raw == rebuild_bind(from, None, Some(""))) {
+        return Err(conflict());
+    }
+    let dest = state.effective_bind(dm, &b.key).ok_or_else(conflict)?;
+    let expected = dest.words.iter().chain([word]).map(String::as_str).collect::<Vec<_>>().join(" ");
+    if let Some(local) = old {
+        let to = default.bind_at(local.idx).ok_or_else(conflict)?;
+        if *raw != rebuild_bind(to, None, Some(&expected)) { return Err(conflict()); }
+        d.set_line(b.idx, default.lines[local.idx].raw.clone());
+    } else {
+        // An inherited line was copied locally. Removing it is safe only
+        // when the same words will still come from the parent.
+        if *raw != format_bind(&b.key, &expected) { return Err(conflict()); }
+        d.remove_lines(&[b.idx]);
+        if state.effective_bind(&Model::build(d), &b.key).is_none_or(|p| p.words != dest.words) {
+            return Err(conflict());
+        }
+    }
+    Ok(true)
+}
+
 /// A row move can split the pickup tap off an interaction key. A reset
 /// restores the whole line, so the usual whole-line match misses this copy.
 fn split_pickup_copy(d: &Doc, m: &Model, dm: &Model, state: &State, key: &str) -> Result<Option<usize>, String> {
@@ -897,6 +955,9 @@ pub fn reset_key(doc: &Doc, default: &Doc, state_id: &str, key: &str) -> OpResul
     let mut m = Model::build(&d);
     let old_extra = menu_extra_key(&m).map(str::to_owned);
     check_radio_reset(&d, &m, &dm, state, &k)?;
+    if reset_aim_copy(&mut d, default, &m, &dm, state, &k)? {
+        m = Model::build(&d);
+    }
     if let Some(idx) = split_pickup_copy(&d, &m, &dm, state, &k)? {
         d.remove_lines(&[idx]);
         m = Model::build(&d);
@@ -1458,6 +1519,60 @@ mod tests {
         assert_eq!(words(&reset, "lockpick"), ["JUMP"]);
         assert_eq!(words(&reset, "foot"), ["JUMP"]);
         assert!(!Model::build(&reset).section("minigame").unwrap().binds.iter().any(|b| b.key == "H"));
+    }
+
+    #[test]
+    fn resetting_an_aim_row_restores_the_occupied_key_and_preserves_wheel_taps() {
+        let stock = def();
+        for (from, action, to) in [
+            ("X", "SWITCH_SHOULDER", "V"), ("V", "ACCURATE_AIM", "X"),
+            ("X", "SWITCH_SHOULDER", "WheelUp"), ("V", "ACCURATE_AIM", "WheelUp"),
+            ("X", "SWITCH_SHOULDER", "W"), ("V", "ACCURATE_AIM", "A"),
+        ] {
+            let row = rows_of(&stock, "aim", from).into_iter().find(|r| r.kind == RowKind::Action(action.into())).unwrap();
+            let moved = move_row(&stock, "aim", from, &row, to).unwrap().0;
+            let saved = Doc::parse(&moved.text());
+            assert!(route(&saved, "aim", from).is_empty());
+            assert_eq!(route(&saved, "aim", to).len(), route(&stock, "aim", to).len() + 1);
+            let reset = reset_key(&saved, &stock, "aim", from).unwrap().0;
+            for k in ["X", "V", "WheelUp", to] {
+                assert_eq!(route(&reset, "aim", k), route(&stock, "aim", k), "{from} -> {to}");
+                assert!(!key_changed(&reset, &stock, "aim", k));
+            }
+            assert_eq!(route(&reset, "foot", "X"), route(&stock, "foot", "X"));
+            assert_eq!(route(&reset, "car", "V"), route(&stock, "car", "V"));
+            if to == "W" {
+                let custom = set_bind(&saved, "foot", to, "JUMP").unwrap().0;
+                assert!(reset_key(&custom, &stock, "aim", from).is_err());
+            }
+            assert!(crate::editor::swap::same_native(&reset.text(), &stock.text()));
+        }
+    }
+
+    #[test]
+    fn resetting_an_aim_row_rejects_ambiguous_copies() {
+        let stock = Doc::parse("[native]\nF24 = SWITCH_SHOULDER\nF20 = ACCURATE_AIM\n[foot]\nJ = JUMP\n[aim : -]\nJ = key:F24   # shoulder\nK = key:F20   # sight\n");
+        let row = rows_of(&stock, "aim", "J").into_iter().find(|r| r.kind == RowKind::Action("SWITCH_SHOULDER".into())).unwrap();
+        let moved = move_row(&stock, "aim", "J", &row, "K").unwrap().0;
+        let original = "K = key:F20 key:F24   # sight";
+        assert!(moved.text().contains(original));
+        for change in ["K = key:F20 key:F24 # personal", "K = key:F20 JUMP key:F24", "K = key:F24 key:F20",
+                       "K = key:F20 hold:key:F24", "K = key:F20 key:F24   # sight\nL = key:F24",
+                       "K = key:F20 key:F24   # sight\nK = COVER", "K = key:F20 @MINE\n[groups]\n@MINE = key:F24",
+                       "K = key:F24  # mine"] {
+            let custom = Doc::parse(&moved.text().replace(original, change));
+            assert!(reset_key(&custom, &stock, "aim", "J").is_err(), "{change}");
+        }
+        for custom in [
+            moved.text().replace("J = # shoulder", "J = # mine"),
+            moved.text().replace("F24 = SWITCH_SHOULDER", "F24 = SWITCH_SHOULDER COVER"),
+        ] {
+            assert!(reset_key(&Doc::parse(&custom), &stock, "aim", "J").is_err(), "{custom}");
+        }
+        let saved = set_bind(&moved, "foot", "K", "key:F24").unwrap().0;
+        let reset = reset_key(&saved, &stock, "aim", "J").unwrap().0;
+        assert!(reset.text().contains("K = key:F20   # sight"));
+        assert_eq!(route(&reset, "foot", "K"), ["key:F24"]);
     }
 
     #[test]

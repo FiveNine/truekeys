@@ -397,6 +397,7 @@ pub(super) fn text(en: &str) -> &str {
         "Quick throw" => "Arremesso rápido",
         "Radio episodes" => "Episódios de rádio",
         "This radio binding is shared. Move the radio menu in this layout to keep the other layouts unchanged." => "Este atalho de rádio é compartilhado. Mova o menu do rádio neste layout para preservar os outros.",
+        "Another key has a custom aiming binding. Move it back or remove that row before resetting this key." => "Outra tecla tem um atalho de mira personalizado. Mova a ação de volta ou remova essa linha antes de redefinir esta tecla.",
         "Another key has a custom pickup binding. Move it back or remove that row before resetting this key." => "Outra tecla tem um atalho personalizado para pegar itens. Mova-o de volta ou remova essa linha antes de redefinir esta tecla.",
         "Another key opens the radio menu. Move the menu back or remove that row before resetting this key." => "Outra tecla abre o menu do rádio. Mova o menu de volta ou remova essa linha antes de redefinir esta tecla.",
         "The radio menu uses that key. Choose another key to open it." => "O menu do rádio já usa essa tecla. Escolha outra para abri-lo.",
