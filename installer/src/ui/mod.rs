@@ -590,7 +590,7 @@ impl eframe::App for App {
         match self.tab {
             Tab::Bindings => self.bindings.ui(ctx, &mut self.shared),
             Tab::Install => {
-                egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ctx, |ui| self.install.ui(ui, &mut self.shared));
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ctx, |ui| self.install.ui(ui, &mut self.shared, self.bindings.dirty()));
             }
             Tab::Settings => {
                 let language = self.shared.settings.language;
@@ -659,7 +659,7 @@ mod language_rendering {
             if page==1 { shared.settings.game_folder=scratch.to_string_lossy().into_owned(); }
             let out=ctx.run(opts.clone(), |ctx| {
                 match page {
-                    0 => { egui::CentralPanel::default().show(ctx,|ui| i.ui(ui,&mut shared)); }
+                    0 => { egui::CentralPanel::default().show(ctx,|ui| i.ui(ui,&mut shared,b.dirty())); }
                     1 => b.ui(ctx,&mut shared),
                     _ => { egui::CentralPanel::default().show(ctx,|ui| s.ui(ui,&mut shared,
                         |ui, sh| b.settings_cards(ui,sh), &mut settings::Requests::default())); }

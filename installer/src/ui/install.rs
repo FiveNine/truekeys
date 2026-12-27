@@ -87,7 +87,7 @@ impl InstallTab {
         self.busy = Some(rx);
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, shared: &mut Shared) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, shared: &mut Shared, dirty: bool) {
         let ctx = ui.ctx().clone();
         if !self.started {
             self.started = true;
@@ -101,10 +101,26 @@ impl InstallTab {
                 self.busy = None;
                 // A folder with the game in it becomes the app's game folder (the Bindings tab's too).
                 if done.status.as_ref().is_ok_and(|s| s.game.is_some()) && shared.settings.game_folder != self.folder.trim() {
-                    shared.settings.game_folder = self.folder.trim().to_string();
-                    // Save updates the active preset. The new folder hasn't selected one.
-                    shared.settings.active_profile.clear();
-                    shared.save_settings();
+                    // Keep the editor and its history on a rescan through a path alias.
+                    let current = PathBuf::from(&shared.settings.game_folder);
+                    let next = PathBuf::from(self.folder.trim());
+                    if matches!((current.canonicalize(), next.canonicalize()), (Ok(a), Ok(b)) if a == b) {
+                        self.folder = shared.settings.game_folder.clone();
+                    } else if dirty || shared.busy() {
+                        // The inspection may have started before the last edit or Save.
+                        self.started = false;
+                        self.status = None;
+                        shared.toast(tr("Finish saving or undo your changes in Bindings before switching folders."), false);
+                        ui.ctx().request_repaint();
+                        return;
+                    } else {
+                        shared.settings.game_folder = self.folder.trim().to_string();
+                        // Save updates the active preset. The new folder hasn't selected one.
+                        shared.settings.active_profile.clear();
+                        self.pengvin = None;
+                        self.vodka = None;
+                        shared.save_settings();
+                    }
                 }
                 self.status = Some(done.status);
                 if !done.log.is_empty() || done.error.is_some() {
@@ -256,7 +272,10 @@ fn selecting_a_different_game_does_not_edit_the_previous_games_preset() {
     bindings.sync(&mut s);
     let mut install = InstallTab::new();
     install.started = true;
-    for (dir, supported) in [(&a, true), (&b, false), (&b, true)] {
+    for (dir, supported, dirty) in [
+        (&a, true, false), (&a.join("."), true, false), (&b, false, false), (&b, true, true), (&b, true, false),
+    ] {
+        if dirty { bindings.open_text(other.into()); }
         let mut status = core::inspect(dir).unwrap();
         if supported { status.game = Some(dir.join("game.exe")); }
         let (tx, rx) = mpsc::channel();
@@ -264,11 +283,17 @@ fn selecting_a_different_game_does_not_edit_the_previous_games_preset() {
         install.folder = dir.display().to_string();
         install.busy = Some(rx);
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| install.ui(ui, &mut s));
+            egui::CentralPanel::default().show(ctx, |ui| install.ui(ui, &mut s, bindings.dirty()));
         });
-        if !supported || dir == &a {
+        if !supported || dirty || dir != &b {
+            bindings.sync(&mut s);
             assert_eq!(s.settings.active_profile, id);
             assert_eq!(s.settings.game_folder, a.display().to_string());
+            assert_eq!(bindings.dirty(), dirty);
+            if dirty {
+                bindings.open_text(mine.into());
+                install.started = true;
+            }
         }
     }
     bindings.sync(&mut s);
