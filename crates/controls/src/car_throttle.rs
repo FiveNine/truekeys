@@ -9,6 +9,7 @@ pub fn accelerator(id: usize, value: f32) -> bool {
 
 #[derive(Default)]
 pub struct CarThrottle {
+    ramping: bool,
     brakes: Vec<u16>,
     level: f32,
     last_ms: Option<u64>,
@@ -60,7 +61,11 @@ impl CarThrottle {
         };
         let end = opt.end.max(opt.start);
         let span = end - opt.start;
-        if accelerating && !braking {
+        // Only a continuous accelerator press earns the preceding frame's time.
+        let ramping = accelerating && !braking;
+        let dt = if ramping && !self.ramping { 0.0 } else { dt };
+        self.ramping = ramping;
+        if ramping {
             self.level = if opt.ramp_ms == 0 {
                 end
             } else {
@@ -189,6 +194,28 @@ mod tests {
         assert_eq!(cfg.car_throttle.start, 0.2);
         assert_eq!(cfg.pressure_key, key_code("Mouse3"));
         assert!(cfg.lookup(&cfg.chain("car", false), key_code("Mouse3").unwrap()).is_none());
+    }
+
+    #[test]
+    fn a_new_press_never_counts_time_spent_coasting_or_braking() {
+        let [gas, brake] = ["F6", "F7"].map(|s| key_code(s).unwrap());
+        for start in [20, 0] {
+            let cfg = car(&alloc::format!("car_throttle_enabled = on\ncar_throttle_start = {start}"));
+            let chain = cfg.chain("car", false);
+            let mut pedal = CarThrottle::new(&cfg);
+            let mut step = |t, held: &[u16]| pedal.step(t, true, &cfg, &chain, held);
+            for t in (0..=2000).step_by(200) {
+                step(t, &[brake]);
+            }
+            let first = step(2250, &[gas]);
+            assert_eq!(first, cfg.car_throttle.start, "braking precharged the pedal");
+            let held = step(2450, &[gas]);
+            assert!(held > first);
+            let coast = step(2500, &[]);
+            assert!(coast < held);
+            assert_eq!(step(2750, &[gas]), coast);
+            assert!(step(2850, &[gas]) > coast);
+        }
     }
 
     #[test]
