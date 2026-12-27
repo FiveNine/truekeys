@@ -78,6 +78,17 @@ class Upgrade(unittest.TestCase):
         self.assertEqual(Path(self.ini).read_bytes(), old)
         self.assertEqual(os.listdir(self.dir), ['truekeys.ini'])
 
+    def test_keep_personal_groups_before_the_stock_groups_that_use_them(self):
+        old = '[groups]\n@LS_UP = MOVE_UD*-1\n[foot]\nW = @LS_UP\n'
+        new = old + '[options]\nlog = off\n'
+        user = ('[groups]\n@UP = MOVE_UP_ONLY  # my layout\n@FORWARD = @up\n'
+                '[groups]\n@LS_UP = @FORWARD,MOVE_UD*-1\n[foot]\nZ = @LS_UP\n')
+        text, _ = up.merge(user, old, new)
+        self.assertIn('@UP = MOVE_UP_ONLY  # my layout\n@FORWARD = @up\n@LS_UP = @FORWARD,MOVE_UD*-1\n', text)
+        self.assertIn('Z = @LS_UP\n', text)
+        cycle = '[groups]\n@LS_UP = @OTHER\n@OTHER = @LS_UP\n'
+        self.assertTrue(up.merge(cycle, old, new)[0].startswith(cycle))
+
     def test_users_changes_stay_and_new_bindings_arrive(self):
         old = FIRST.replace('tap_ms = 120', 'tap_ms = 90', 1)
         old = old.replace('\n[foot]\n', '\n[foot]\nF5 = JUMP   # mine\n', 1)
