@@ -78,7 +78,9 @@ pub static CONTROLS: &[ControlDef] = &[
     c("jump", Move, &["JUMP"], Some("foot")),
     c("crouch", Move, &["DUCK", "DIVE"], None),
     c("rest", Action, &["DYNAMIC_REST_SCENARIO"], None),
-    c("sprint", Move, &["SPRINT", "VEH_PUSHBIKE_SPRINT_ALT"], None),
+    // They share a default key, but each page can reset only its own sprint.
+    c("sprint", Move, &["SPRINT"], None),
+    c("pushbike_sprint", Move, &["VEH_PUSHBIKE_SPRINT_ALT"], None),
     c("enter_exit", Vehicle, &["ENTER", "QUICK_SWAP_WEAPON", "PARACHUTE_DETACH", "VEH_EXIT"], Some("foot")),
     c("interact", Action, &["CONTEXT", "CONTEXT_Y", "LOOT", "TALK", "INTERACT_LOCKON_Y", "DYNAMIC_SCENARIO"], Some("foot")),
     c("pickup", Action, &["PICKUP"], None),
