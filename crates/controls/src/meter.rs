@@ -132,12 +132,18 @@ pub fn spec_at(level: f32, key: &str, both: bool, w: f32, h: f32) -> String {
     text(&mut s, TEXT, 1.0, "TRIGGER PRESSURE", X + PAD, Y + 46.0, 26.0, Align::Left);
     percent(&mut s, level, X + W - PAD, Y + 48.0, 34.0);
     bar(&mut s, level, X + PAD, X + W - PAD, Y + 64.0, Y + 88.0);
+    let size = 17.0;
     let mut hint = String::from(if both { SPLIT_HINT } else { "MOUSE UP / DOWN - TAP " });
     if !both {
-        hint.push_str(&key_label(key));
+        let label = key_label(key);
+        hint.push_str(&label);
         hint.push_str(" TO OPEN / CLOSE");
+        if width(&hint, size) > W - 2.0 * PAD {
+            hint.clear();
+            let _ = write!(hint, "MOUSE UP/DOWN - TAP {label} TO TOGGLE");
+        }
     }
-    text(&mut s, DIM, 1.0, &hint, X + PAD, Y + 116.0, 17.0, Align::Left);
+    text(&mut s, DIM, 1.0, &hint, X + PAD, Y + 116.0, size, Align::Left);
     s.data
 }
 
@@ -821,6 +827,24 @@ mod tests {
         assert_eq!(key_label("LAlt"), "ALT");
         assert_eq!(key_label("Mouse4"), "MOUSE4");
         assert_eq!(key_label(""), "ALT");
+    }
+
+    #[test]
+    fn pressure_key_hints_fit_their_rows() {
+        let room = W - 2.0 * PAD;
+        for code in 0..=crate::config::WHEEL_DOWN {
+            let key = crate::config::key_name(code);
+            if crate::config::key_code(&key) != Some(code) {
+                continue;
+            }
+            let picture = spec(1.0, &key, false);
+            let hint = picture.lines().last().unwrap();
+            let right = hint.split(',').skip(2).filter(|&v| v != "M").step_by(2)
+                .map(|v| v.parse::<f32>().unwrap()).fold(0.0, f32::max);
+            assert!(right <= X + W - PAD, "{key} hint ends at {right}");
+            let close = alloc::format!("TAP {} TO CLOSE", key_label(&key));
+            assert!(width("TRIGGER PRESSURE", 17.0) + 20.0 + width(&close, 17.0) <= room, "{key}");
+        }
     }
 
     #[test]

@@ -88,7 +88,7 @@ impl InstallTab {
         self.busy = Some(rx);
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, shared: &mut Shared) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, shared: &mut Shared, dirty: bool) {
         let ctx = ui.ctx().clone();
         if !self.started {
             self.started = true;
@@ -102,8 +102,24 @@ impl InstallTab {
                 self.busy = None;
                 // A folder with the game in it becomes the app's game folder (the Bindings tab's too).
                 if done.status.as_ref().is_ok_and(|s| s.game.is_some()) && shared.settings.game_folder != self.folder.trim() {
-                    shared.settings.game_folder = self.folder.trim().to_string();
-                    shared.save_settings();
+                    // Keep the editor and its history on a rescan through a path alias.
+                    let current = PathBuf::from(&shared.settings.game_folder);
+                    let next = PathBuf::from(self.folder.trim());
+                    if matches!((current.canonicalize(), next.canonicalize()), (Ok(a), Ok(b)) if a == b) {
+                        self.folder = shared.settings.game_folder.clone();
+                    } else if dirty || shared.busy() {
+                        // The inspection may have started before the last edit or Save.
+                        self.started = false;
+                        self.status = None;
+                        shared.toast(tr("Finish saving or undo your changes in Bindings before switching folders."), false);
+                        ui.ctx().request_repaint();
+                        return;
+                    } else {
+                        // Save updates the active preset. The new folder hasn't selected one.
+                        shared.set_selection(self.folder.trim().to_string(), String::new());
+                        self.pengvin = None;
+                        self.vodka = None;
+                    }
                 }
                 self.status = Some(done.status);
                 if !done.log.is_empty() || done.error.is_some() {
@@ -230,4 +246,67 @@ fn status_line(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
         p.circle_filled(egui::pos2(r.rect.center().x, r.rect.top() + 9.0), 4.0, color);
         ui.add(egui::Label::new(RichText::new(text).color(theme::TEXT)).wrap());
     });
+}
+
+#[cfg(test)]
+#[test]
+fn selecting_a_different_game_does_not_edit_the_previous_games_preset() {
+    use crate::app::{data, profiles::Profiles};
+    use std::{fs, time::{Duration, Instant}};
+    let root = std::env::temp_dir().join(format!("truekeys-profile-folder-{}", std::process::id()));
+    let (a, b) = (root.join("a"), root.join("b"));
+    fs::create_dir_all(&a).unwrap();
+    fs::create_dir(&b).unwrap();
+    let mine = "[foot]\nW = MOVE_UD*-1\n";
+    let other = "[foot]\nZ = MOVE_UD*-1\n";
+    fs::write(a.join(core::INI), mine).unwrap();
+    fs::write(b.join(core::INI), other).unwrap();
+    let ctx = egui::Context::default();
+    let mut profiles = Profiles::load(&root);
+    let id = profiles.create("For A", mine).unwrap().id;
+    let settings = data::Settings { game_folder: a.display().to_string(), active_profile: id.clone(), ..Default::default() };
+    let mut s = Shared { data_dir: root.clone(), settings, profiles, running: false, last_poll: None, toasts: vec![],
+        hotkeys: None, job: None, last_outcome: None, ini_generation: 0, was_running: None, ctx: ctx.clone(), show_install: false };
+    let mut bindings = super::bindings::BindingsTab::new();
+    bindings.sync(&mut s);
+    let mut install = InstallTab::new();
+    install.started = true;
+    for (dir, supported, dirty) in [
+        (&a, true, false), (&a.join("."), true, false), (&b, false, false), (&b, true, true), (&b, true, false),
+    ] {
+        if dirty { bindings.open_text(other.into()); }
+        let mut status = core::inspect(dir).unwrap();
+        if supported { status.game = Some(dir.join("game.exe")); }
+        let (tx, rx) = mpsc::channel();
+        tx.send(Done { status: Ok(status), log: vec![], error: None }).unwrap();
+        install.folder = dir.display().to_string();
+        install.busy = Some(rx);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| install.ui(ui, &mut s, bindings.dirty()));
+        });
+        if !supported || dirty || dir != &b {
+            bindings.sync(&mut s);
+            assert_eq!(s.settings.active_profile, id);
+            assert_eq!(s.settings.game_folder, a.display().to_string());
+            assert_eq!(bindings.dirty(), dirty);
+            if dirty {
+                bindings.open_text(mine.into());
+                install.started = true;
+            }
+        }
+    }
+    bindings.sync(&mut s);
+    let edit = format!("{other}Q = MOVE_LR*-1\n");
+    bindings.open_text(edit.clone());
+    bindings.save(&mut s);
+    let start = Instant::now();
+    while s.busy() {
+        s.finish_job();
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(fs::read_to_string(b.join(core::INI)).unwrap(), edit);
+    assert_eq!(s.profiles.text(&id).as_deref(), Some(mine));
+    assert!(data::Settings::load(&root).active_profile.is_empty());
+    fs::remove_dir_all(root).unwrap();
 }

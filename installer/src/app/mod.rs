@@ -1,6 +1,10 @@
 //! The app's own services: its settings and data folder, profiles, backups, what the game reports,
 //! global hotkeys, and saving truekeys.ini safely.
 
+#[allow(dead_code)]
+#[path = "../../../crates/controls/src/live_frame.rs"]
+pub(crate) mod live_frame;
+
 pub mod backups;
 pub mod data;
 #[cfg(not(windows))]

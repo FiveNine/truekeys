@@ -26,4 +26,4 @@ asi = ["truekeys-host/larp-game-dir"]
 
 [dependencies]
 truekeys-host = { path = "../host" }
-truekeys-controls = { path = "../controls" }
+truekeys-controls = { path = "../controls", features = ["live"] }

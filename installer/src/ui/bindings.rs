@@ -5,8 +5,9 @@
 //! app::engine).
 
 use crate::i18n::tr;
-use std::collections::BTreeMap;
-use std::time::SystemTime;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
@@ -19,6 +20,37 @@ use crate::editor::ops::AddTo;
 use crate::app::share;
 use crate::editor::{actions, layout, ops, presets};
 
+// Limit routine disk checks during live repaints. Save results and folder
+// switches still go through the editor's normal sync path immediately.
+const FILE_CHECK_INTERVAL: Duration = Duration::from_millis(500);
+
+/// Keycaps use canonical names. Resolve the runtime's virtual key codes once for all layouts.
+static LIVE_CODES: LazyLock<HashMap<&'static str, u16>> = LazyLock::new(|| {
+    keys::all_keys().iter()
+        .filter_map(|key| super::live::code(key).map(|code| (key.as_str(), code)))
+        .collect()
+});
+
+/// Diffing is quadratic. Cache the visible hunks by both inputs so the
+/// display never needs to participate in saves, reloads or undo history.
+#[derive(Default)]
+struct DiffCache {
+    base: String,
+    text: String,
+    hunks: Vec<Vec<doc::DiffLine>>,
+}
+
+impl DiffCache {
+    fn changes(&mut self, base: &str, text: &str) -> &[Vec<doc::DiffLine>] {
+        if base != self.base || text != self.text {
+            base.clone_into(&mut self.base);
+            text.clone_into(&mut self.text);
+            self.hunks = if base == text { Vec::new() } else { doc::diff_hunks(base, text, 1) };
+        }
+        &self.hunks
+    }
+}
+
 /// The file being edited and its history.
 struct Editor {
     doc: Doc,
@@ -29,15 +61,22 @@ struct Editor {
     base: String,
     /// Only replace a waiting draft this editor restored, saved or reviewed.
     queued: Option<String>,
-    /// Use that draft as the baseline when reopening a running game.
-    reopened: bool,
+    /// A saved native edit can be newer than the live file.
+    using_queue: bool,
     /// When the game's file was last read, to notice changes made outside the app.
     stamp: Option<SystemTime>,
     undo: Vec<String>,
     redo: Vec<String>,
     default_model: Model,
-    /// Cached views: (state id) -> (view of this file, view of the default).
-    views: BTreeMap<&'static str, (View, View)>,
+    views: BTreeMap<(&'static str, Option<&'static str>), Arc<Board>>,
+}
+
+/// Reused until a binding or language changes. Live repaints only need to
+/// look up the keys, even while the drawer or a drag is editing the model.
+struct Board {
+    view: View,
+    changed: BTreeSet<String>,
+    numpad_used: bool,
 }
 
 impl Editor {
@@ -46,12 +85,15 @@ impl Editor {
         let model = Model::build(&doc);
         let warnings = model::warnings(&model);
         let default_model = Model::build(&Doc::parse(crate::editor::default_ini()));
-        Editor { doc, model, warnings, base: text.clone(), queued: None, reopened: false, text, stamp, undo: Vec::new(), redo: Vec::new(), default_model, views: BTreeMap::new() }
+        Editor { doc, model, warnings, base: text.clone(), queued: None, using_queue: false, text, stamp, undo: Vec::new(), redo: Vec::new(), default_model, views: BTreeMap::new() }
+    }
+
+    fn saved_text(&self) -> &str {
+        self.queued.as_deref().filter(|_| self.using_queue).unwrap_or(&self.base)
     }
 
     fn dirty(&self) -> bool {
-        let saved = if self.reopened { self.queued.as_deref() } else { None };
-        self.text != saved.unwrap_or(&self.base)
+        self.text != self.saved_text()
     }
 
     /// Replaces the text (one undo step).
@@ -88,13 +130,22 @@ impl Editor {
         }
     }
 
-    fn views(&mut self, state: &'static State) -> &(View, View) {
-        if !self.views.contains_key(state.id) {
-            let v = model::state_view(&self.model, state);
-            let d = model::state_view(&self.default_model, state);
-            self.views.insert(state.id, (v, d));
-        }
-        &self.views[state.id]
+    fn board(&mut self, state: &'static State) -> &Arc<Board> {
+        self.board_for(state, None)
+    }
+
+    fn board_for(&mut self, state: &'static State, base: Option<&'static str>) -> &Arc<Board> {
+        self.views.entry((state.id, base)).or_insert_with(|| {
+            let view = model::live_view(&self.model, state, base);
+            let default = model::live_view(&self.default_model, state, base);
+            // Include keys removed from the default as well as new bindings.
+            let changed = view.keys.keys()
+                .chain(default.keys.keys().filter(|k| !view.keys.contains_key(*k)))
+                .filter(|k| model::slot_sig(view.keys.get(*k)) != model::slot_sig(default.keys.get(*k)))
+                .cloned().collect();
+            let numpad_used = view.keys.iter().any(|(k, s)| k.starts_with("Num") && !s.controls.is_empty());
+            Arc::new(Board { view, changed, numpad_used })
+        })
     }
 
     /// Runs an edit; its notes become toasts.
@@ -148,10 +199,15 @@ enum Capture {
 }
 
 pub struct BindingsTab {
+    live: super::live::Live,
     ed: Option<Editor>,
     load_error: Option<String>,
     loaded_folder: String,
     loaded_generation: u64,
+    loaded_profile: String,
+    next_file_check: Instant,
+    saved_diff: DiffCache,
+    default_diff: DiffCache,
     state: &'static State,
     selected: Option<String>,
     search: String,
@@ -217,10 +273,15 @@ impl BindingsTab {
     pub fn new() -> Self {
         #[allow(unused_mut)]
         let mut t = BindingsTab {
+            live: Default::default(),
             ed: None,
             load_error: None,
             loaded_folder: String::new(),
             loaded_generation: u64::MAX,
+            loaded_profile: String::new(),
+            next_file_check: Instant::now(),
+            saved_diff: DiffCache::default(),
+            default_diff: DiffCache::default(),
             state: &STATES[0],
             selected: None,
             search: String::new(),
@@ -292,6 +353,17 @@ impl BindingsTab {
     /// Keeps the editor in step with the game's truekeys.ini: loads it, reloads it after a save or
     /// a profile switch, and notices outside changes.
     pub fn sync(&mut self, shared: &mut Shared) {
+        let now = Instant::now();
+        if now < self.next_file_check
+            && self.loaded_folder == shared.settings.game_folder.trim()
+            && self.loaded_generation == shared.ini_generation
+            && self.loaded_profile == shared.settings.active_profile
+            && self.ed.as_ref().is_some_and(|ed| ed.stamp.is_some())
+        {
+            return;
+        }
+        self.next_file_check = now + FILE_CHECK_INTERVAL;
+        self.loaded_profile.clone_from(&shared.settings.active_profile);
         let folder = shared.settings.game_folder.trim().to_string();
         let Some(path) = shared.settings.ini_path() else {
             self.ed = None;
@@ -322,29 +394,32 @@ impl BindingsTab {
                 Some(text) => {
                     // After our own save: keep the history, take the file as the new base.
                     if let (true, Some(ed)) = (saved_ours, self.ed.as_mut()) {
-                        if (!saving && !ed.dirty()) || ed.text == text {
+                        let reload = !saving && !ed.dirty();
+                        if let Some(out) = saved {
+                            // A switch can leave [native] on disk unchanged. Edit the complete
+                            // preset, but never accept a pending edit this tab didn't see.
+                            let matches = written == Some(&text);
+                            ed.queued = out.staged.as_ref().filter(|draft| {
+                                saving || (matches && (reload || ed.text == **draft))
+                            }).cloned();
+                            ed.using_queue = matches && ed.queued.is_some();
+                        } else if ed.base != text {
+                            ed.using_queue = false;
+                        }
+                        if reload || ed.text == text {
                             self.outside_change = false;
-                            ed.base = text.clone();
-                            ed.reopened = false;
-                            if let Some(out) = saved {
-                                ed.queued = out.staged.clone();
-                            }
-                            if ed.text != text {
-                                ed.text = text;
+                            ed.base = text;
+                            if reload && ed.text != ed.saved_text() {
+                                ed.text = ed.saved_text().to_owned();
                                 ed.rebuild();
                             }
-                            ed.stamp = stamp;
                             self.load_error = None;
-                            return;
-                        }
-                        // A second writer can replace the file before we collect the save result.
-                        if text != *written.unwrap_or(&ed.base) {
-                            self.outside_change = true;
-                        }
-                        ed.base = text;
-                        ed.reopened = false;
-                        if let Some(out) = saved {
-                            ed.queued = out.staged.clone();
+                        } else {
+                            // A second writer can replace the file before we collect the save result.
+                            if text != *written.unwrap_or(&ed.base) {
+                                self.outside_change = true;
+                            }
+                            ed.base = text;
                         }
                         ed.stamp = stamp;
                         return;
@@ -359,7 +434,7 @@ impl BindingsTab {
                     self.ed = Some(if let Some(p) = waiting {
                         let mut ed = Editor::new(p.text.clone(), stamp);
                         ed.queued = Some(std::mem::replace(&mut ed.base, text));
-                        ed.reopened = true;
+                        ed.using_queue = true;
                         ed
                     } else {
                         Editor::new(text, stamp)
@@ -394,9 +469,9 @@ impl BindingsTab {
         }
         // Changed outside the app (an editor, the game writing its default, another tool)?
         if let Some(ed) = self.ed.as_mut() {
-            if let Some(saved) = ed.queued.as_ref().filter(|_| ed.reopened) {
+            if let Some(saved) = ed.queued.as_ref().filter(|_| ed.using_queue) {
                 if shared.last_poll.as_ref().and_then(|p| p.waiting.as_ref()).is_none_or(|p| p.text != *saved) {
-                    ed.reopened = false; // The on-disk queue disappeared. Keep the visible draft for retry.
+                    ed.using_queue = false; // The on-disk queue disappeared. Keep the visible draft for retry.
                 }
             }
             if stamp.is_some() && stamp != ed.stamp {
@@ -412,7 +487,7 @@ impl BindingsTab {
                             ed.undo.clear();
                             shared.toast(tr("truekeys.ini changed outside the app: loaded the new file."), true);
                         }
-                        ed.reopened = false;
+                        ed.using_queue = false;
                     }
                 }
             }
@@ -428,7 +503,18 @@ impl BindingsTab {
 
     /// Writes the bindings to the game, and to the preset in use when it is one of yours.
     pub fn save(&mut self, shared: &mut Shared) {
-        let Some(ed) = &self.ed else { return };
+        let Some(ed) = self.ed.as_mut() else { return };
+        // A second window can finish its pending write before our next poll.
+        if let Some(live) = shared.settings.ini_path().and_then(|p| crate::app::files::read_checked(&p).ok()) {
+            if live != ed.base && live != ed.text {
+                ed.base = live;
+                ed.using_queue = false;
+                self.outside_change = true;
+            }
+        }
+        if self.outside_change {
+            return shared.toast(tr("truekeys.ini was changed outside the app while you had unsaved changes here."), false);
+        }
         let previous = match shared.waiting() {
             Ok(entry) => entry.map(|p| p.text),
             Err(e) => return shared.toast(tr_format!("Couldn't read the waiting bindings ({e}).", e = e), false),
@@ -439,19 +525,24 @@ impl BindingsTab {
         }
         match shared.active_preset() {
             Some((id, name, false)) => {
-                if let Err(e) = shared.profiles.write_text(&id, &ed.text) {
-                    shared.toast(tr_format!("Couldn't update the preset {name}: {e}", name = name, e = e), false);
-                }
-                shared.start_save(ed.text.clone(), &name, Some(id), None, previous);
+                // Older settings can still name a preset from a different game folder.
+                // The draft stays editable. A second Save will target this game only.
+                let Some(update) = shared.profiles.update(&id).filter(|p| {
+                    p.matches(ed.saved_text()) || ed.queued.as_ref().is_some_and(|q| p.matches(q))
+                }) else {
+                    shared.set_selection(shared.settings.game_folder.clone(), String::new());
+                    return shared.toast(tr("The preset no longer matches and was deselected. Review your bindings before saving again."), false);
+                };
+                shared.start_save(ed.text.clone(), &name, Some(id), None, previous, Some(update));
             }
-            _ => shared.start_save(ed.text.clone(), tr("Bindings"), None, None, previous),
+            _ => shared.start_save(ed.text.clone(), tr("Bindings"), None, None, previous, None),
         }
         self.saving = shared.busy();
     }
 
     pub(super) fn saved_for_close(&self, shared: &Shared) -> bool {
         let (Some(ed), Some(out)) = (&self.ed, &shared.last_outcome) else { return false };
-        if self.outside_change || !out.describe().1 {
+        if self.outside_change || out.preset_warning.is_some() || !out.describe().1 {
             return false;
         }
         // A live save may be complete even though [native] still differs from the live file.
@@ -685,8 +776,7 @@ impl BindingsTab {
                 Some(true) => {
                     self.switch_to = None;
                     if let Some(ed) = self.ed.as_mut() {
-                        let base = ed.base.clone();
-                        ed.set_text(base);
+                        ed.set_text(ed.saved_text().to_owned());
                     }
                     shared.apply_profile(&id);
                 }
@@ -720,6 +810,19 @@ impl BindingsTab {
 
     pub fn ui(&mut self, ctx: &egui::Context, shared: &mut Shared) {
         self.sync(shared);
+        let mut switched = false;
+        // Detach from the old game even when the new folder has no bindings.
+        let session = self.ed.as_ref().and(shared.presence().live());
+        if let Some(id) = self.live.poll(ctx, session) {
+            if self.state.id != id && self.drag.is_none() && self.capture.is_none() && self.picker.is_none() && !self.dirty() {
+                if let Some(state) = model::state(id) {
+                    self.state = state;
+                    switched = true;
+                    self.selected = None;
+                    self.expanded.clear();
+                }
+            }
+        }
         self.shortcuts(ctx, shared);
         if self.ed.is_none() {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ctx, |ui| {
@@ -739,10 +842,11 @@ impl BindingsTab {
             });
             return;
         }
-        self.sidebar(ctx);
+        self.sidebar(ctx, switched);
         self.drawer(ctx, shared);
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::symmetric(24, 18))).show(ctx, |ui| {
             self.header(ui, shared);
+            self.live_controls(ui, shared);
             ui.add_space(10.0);
             egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
                 self.board(ui, shared);
@@ -785,7 +889,7 @@ impl BindingsTab {
         }
     }
 
-    fn sidebar(&mut self, ctx: &egui::Context) {
+    fn sidebar(&mut self, ctx: &egui::Context, switched: bool) {
         let issues: BTreeMap<&str, usize> = self.ed.as_ref().map_or_else(BTreeMap::new, |ed| {
             let mut m = BTreeMap::new();
             for w in &ed.warnings {
@@ -806,14 +910,37 @@ impl BindingsTab {
                         ui.add_space(2.0);
                         for s in STATES.iter().filter(|s| s.group == group) {
                             let selected = std::ptr::eq(self.state, s);
-                            if side_item(ui, tr(s.label), selected, issues.get(s.id).copied().unwrap_or(0)).clicked() {
+                            let item = side_item(ui, tr(s.label), selected, issues.get(s.id).copied().unwrap_or(0));
+                            if switched && selected {
+                                item.scroll_to_me(None);
+                            }
+                            if item.clicked() {
                                 self.state = s;
+                                self.live.follow = false;
                             }
                         }
                         ui.add_space(14.0);
                     }
                 });
             });
+    }
+
+    fn live_controls(&mut self, ui: &mut egui::Ui, shared: &Shared) {
+        if self.live.available() {
+            ui.horizontal_wrapped(|ui| {
+                if ui.checkbox(&mut self.live.follow, tr("Follow game")).changed() && self.live.follow {
+                    self.selected = None;
+                    self.expanded.clear();
+                }
+                ui.checkbox(&mut self.live.highlight, tr("Highlight keys"))
+                    .on_hover_text(tr("Includes unbound keys while the game has focus."));
+                if self.live.connected() {
+                    theme::pill(ui, tr("Live"), theme::GOOD);
+                } else if shared.presence().waiting() {
+                    theme::pill(ui, tr("Waiting for game"), theme::WARN);
+                }
+            });
+        }
     }
 
     fn header(&mut self, ui: &mut egui::Ui, shared: &mut Shared) {
@@ -942,11 +1069,9 @@ impl BindingsTab {
         let state = self.state;
         let search = KeySearch::new(&self.search);
         let Some(ed) = self.ed.as_mut() else { return };
-        let (view, def) = ed.views(state);
-        let view = view.clone();
-        let def = def.clone();
-        let numpad_used = view.keys.iter().any(|(k, s)| k.starts_with("Num") && !s.controls.is_empty());
-        let numpad = self.show_numpad || numpad_used;
+        let base = self.live.base_for(state.id).filter(|_| !ed.dirty());
+        let board = Arc::clone(ed.board_for(state, base));
+        let numpad = self.show_numpad || board.numpad_used;
         let dvorak = shared.settings.dvorak_diagram;
 
         let avail = ui.available_width().max(700.0);
@@ -959,7 +1084,7 @@ impl BindingsTab {
         let origin = ui.cursor().min;
         let mut max = origin;
         let mut cap = |ui: &mut egui::Ui, this: &mut BindingsTab, key: &str, text: &str, rect: Rect| {
-            this.keycap(ui, shared, &view, &def, key, text, rect.shrink(gap / 2.0), &search);
+            this.keycap(ui, shared, &board, key, text, rect.shrink(gap / 2.0), &search);
         };
         let mut place = |ui: &mut egui::Ui, this: &mut BindingsTab, rows: &[layout::Row], x0: f32| -> Pos2 {
             let mut y = origin.y;
@@ -1013,7 +1138,7 @@ impl BindingsTab {
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             let label = |s: &str| RichText::new(s).color(theme::MUTED).size(12.0);
-            if !numpad_used {
+            if !board.numpad_used {
                 ui.checkbox(&mut self.show_numpad, label(tr("Show the numpad")));
             }
             if ui.checkbox(&mut shared.settings.dvorak_diagram, label(tr("Show the US Dvorak keyboard diagram"))).changed() {
@@ -1023,12 +1148,13 @@ impl BindingsTab {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn keycap(&mut self, ui: &mut egui::Ui, shared: &mut Shared, view: &View, def: &View, key: &str, cap: &str, rect: Rect, search: &KeySearch) {
-        let slot = view.keys.get(key);
+    fn keycap(&mut self, ui: &mut egui::Ui, shared: &mut Shared, board: &Board, key: &str, cap: &str, rect: Rect, search: &KeySearch) {
+        let slot = board.view.keys.get(key);
         let primary = slot.and_then(model::primary);
         let extra = slot.map_or(0, model::extra_count);
-        let changed = model::slot_sig(slot) != model::slot_sig(def.keys.get(key));
+        let changed = board.changed.contains(key);
         let selected = self.selected.as_deref() == Some(key);
+        let pressed = self.live.pressed_code(LIVE_CODES.get(key).copied());
         let id = ui.id().with(("cap", key));
         let resp = ui.interact(rect, id, Sense::click_and_drag());
         let matches = search.matches(key, slot);
@@ -1048,9 +1174,15 @@ impl BindingsTab {
             (false, true) => Color32::from_rgb(0x24, 0x29, 0x35),
             (false, false) => theme::CAP_OFF,
         };
-        let edge = if selected && !drop_target { theme::ACCENT } else if bound { theme::CAP_EDGE } else { theme::LINE };
+        let fill = if pressed { Color32::from_rgb(15, 102, 98) } else { fill };
+        let edge = match (pressed, selected && !drop_target, bound) {
+            (true, _, _) => Color32::from_rgb(97, 255, 217),
+            (_, true, _) => theme::ACCENT,
+            (_, _, true) => theme::CAP_EDGE,
+            _ => theme::LINE,
+        };
         let r = CornerRadius::same(7);
-        p.rect(rect, r, fill.gamma_multiply(dim), Stroke::new(if selected && !drop_target { 2.0_f32 } else { 1.0_f32 }, edge.gamma_multiply(dim)), egui::StrokeKind::Inside);
+        p.rect(rect, r, fill.gamma_multiply(dim), Stroke::new(if pressed || selected && !drop_target { 2.0_f32 } else { 1.0_f32 }, edge.gamma_multiply(dim)), egui::StrokeKind::Inside);
         if drop_target {
             // Where it lands: a dashed accent outline, as the web editor had.
             let q = rect.shrink(1.5);
@@ -1064,9 +1196,9 @@ impl BindingsTab {
             p.rect_filled(bar, CornerRadius::same(2), cat_color(c.cat).gamma_multiply(dim));
         }
         let text_x = rect.left() + if bound { 10.0 } else { 7.0 };
-        let name_color = if bound { theme::MUTED } else { theme::CAP_OFF_TEXT };
+        let name_color = if pressed { Color32::WHITE } else if bound { theme::MUTED } else { theme::CAP_OFF_TEXT };
         let label = primary.map(|c| {
-            let color = if c.inherited || (c.alias && !c.internal_alias) { theme::MUTED } else { theme::TEXT };
+            let color = if !pressed && (c.inherited || (c.alias && !c.internal_alias)) { theme::MUTED } else { theme::TEXT };
             let short = cap_label(&c.label);
             (if extra > 0 { format!("{short} +{extra}") } else { short }, color)
         });
@@ -1125,6 +1257,7 @@ impl BindingsTab {
         } else {
             resp
         };
+        if resp.clicked() || resp.drag_started() { self.live.follow = false; }
         if resp.clicked() {
             self.selected = Some(key.to_string());
             self.drawer = Drawer::Key;
@@ -1183,7 +1316,9 @@ impl BindingsTab {
 
     fn drawer(&mut self, ctx: &egui::Context, shared: &mut Shared) {
         let n_issues = self.ed.as_ref().map_or(0, |e| e.warnings.len());
-        let n_changes = self.ed.as_ref().map_or(0, |e| doc::diff_hunks(&e.base, &e.text, 0).iter().map(|h| h.iter().filter(|l| l.kind != ' ').count()).sum());
+        let n_changes = self.ed.as_ref().map_or(0, |ed| {
+            self.saved_diff.changes(&ed.base, &ed.text).iter().flatten().filter(|line| line.kind != ' ').count()
+        });
         egui::TopBottomPanel::bottom("drawer")
             .resizable(self.drawer_open)
             .min_height(if self.drawer_open { 180.0 } else { 0.0 })
@@ -1228,10 +1363,12 @@ impl BindingsTab {
         };
         let state = self.state;
         let Some(ed) = self.ed.as_mut() else { return };
-        let (view, def) = ed.views(state).clone();
-        let slot = view.keys.get(&key).cloned().unwrap_or_default();
-        let def_sig = model::slot_sig(def.keys.get(&key));
-        let changed = model::slot_sig(Some(&slot)) != def_sig;
+        // Editing always uses the manually selected layout, even when a
+        // live overlay was visible just before this key was selected.
+        let board = Arc::clone(ed.board(state));
+        let empty = model::Slot::default();
+        let slot = board.view.keys.get(&key).unwrap_or(&empty);
+        let changed = board.changed.contains(&key);
         ui.horizontal(|ui| {
             let name = key_label(&key);
             ui.label(RichText::new(if name.chars().count() == 1 && !name.chars().all(char::is_alphanumeric) { format!("{key} ({name})") } else { name }).size(18.0).strong().color(theme::TEXT));
@@ -1258,7 +1395,7 @@ impl BindingsTab {
             });
         });
         ui.add_space(6.0);
-        let rows = model::key_rows(&ed.model, &slot);
+        let rows = model::key_rows(&ed.model, slot);
         if rows.is_empty() {
             ui.label(theme::muted(tr("This key does nothing here. Add an action to give it one.")));
             return;
@@ -1387,6 +1524,7 @@ impl BindingsTab {
                     if ui.add(theme::ghost(RichText::new(tr("Show")).color(theme::ACCENT))).clicked() {
                         if let Some(s) = model::state(sid) {
                             self.state = s;
+                            self.live.follow = false;
                         }
                         if let Some(k) = &w.key {
                             self.selected = Some(k.clone());
@@ -1399,14 +1537,17 @@ impl BindingsTab {
     }
 
     fn changes_panel(&mut self, ui: &mut egui::Ui) {
-        let Some(ed) = self.ed.as_ref() else { return };
+        let Some(ed) = self.ed.as_mut() else { return };
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.changes_vs_default, false, tr("Unsaved changes"));
             ui.selectable_value(&mut self.changes_vs_default, true, tr("Everything changed from the default"));
         });
         ui.add_space(6.0);
-        let (a, b) = if self.changes_vs_default { (crate::editor::default_ini(), ed.text.as_str()) } else { (ed.base.as_str(), ed.text.as_str()) };
-        let hunks = doc::diff_hunks(a, b, 1);
+        let hunks = if self.changes_vs_default {
+            self.default_diff.changes(crate::editor::default_ini(), &ed.text)
+        } else {
+            self.saved_diff.changes(&ed.base, &ed.text)
+        };
         if hunks.is_empty() {
             ui.label(theme::muted(if self.changes_vs_default { tr("Your file is the default.") } else { tr("Nothing unsaved.") }));
             return;
@@ -1936,9 +2077,110 @@ fn banner(ui: &mut egui::Ui, color: Color32, text: &str, buttons: Option<&mut dy
 
 
 #[cfg(test)]
+mod live_cache_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn changes_follow_edits_undo_redo_and_new_baselines() {
+        let first = "[foot]\nQ = COVER\n";
+        let second = "[foot]\nE = COVER\n";
+        let external = "[foot]\nF = COVER\n";
+        let mut ed = Editor::new(first.into(), None);
+        let mut cache = DiffCache::default();
+        assert!(cache.changes(&ed.base, &ed.text).is_empty());
+        ed.set_text(second.into());
+        let ptr = cache.changes(&ed.base, &ed.text).as_ptr();
+        assert_eq!(cache.changes(first, second), doc::diff_hunks(first, second, 1));
+        assert_eq!(cache.changes(&ed.base, &ed.text).as_ptr(), ptr);
+        ed.undo();
+        assert!(cache.changes(&ed.base, &ed.text).is_empty());
+        ed.redo();
+        ed.base = external.into();
+        assert_eq!(cache.changes(&ed.base, &ed.text), doc::diff_hunks(external, second, 1));
+        ed.base.clone_from(&ed.text);
+        assert!(cache.changes(&ed.base, &ed.text).is_empty());
+    }
+
+    #[test]
+    fn cached_codes_match_the_keyboard_and_mouse() {
+        let check = |key: &str| assert_eq!(LIVE_CODES.get(key).copied(), super::super::live::code(key), "{key}");
+        for block in layout::BLOCKS {
+            for row in block {
+                if let layout::Row::Keys(caps) = row {
+                    for cap in *caps {
+                        check(cap.key);
+                    }
+                }
+            }
+        }
+        for &(key, _) in layout::MOUSE {
+            check(key);
+        }
+    }
+
+    #[test]
+    fn live_repaints_never_delay_a_save_result_or_folder_switch() {
+        let dir = std::env::temp_dir().join(format!("truekeys-board-files-{}", std::process::id()));
+        let other = dir.join("other");
+        fs::create_dir_all(&other).unwrap();
+        let ini = dir.join(crate::core::INI);
+        fs::write(&ini, "first").unwrap();
+        fs::write(other.join(crate::core::INI), "second").unwrap();
+        let mut shared = super::super::test_shared(&egui::Context::default(), &dir);
+        shared.settings.game_folder = dir.display().to_string();
+        let mut tab = BindingsTab::new();
+        tab.sync(&mut shared);
+        let later = Instant::now() + Duration::from_secs(60);
+        tab.next_file_check = later;
+        fs::write(&ini, "saved").unwrap();
+        tab.sync(&mut shared);
+        assert_eq!(tab.ed.as_ref().unwrap().base, "first");
+        shared.ini_generation += 1;
+        tab.sync(&mut shared);
+        assert_eq!(tab.ed.as_ref().unwrap().base, "saved");
+        tab.next_file_check = later;
+        shared.settings.game_folder = other.display().to_string();
+        tab.sync(&mut shared);
+        assert_eq!(tab.ed.as_ref().unwrap().base, "second");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
 mod language_tests {
     use super::*;
     use crate::i18n::{self, Language};
+    #[test]
+    fn cached_radio_views_distinguish_live_bases_and_manual_selection() {
+        let mut ed = Editor::new(crate::editor::default_ini().to_owned(), None);
+        let radio = model::state("radio").unwrap();
+        let boat = Arc::clone(ed.board_for(radio, Some("boat")));
+        let foot = Arc::clone(ed.board_for(radio, Some("foot")));
+        assert_ne!(boat.view.order, foot.view.order);
+        assert!(boat.changed.is_empty() && foot.changed.is_empty());
+        assert!(!Arc::ptr_eq(&foot, ed.board(radio)));
+        assert!(Arc::ptr_eq(&boat, ed.board_for(radio, Some("boat"))));
+    }
+
+    #[test]
+    fn board_cache_tracks_added_and_removed_keys_through_undo() {
+        let text = crate::editor::default_ini().to_owned();
+        let mut ed = Editor::new(text.clone(), None);
+        let state = model::state("foot").unwrap();
+        let original = Arc::clone(ed.board(state));
+        assert!(original.changed.is_empty());
+        assert!(Arc::ptr_eq(&original, ed.board(state)));
+        ed.set_text(text.replacen("M = MAP", "K = MAP", 1));
+        let changed = Arc::clone(ed.board(state));
+        assert!(!Arc::ptr_eq(&original, &changed));
+        assert!(changed.changed.contains("K") && changed.changed.contains("M"));
+        ed.undo();
+        assert!(ed.board(state).changed.is_empty());
+        ed.redo();
+        assert_eq!(ed.board(state).changed, changed.changed);
+    }
+
     #[test]
     fn keyboard_and_picker_agree_on_canonical_attack_names_in_all_languages() {
         let id = actions::find("ATTACK").unwrap().index;
@@ -1982,7 +2224,7 @@ mod language_tests {
             assert!(e.dirty());
             assert_eq!((e.text.as_str(), e.base.as_str(), e.undo.as_slice()), (changed.as_str(), original.as_str(), std::slice::from_ref(&original)));
             assert_eq!(e.doc.text(), changed);
-            let by_state: Vec<_> = STATES.iter().flat_map(|st| e.views(st).0.keys.iter()
+            let by_state: Vec<_> = STATES.iter().flat_map(|st| e.board(st).view.keys.iter()
                 .map(|(key, slot)| (st.id, key.clone(), model::slot_sig(Some(slot)))).collect::<Vec<_>>()).collect();
             if let Some(last) = &previous { assert_eq!(last, &by_state); }
             previous = Some(by_state);
@@ -2108,6 +2350,153 @@ mod save_sync {
         assert_eq!(fs::read_to_string(d.join("truekeys.ini")).unwrap(), OLD);
         fs::remove_dir_all(d).unwrap();
         fs::remove_dir_all(other).unwrap();
+    }
+
+    #[test]
+    fn movement_edits_keep_the_active_presets_waiting_native_key() {
+        let (d, mut s, mut b) = fixture("active-preset");
+        b.open_text(OLD.into());
+        let status = d.join(game::STATUS_FILE);
+        fs::write(&status, "loads 0\n").unwrap();
+        let ctx = s.ctx.clone();
+        s.tick(&ctx);
+        let jump = OLD.replace("Space", "LShift");
+        let id = s.profiles.create("Jump", &jump).unwrap().id;
+        s.apply_profile(&id);
+        wait(|| { s.tick(&ctx); !s.busy() });
+        b.sync(&mut s);
+        assert!(!b.dirty() && !b.outside_change);
+        let visible = b.ed.as_ref().unwrap().text.clone();
+        b.open_text(visible.replace("W = MOVE_UD*-1", "S = MOVE_UD"));
+        b.save(&mut s);
+        let ini = d.join("truekeys.ini");
+        wait(|| fs::read_to_string(&ini).ok().as_deref() == Some(LIVE));
+        fs::write(&status, "loads 1\n").unwrap();
+        wait(|| { s.tick(&ctx); !s.busy() });
+        b.sync(&mut s);
+        assert_eq!((s.pending(), s.profiles.text(&id)), (Some(NEW.into()), Some(NEW.into())));
+        assert!(!b.dirty() && !b.outside_change);
+        // Explicitly restoring the live key cancels the pending edit with no live write.
+        b.open_text(LIVE.into());
+        assert!(b.dirty());
+        b.ed.as_mut().unwrap().undo();
+        assert!(!b.dirty());
+        b.ed.as_mut().unwrap().redo();
+        b.save(&mut s);
+        wait(|| { s.tick(&ctx); !s.busy() });
+        b.sync(&mut s);
+        assert!(s.pending().is_none() && !b.dirty() && !b.outside_change);
+        assert_eq!(s.profiles.text(&id).as_deref(), Some(LIVE));
+        assert_eq!(fs::read_to_string(ini).unwrap(), LIVE);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_switch_during_editing_does_not_authorize_overwriting_an_unseen_preset() {
+        let (d, mut s, mut b) = fixture("switch-hotkey");
+        let jump = OLD.replace("Space", "H");
+        let id = s.profiles.create("Jump", &jump).unwrap().id;
+        fs::write(d.join(game::STATUS_FILE), "loads 0\n").unwrap();
+        s.tick(&s.ctx.clone());
+        s.apply_profile(&id); // e.g. the profile hotkey, with a draft already in the editor
+        finish(&mut s, &mut b);
+        assert!(b.dirty() && !b.outside_change);
+        assert_eq!(b.ed.as_ref().unwrap().text, NEW);
+        b.save(&mut s);
+        assert!(!s.busy());
+        assert_eq!(s.pending().as_ref(), Some(&jump));
+        assert_eq!(s.profiles.text(&id), Some(jump));
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_failed_live_save_cannot_replace_the_active_profile() {
+        for mode in ["backup", "rollback", "queue-race", "other-editor"] {
+            let (d, mut s, mut b) = fixture(&format!("profile-{mode}"));
+            let status = d.join(game::STATUS_FILE);
+            fs::write(&status, "loads 0\n").unwrap();
+            let ctx = s.ctx.clone();
+            s.tick(&ctx);
+            let id = s.profiles.create("Mine", OLD).unwrap().id;
+            s.settings.active_profile = id.clone();
+            if mode == "backup" {
+                fs::write(s.backups_dir(), "not a directory").unwrap();
+            }
+            b.save(&mut s);
+            let other = OLD.replace("Space", "H");
+            if mode != "backup" {
+                wait(|| fs::read_to_string(d.join("truekeys.ini")).ok().as_deref() == Some(LIVE));
+                if mode == "queue-race" {
+                    fs::write(d.join("pending.ini"), "another draft").unwrap();
+                }
+                if mode == "other-editor" {
+                    fs::write(d.join("profiles").join(format!("{id}.ini")), &other).unwrap();
+                }
+                let problems = usize::from(mode == "rollback");
+                fs::write(&status, format!("loads 1\nproblems {problems}\n")).unwrap();
+            }
+            wait(|| { s.tick(&ctx); !s.busy() });
+            b.sync(&mut s);
+            let out = s.last_outcome.as_ref().unwrap();
+            assert!(out.error.is_some() || out.rolled_back || mode == "other-editor", "{mode}");
+            assert_eq!(s.profiles.text(&id).as_deref(), Some(if mode == "other-editor" { &other[..] } else { OLD }), "{mode}");
+            assert_eq!(b.ed.as_ref().unwrap().text, NEW);
+            if mode == "queue-race" {
+                assert_eq!(fs::read_to_string(d.join("pending.ini")).unwrap(), "another draft");
+            }
+            if mode == "other-editor" {
+                assert!(out.preset_warning.is_some());
+                assert_eq!(s.pending().as_deref(), Some(NEW));
+            }
+            assert!(!b.saved_for_close(&s));
+            fs::remove_dir_all(d).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_newer_file_before_the_next_poll_still_needs_a_choice() {
+        let (d, mut s, mut b) = fixture("before-poll");
+        let path = d.join("truekeys.ini");
+        let latest = OLD.replace("Space", "H");
+        fs::write(&path, &latest).unwrap();
+        b.save(&mut s);
+        b.save(&mut s);
+        assert!(b.dirty() && b.outside_change && !s.busy());
+        assert_eq!(fs::read_to_string(&path).unwrap(), latest);
+        b.outside_change = false; // Keep mine
+        b.save(&mut s);
+        finish(&mut s, &mut b);
+        assert_eq!(fs::read_to_string(path).unwrap(), NEW);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn tracking_requires_the_previous_profile_with_the_installed_host() {
+        for host in [false, true] {
+            let (d, mut s, _) = fixture(if host { "installed-host" } else { "old-profile" });
+            let path = d.join("truekeys.ini");
+            let preset = if host { OLD.to_owned() } else { OLD.replace("Space", "H") };
+            let id = s.profiles.create("Personal", &preset).unwrap().id;
+            s.settings.active_profile = id.clone();
+            s.save_settings();
+            let original = if host { crate::vodka::set_ini(OLD, true) } else { OLD.into() };
+            let next = if host { crate::vodka::set_ini(NEW, true) } else { NEW.into() };
+            fs::write(&path, &original).unwrap();
+            let mut b = BindingsTab::new();
+            b.sync(&mut s);
+            b.open_text(next.clone());
+            b.save(&mut s);
+            if !host {
+                assert!(!s.busy() && b.dirty() && s.settings.active_profile.is_empty());
+                assert_eq!(fs::read_to_string(&path).unwrap(), original);
+                assert!(data::Settings::load(&d).active_profile.is_empty());
+                b.save(&mut s); // after review, save only to the game
+            }
+            finish(&mut s, &mut b);
+            assert_eq!(fs::read_to_string(path).unwrap(), next);
+            assert_eq!(s.profiles.text(&id), Some(if host { next } else { preset }));
+            fs::remove_dir_all(d).unwrap();
+        }
     }
 
     #[test]
