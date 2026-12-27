@@ -273,7 +273,7 @@ mod tests {
     #[test]
     fn only_use_recognized_files_and_stop_at_an_unreadable_parent() {
         let w = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
-        for data in ["relative", r"C:relative", r"C:\Data\..\Other", r"\\server\share"] {
+        for data in ["", "relative", r"C:relative", r"C:\Data\..\Other", r"\\server\share"] {
             assert_eq!(own_files(&w(r"C:\V\vodka.exe"), Some(&w(data))).len(), 1);
         }
         let files = own_files(&w(r"C:\V\bin\vodka.exe"), None);
