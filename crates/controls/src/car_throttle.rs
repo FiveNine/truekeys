@@ -85,7 +85,7 @@ mod tests {
     use crate::config::key_code;
 
     fn car(settings: &str) -> Config {
-        let text = alloc::format!("[options]\n{settings}\n[native]\nF7 = VEH_CAR_BRAKE\n[car]\nF6 = VEH_ACCELERATE*level VEH_CAR_ACCELERATE*level\nF8 = VEH_HANDBRAKE\nF9 = SCRIPT_RT*level\nF10 = key:F7\n");
+        let text = alloc::format!("[options]\n{settings}\n[native]\nF7 = VEH_CAR_BRAKE\n[car]\nF6 = VEH_ACCELERATE*level VEH_CAR_ACCELERATE*level\nF8 = VEH_HANDBRAKE\nF9 = SCRIPT_RT*level\nF10 = key:F7\nF11 = tap:VEH_ACCELERATE*level short:VEH_CAR_ACCELERATE*level hold:VEH_CAR_ACCELERATE*level\nF12 = toggle:VEH_ACCELERATE*level VEH_CAR_ACCELERATE*0.65\n");
         let (mut cfg, notes) = Config::parse(&text);
         assert!(notes.is_empty(), "{notes:?}");
         cfg.resolve(|name| match name {
@@ -135,6 +135,60 @@ mod tests {
             tick(10200, true, &[]);
             assert_eq!(tick(18000, true, &[gas]), 0.20);
         }
+    }
+
+    #[test]
+    fn only_routed_continuous_level_actions_start_a_ramp() {
+        let cfg = car("car_throttle_enabled = on");
+        let chain = cfg.chain("car", false);
+        let [gas, timed, fixed] = ["F6", "F11", "F12"].map(|s| key_code(s).unwrap());
+        let mut pedal = CarThrottle::new(&cfg);
+        // A key consumed by the phone is absent from this list. Timed and fixed
+        // targets are dispatched separately, even when they use the same action ID.
+        for now in (0..=2000).step_by(100) {
+            pedal.step(now, true, &cfg, &chain, &[timed, fixed]);
+        }
+        assert_eq!(pedal.step(2200, true, &cfg, &chain, &[gas]), 0.2);
+        assert!(!accelerator(0x125, 0.65));
+        assert!(!accelerator(0x2c4, LEVEL));
+        assert!(accelerator(0x125, LEVEL) && accelerator(0x0a5, LEVEL));
+    }
+
+    #[test]
+    fn handover_and_hot_reload_start_again_under_the_meter() {
+        let cfg = car("car_throttle_enabled = on");
+        let chain = cfg.chain("car", false);
+        let gas = [key_code("F6").unwrap()];
+        let mut pedal = CarThrottle::new(&cfg);
+        let mut device = crate::device::Device::default();
+        let pressure = 0.10;
+        for now in (0..=4000).step_by(200) {
+            device.step(now, true, 0, false);
+            let value = pressure * pedal.step(now, !device.pad, &cfg, &chain, &gas);
+            assert!((value - pressure * (0.2 + now as f32 / 5000.)).abs() < 1e-5);
+            assert!(value <= pressure);
+        }
+        assert!(device.step(4400, false, 0, true));
+        assert_eq!(pedal.step(4400, !device.pad, &cfg, &chain, &[]), 1.0);
+        assert!(device.step(4500, true, 0, false));
+        assert_eq!(pedal.step(4500, !device.pad, &cfg, &chain, &gas), 0.2);
+        assert!(pedal.step(4700, true, &cfg, &chain, &gas) > 0.2);
+
+        let new = car("car_throttle_enabled = on\ncar_throttle_start = 15%");
+        pedal = CarThrottle::new(&new);
+        assert_eq!(pedal.step(4900, true, &new, &new.chain("car", false), &gas), 0.15);
+    }
+
+    #[test]
+    fn invalid_options_and_pedal_keys_do_not_take_over_other_controls() {
+        let (cfg, notes) = Config::parse("[options]\npressure_key = Mouse3\ncar_throttle_enabled = maybe\ncar_throttle_time = 0.75\ncar_throttle_time = inf\ncar_throttle_decay = -0.1\ncar_throttle_start = 45%%\n[car]\nNotAKey = VEH_CAR_ACCELERATE*level\n");
+        assert_eq!(notes.len(), 5, "{notes:?}");
+        assert!(!cfg.car_throttle.enabled);
+        assert_eq!(cfg.car_throttle.ramp_ms, 750);
+        assert_eq!(cfg.car_throttle.decay_ms, None);
+        assert_eq!(cfg.car_throttle.start, 0.2);
+        assert_eq!(cfg.pressure_key, key_code("Mouse3"));
+        assert!(cfg.lookup(&cfg.chain("car", false), key_code("Mouse3").unwrap()).is_none());
     }
 
     #[test]

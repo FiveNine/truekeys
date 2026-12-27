@@ -758,7 +758,7 @@ impl Config {
                 }
             }
             "car_throttle_start" | "car_throttle_end" => {
-                let pct = value.trim_end_matches('%').parse::<f32>().ok().filter(|v| (0.0..=100.0).contains(v))
+                let pct = value.strip_suffix('%').unwrap_or(value).parse::<f32>().ok().filter(|v| (0.0..=100.0).contains(v))
                     .ok_or_else(|| alloc::format!("{key}: expected 0-100"))? / 100.0;
                 if key == "car_throttle_start" { self.car_throttle.start = pct } else { self.car_throttle.end = pct }
             }
