@@ -417,10 +417,10 @@ fn add(text: &str, stock: &str, row: usize, to: u16, ending: &str) -> String {
 
 /// `line` after the last binding of `section` (which the file gets if it has none).
 fn insert(text: &str, section: &str, line: &str) -> String {
-    let doc = Doc::new(text);
+    let lines = text.split_inclusive('\n');
     let mut current = "";
     let mut after = None;
-    for (n, raw) in doc.lines.iter().enumerate() {
+    for (n, raw) in lines.clone().enumerate() {
         let l = raw.split('#').next().unwrap_or("").trim();
         if let Some(h) = l.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
             current = h.split(':').next().unwrap_or("").trim();
@@ -430,7 +430,7 @@ fn insert(text: &str, section: &str, line: &str) -> String {
         }
     }
     let mut new = String::with_capacity(text.len() + line.len() + 16);
-    for (n, raw) in doc.lines.iter().enumerate() {
+    for (n, raw) in lines.enumerate() {
         new.push_str(raw);
         if after == Some(n) {
             if !raw.ends_with('\n') {
@@ -447,13 +447,18 @@ fn insert(text: &str, section: &str, line: &str) -> String {
 
 /// The empty lines functions need where another section must not do what they do ([`HIDDEN_IN`]).
 fn hide(text: &str, touched: &[u16], ending: &str) -> String {
+    // Adding an empty binding changes neither the parent sections nor any mark.
+    // Only an earlier insertion for the same child and key can affect the next one.
+    let doc = Doc::new(text);
     let mut new = text.to_string();
+    let mut added = BTreeSet::new();
     for &(section, mark, inside) in HIDDEN_IN {
+        let key = doc.section(section).find(|(_, b)| b.words.iter().any(|w| bare(w) == mark)).map(|(_, b)| b.key);
+        let Some(key) = key.filter(|k| touched.contains(k)) else { continue };
         for &child in inside {
-            let doc = Doc::new(&new);
-            let key = doc.section(section).find(|(_, b)| b.words.iter().any(|w| bare(w) == mark)).map(|(_, b)| b.key);
-            let Some(key) = key.filter(|&k| touched.contains(&k) && doc.parents.iter().any(|(s, _)| s == child) && !doc.section(child).any(|(_, b)| b.key == k)) else { continue };
-            new = insert(&new, child, &alloc::format!("{} ={ending}", key_name(key)));
+            if doc.parents.iter().any(|(s, _)| s == child) && !doc.section(child).any(|(_, b)| b.key == key) && added.insert((child, key)) {
+                new = insert(&new, child, &alloc::format!("{} ={ending}", key_name(key)));
+            }
         }
     }
     new

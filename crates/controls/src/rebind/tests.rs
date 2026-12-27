@@ -422,6 +422,15 @@ fn a_taken_key_is_swapped_and_said() {
 }
 
 #[test]
+fn two_marks_on_one_key_hide_it_once_in_each_child() {
+    let old = "[vehicle]\r\nK = layer:talk @STEER_LEFT\r\n[heli]\r\n[plane]\r\nK = custom\r\n[passenger]\r\n";
+    let expected = "[vehicle]\r\nK = layer:talk @STEER_LEFT\r\n[heli]\r\nK =\r\n[plane]\r\nK = custom\r\n[passenger]\r\nK =\r\n";
+    assert_eq!(hide(old, &[code("J")], "\r\n"), old);
+    assert_eq!(hide(old, &[code("K")], "\r\n"), expected);
+    assert_eq!(hide(expected, &[code("K")], "\r\n"), expected);
+}
+
+#[test]
 fn a_function_the_file_lost_gets_its_stock_lines() {
     let stock_text = plain();
     let stock_text = stock_text.as_str();
