@@ -184,6 +184,35 @@ static LISTS: AtomicU32 = AtomicU32::new(0);
 /// Hint widgets marked for rebuild: (widget, token fingerprint, last marked ms, times).
 static HINTS: Lock<Vec<(usize, u64, u64, u32)>> = Lock::new(Vec::new());
 
+/// Hints drawn before the keys last changed: each is rebuilt once, so its icon is the new key's.
+struct Redraw {
+    /// The change ([`truekeys_controls::runtime::keys_changed`]) `done` is for.
+    change: u32,
+    done: Vec<usize>,
+}
+
+impl Redraw {
+    /// More hint widgets than the game shows; past it the rest keep their icons until rebuilt.
+    const MOST: usize = 256;
+
+    /// Whether `widget` still has to be rebuilt for change number `change`; `fresh` runs first when
+    /// that change is new.
+    fn due(&mut self, widget: usize, change: u32, fresh: impl FnOnce()) -> bool {
+        if change != self.change {
+            self.change = change;
+            self.done.clear();
+            fresh();
+        }
+        if change == 0 || self.done.len() >= Self::MOST || self.done.contains(&widget) {
+            return false;
+        }
+        self.done.push(widget);
+        true
+    }
+}
+
+static REDRAW: Lock<Redraw> = Lock::new(Redraw { change: 0, done: Vec::new() });
+
 static CONFIRM_HINTS: Lock<Vec<(usize, u64)>> = Lock::new(Vec::new());
 static CONFIRM_HINTS_LAST_ACTIVE: AtomicU64 = AtomicU64::new(0);
 
@@ -1145,7 +1174,11 @@ unsafe extern "system" fn hint_pre_update(w: usize, b: usize) -> u64 {
         || truekeys_controls::runtime::shop_hints().0
         || truekeys_controls::runtime::shop_throttle_key().is_some()
         || (last != 0 && now.saturating_sub(last) < 1_000);
-    if flags & 0x600 != 0 || (!check_confirm && (count != 0 || flags & 2 != 0)) {
+    let changes = truekeys_controls::runtime::keys_changed();
+    // The rebuild asks for the icons at once: they must come from the file as it is now.
+    let redraw = flags & 0x600 == 0 && count > 0 && changes != 0
+        && REDRAW.try_lock().is_some_and(|mut d| d.due(w, changes, || NEXT_REFRESH.store(0, Ordering::Relaxed)));
+    if flags & 0x600 != 0 || (!redraw && !check_confirm && (count != 0 || flags & 2 != 0)) {
         return r;
     }
     let tok_p = (w as *const u8).add(0x160).cast::<usize>().read_unaligned();
@@ -1155,7 +1188,7 @@ unsafe extern "system" fn hint_pre_update(w: usize, b: usize) -> u64 {
     let tok = c_text(tok_p as *const u8, 96);
     let th = tok.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, c| (h ^ c as u64).wrapping_mul(0x100_0000_01b3));
     let confirm_refresh = check_confirm && refresh_confirmation_hint(w, &tok, th, now);
-    let nudge = confirm_refresh || count == 0 && flags & 2 == 0 && tok.trim_start_matches('~').starts_with("INPUT") && {
+    let nudge = redraw || confirm_refresh || count == 0 && flags & 2 == 0 && tok.trim_start_matches('~').starts_with("INPUT") && {
         let Some(mut seen) = HINTS.try_lock() else { return r };
         if seen.len() > 256 {
             seen.clear();
@@ -1249,6 +1282,23 @@ mod tests {
         st.state = "boat";
         assert_eq!(st.throttle_icon(1024, true), 1024);
         assert_eq!(st.throttle_icon(1025, true), 1025);
+    }
+
+    #[test]
+    fn a_key_change_rebuilds_each_drawn_hint_once() {
+        let mut d = Redraw { change: 0, done: Vec::new() };
+        let mut fresh = 0;
+        assert!(!d.due(1, 0, || fresh += 1), "nothing changed yet");
+        for change in [1, 2] {
+            assert!(d.due(1, change, || fresh += 1) && d.due(2, change, || fresh += 1));
+            assert!(!d.due(1, change, || fresh += 1) && !d.due(2, change, || fresh += 1));
+            assert_eq!(fresh, change);
+        }
+        // Never a second round in the same change, however many hints there are.
+        let marked = (3..2_000).filter(|&w| d.due(w, 2, || ())).count();
+        assert_eq!(marked + 2, Redraw::MOST);
+        assert_eq!((1..2_000).filter(|&w| d.due(w, 2, || ())).count(), 0);
+        assert!(d.due(1_999, 3, || ()));
     }
 
     #[test]

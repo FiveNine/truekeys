@@ -60,7 +60,9 @@ row with its key on the right. Click it (or press Accept) and press the new key 
 cancels. When another function has that key, the game asks whether to swap the two. The Mouse tab
 has the sensitivities. The game's own buttons for restoring one setting or all of them work there
 too (all: every key, or on the Mouse tab every mouse setting). Changes are written to `truekeys.ini`
-and count at once, `[native]` keys included. Restoring all keys or mouse settings saves the
+and count at once, `[native]` keys included, and the prompts on screen follow. If a change would add
+or remove a `[native]` action (a file edited by hand can be missing some), the page saves nothing and
+asks you to make it in the app with the game closed. Restoring all keys or mouse settings saves the
 old file as `truekeys.ini.before-restore` first, then `truekeys.ini.before-<n>` on later resets.
 The page can read older encodings. Save the file as UTF-8 before editing it in the game.
 

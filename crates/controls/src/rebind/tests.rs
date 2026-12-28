@@ -513,3 +513,23 @@ fn last_options_press_is_the_one_shown_changed_and_cleared() {
     let cleared = cleared(&changed, free).unwrap();
     assert_eq!(Config::parse(&cleared).0.overlay_key, None);
 }
+
+/// The page's own changes never ask the running game for another list: any function on a free or a
+/// taken key, and every key restored.
+#[test]
+fn every_change_of_the_page_can_go_live() {
+    for (name, text) in files() {
+        let (before, stock) = (Config::parse(&text).0, keys(STOCK));
+        let mut native = 0;
+        for row in 0..ROWS.len() {
+            for key in ["F9", "Mouse5"] {
+                let Plan::Move(moves) = plan(&text, &stock, row, code(key)) else { continue };
+                let after = Config::parse(&apply(&text, STOCK, &moves)).0;
+                native += usize::from(after.keybind != before.keybind);
+                assert!(crate::rekey::live(&before, &after, true), "{name}: {} on {key}", ROWS[row].name);
+            }
+        }
+        assert!(native > 50, "{name}: {native}");
+        assert!(crate::rekey::live(&before, &Config::parse(&restored(&text, STOCK)).0, true), "{name}: restore all");
+    }
+}

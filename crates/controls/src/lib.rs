@@ -1122,6 +1122,9 @@ mod game {
             crate::confine::CONFINE.store(cfg.mouse.confine_cursor, Ordering::Relaxed);
             self.boost = crate::vehicle_boost::Route::new(&cfg);
             self.car_throttle = crate::car_throttle::CarThrottle::new(&cfg);
+            if self.status_loads > 1 && crate::rekey::prompts_change(&self.cfg, &cfg) {
+                runtime::note_keys_changed();
+            }
             self.cfg = cfg;
             self.key_page.loaded(&text, &self.cfg.mouse, crate::rebind::letters(host::os::letter_keys()));
             self.key_page_show();
@@ -1158,7 +1161,7 @@ mod game {
                 self.log.line("KEYMENU a click found no button of the alert");
             }
             crate::keymenu::set_capturing(self.key_page.capturing(now));
-            if let Some(change) = change {
+            if let Some(change) = change.filter(|c| self.can_go_live(c)) {
                 let ok = self.write_ini(&change);
                 self.log.line(&alloc::format!("KEYMENU {}: {}", change.what, if ok { "written" } else { "the file could not be written" }));
                 self.key_page.written(&mut crate::keymenu::UI.lock(), &change, ok);
@@ -1170,6 +1173,18 @@ mod game {
                 self.key_page_show();
             }
             wheel
+        }
+
+        /// Whether the game can take the key page's change while it runs. If not, the page says so
+        /// and the whole change is dropped before anything is written.
+        fn can_go_live(&mut self, change: &crate::keymenu::Change) -> bool {
+            let after = Config::parse_for_host(&change.text, host::native::on()).0;
+            let ok = crate::rekey::live(&self.cfg, &after, listeners_known(host::hooks::game_base()));
+            if !ok {
+                self.log.line(&alloc::format!("KEYMENU {}: not while the game runs (other [native] actions, or no listener registry); nothing written", change.what));
+                self.key_page.refused(&mut crate::keymenu::UI.lock());
+            }
+            ok
         }
 
         /// Writes the key page's change, unless the file changed since it was read.
@@ -1793,11 +1808,14 @@ mod game {
                     let l = alloc::format!("KEYBIND changed in place: {}", rekeyed.join(", "));
                     k.log.line(&l);
                 }
-                // Undo actions no longer wanted, or whose key changed.
+                // Undo actions no longer wanted, or whose key changed. While the game has a rebind
+                // pending, an action that only changed keys waits: it is rekeyed in place after it.
+                let waits = |id: &usize, wanted: bool| rebind_pending && wanted && !atm.contains(id);
                 let stale: Vec<usize> = k
                     .keybound
                     .iter()
                     .filter(|(id, b)| want.get(id) != Some(&b.0) || want_combo.get(id) != k.keycombo.get(id))
+                    .filter(|(id, _)| !waits(id, want.contains_key(id)))
                     .map(|(id, _)| *id)
                     .collect();
                 for id in stale {
@@ -1865,7 +1883,12 @@ mod game {
                 // Axis halves: one list per mapping with an entry per half, the entry's flag byte
                 // (low byte of the third field) 1 = negative half, 0 = positive half, as the game's
                 // own stick entries (GAME_MENU_STICK_UP: 0x3011 / 1; _DOWN: 0x3011 / 0).
-                let stale_axis: Vec<usize> = k.axisbound.iter().filter(|(id, b)| want_axis.get(id) != Some(&b.0)).map(|(id, _)| *id).collect();
+                let stale_axis: Vec<usize> = k
+                    .axisbound
+                    .iter()
+                    .filter(|(id, b)| want_axis.get(id) != Some(&b.0) && !waits(id, want_axis.contains_key(id)))
+                    .map(|(id, _)| *id)
+                    .collect();
                 for id in stale_axis {
                     let (_, lists) = k.axisbound.remove(&id).unwrap();
                     changed |= restore_lists(base_now, id, &lists);
@@ -2174,6 +2197,11 @@ mod game {
     const LISTENERS_STALE: usize = 0x0AB7_B151;
     /// The registry's read of that byte (cmp byte [rip+..], 1): `host_pad = auto` needs it there.
     const LISTENERS_STALE_READ: (usize, [u8; 7]) = (0x0097_C37C, [0x80, 0x3D, 0xCE, 0xED, 0x1F, 0x0A, 0x01]);
+    /// Whether the registry reads that byte where the supported build does.
+    fn listeners_known(base: usize) -> bool {
+        // SAFETY: the game image is mapped at `base`; seven bytes of its code.
+        base != 0 && unsafe { core::slice::from_raw_parts((base + LISTENERS_STALE_READ.0) as *const u8, 7) } == LISTENERS_STALE_READ.1
+    }
     /// The mapper's routing-dirty byte (MARK_ROUTING_DIRTY sets it, the rebuild clears it).
     const ROUTING_DIRTY: usize = 0x0AB7_7B90 + 0x2787;
     /// Frames the byte is set for after a change of sources, at most.
@@ -2353,11 +2381,10 @@ mod game {
             || held.iter().any(|&c| !spare(usize::from(c)))
             || table.0.iter().enumerate().any(|(c, &d)| d & KEY_DOWN != 0 && !spare(c));
         let auto = k.cfg.host_pad == config::HostPad::Auto;
-        // SAFETY: the game image is mapped at `base`; seven bytes of its code.
         let auto_ok = k.installed.pad
             && k.installed.input
             && auto
-            && unsafe { core::slice::from_raw_parts((base + LISTENERS_STALE_READ.0) as *const u8, 7) } == LISTENERS_STALE_READ.1;
+            && listeners_known(base);
         if auto && !auto_ok && !k.auto_warned {
             k.auto_warned = true;
             k.log.line("DEVICE host_pad = auto needs the pad hooks, the input update hook and the supported build's listener registry, which are not all there: the host's pad is ignored");
@@ -5105,6 +5132,18 @@ mod game {
         pub fn atm_hints() -> [bool; 2] {
             let hints = ATM_HINTS.load(Ordering::Relaxed);
             [hints & 1 != 0, hints & 2 != 0]
+        }
+
+        static KEYS_CHANGED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+        /// truekeys.ini was read again with other keys: the prompts on screen still show the old ones.
+        pub(crate) fn note_keys_changed() {
+            KEYS_CHANGED.fetch_add(1, Ordering::Release);
+        }
+
+        /// How many times that happened.
+        pub fn keys_changed() -> u32 {
+            KEYS_CHANGED.load(Ordering::Acquire)
         }
 
         static WHEEL_OPEN: AtomicBool = AtomicBool::new(false);

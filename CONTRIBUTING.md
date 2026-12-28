@@ -60,6 +60,8 @@ These rules cover the defaults and the code. Players can bind anything they like
   try that works can be luck.
 - **Don't edit `[native]` lines while the game runs.** Native binds are set up at start-up, and
   swapping them mid-game can crash it. Change them with the game closed. Other sections reload live.
+  The Key Bindings page in the pause menu may move them: it only puts another key in the game's
+  lists, and refuses a change that needs other lists (`rekey::live`).
 - **Run the tests** (the commands are under [Build](README.md#build)):
   `cargo test --target x86_64-unknown-linux-gnu -p truekeys-host -p truekeys-controls -p truekeys-runtime`,
   `cargo test --target x86_64-unknown-linux-gnu` in `installer/`, and

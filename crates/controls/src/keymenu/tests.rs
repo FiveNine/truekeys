@@ -41,6 +41,8 @@ struct Pc {
     writable: bool,
     writes: usize,
     no_alerts: bool,
+    /// The game's listener byte is where this build has it.
+    listeners: bool,
 }
 struct Screen<'a>(&'a mut Option<Ask>, &'a mut Vec<Ask>, bool);
 impl Alerts for Screen<'_> {
@@ -75,7 +77,7 @@ impl Pc {
     fn new(file: &str, letters: [u8; 26]) -> Pc {
         let mut p = Pc {
             ui: Ui::new(), d: Driver::default(), file: file.into(), now: 10_000, letters, down: vec![], wheel: 0, accept: false, focus: None,
-            alert: None, seen: vec![], open: true, writable: true, writes: 0, no_alerts: false,
+            alert: None, seen: vec![], open: true, writable: true, writes: 0, no_alerts: false, listeners: true,
         };
         p.load();
         p.ui.opened(&mut Screen(&mut p.alert, &mut p.seen, false));
@@ -99,6 +101,10 @@ impl Pc {
             // The game gets no accept while a key is asked for.
             let accept = self.accept && !self.d.capturing(self.now);
             if let Some(c) = self.d.step(&mut self.ui, self.now, accept, &is, self.wheel, &|| letters, &name) {
+                if !crate::rekey::live(&Config::parse(&self.file).0, &Config::parse(&c.text).0, self.listeners) {
+                    self.d.refused(&mut self.ui);
+                    continue;
+                }
                 self.writes += usize::from(self.writable);
                 self.d.written(&mut self.ui, &c, self.writable);
                 if self.writable {
@@ -818,4 +824,74 @@ fn a_binding_written_here_keeps_a_pending_slider() {
     assert_eq!(p.writes, 2);
     assert_eq!(p.key(row(0, "Jump / Climb")), "F8");
     assert_eq!(Config::parse(&p.file).0.mouse.sensitivity, 1.7);
+}
+
+/// The stock file without `action` in [native], as a player's own file may have it.
+fn without_native(action: &str) -> String {
+    let mut native = false;
+    STOCK.lines().map(|l| {
+        if l.starts_with('[') {
+            native = l.starts_with("[native]");
+        }
+        let Some((key, rest)) = l.split_once('=').filter(|_| native && !l.starts_with('#')) else { return format!("{l}\n") };
+        let words: Vec<&str> = rest.split_whitespace().filter(|w| *w != action).collect();
+        format!("{key}= {}\n", words.join(" "))
+    }).collect()
+}
+fn is_refused(p: &Pc, file: &str) {
+    assert_eq!(p.alert.as_ref().unwrap().title, "This needs the game closed");
+    assert_eq!((p.writes, p.file.as_str()), (0, file));
+}
+
+#[test]
+fn restoring_all_on_a_file_with_an_action_missing_saves_nothing() {
+    let file = without_native("RELOAD");
+    assert!(!Config::parse(&file).0.keybind.iter().any(|(a, _)| a == "RELOAD"));
+    let mut p = Pc::new(&file, US);
+    p.ui.answers.push((About::AllKeys, true));
+    p.run(3);
+    is_refused(&p, &file);
+    p.answer(true);
+    p.settle();
+    // The page goes on: a key that can go live still does.
+    let to = code("F9");
+    p.accept(row(1, "Unarmed"));
+    p.press(to);
+    assert_eq!((p.writes, p.d.keys[row(1, "Unarmed")]), (1, Some(to)));
+}
+
+#[test]
+fn an_unknown_build_changes_no_native_key_but_everything_else() {
+    let mut p = Pc::stock();
+    p.listeners = false;
+    let native = ROWS.iter().position(|r| !r.native.is_empty() && r.name == "Phone").unwrap();
+    p.accept(native);
+    p.press(code("F9"));
+    is_refused(&p, STOCK);
+    p.answer(true);
+    p.settle();
+    p.accept(row(1, "Unarmed"));
+    p.press(code("F9"));
+    assert_eq!(p.writes, 1);
+    assert_eq!(Config::parse(&p.file).0.keybind, Config::parse(STOCK).0.keybind);
+}
+
+#[test]
+fn a_swap_is_saved_whole_or_not_at_all() {
+    for listeners in [true, false] {
+        let mut p = Pc::stock();
+        p.listeners = listeners;
+        let (a, b) = (ROWS.iter().position(|r| r.name == "Phone").unwrap(), ROWS.iter().position(|r| r.name == "Map").unwrap());
+        let (ka, kb) = (p.d.keys[a].unwrap(), p.d.keys[b].unwrap());
+        p.accept(a);
+        p.press(kb);
+        assert_eq!(p.alert.as_ref().unwrap().title, "Swap the two keys?");
+        p.answer(true);
+        if listeners {
+            assert_eq!((p.writes, p.d.keys[a], p.d.keys[b]), (1, Some(kb), Some(ka)));
+        } else {
+            is_refused(&p, STOCK);
+            assert_eq!((p.d.keys[a], p.d.keys[b]), (Some(ka), Some(kb)));
+        }
+    }
 }

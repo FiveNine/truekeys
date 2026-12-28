@@ -909,6 +909,17 @@ impl Driver {
         });
     }
 
+    /// The change needs the game closed: nothing of it was saved, so no swap is half done.
+    pub fn refused(&mut self, ui: &mut Ui) {
+        ui.ask(Ask {
+            about: About::Told,
+            title: "This needs the game closed",
+            body: "Nothing was changed. Close the game and make this change in the Bindings tab of the truekeys app.".to_string(),
+            yes: "OK",
+            no: "",
+        });
+    }
+
     /// Whether a change could be written.
     pub fn written(&mut self, ui: &mut Ui, change: &Change, ok: bool) {
         if ok {
