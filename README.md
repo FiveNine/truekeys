@@ -318,7 +318,8 @@ both programs are from this build. Normal manual editing still works with older 
 - **Mouse** (`[mouse]`): `camera = native` (the default) puts the mouse straight into the cameras'
   own look input, 1:1 with no stick and no lag; `direct`, `look` and `off` are the other ways.
   `sensitivity`, with `aim_sensitivity` (right mouse held) and `vehicle_sensitivity` on top,
-  `vertical_sensitivity` and `invert_y`; scopes turn slower by their field of view (`zoom_scale`).
+  `vertical_sensitivity` and `invert_y`; scopes turn slower by their field of view (`zoom_scale`),
+  and `scoped_sensitivity` sets their speed on its own.
   In vehicles the camera stays where the mouse leaves it by default (`vehicle_auto_center = off`).
   Use `on` for the game's own swing back behind the vehicle. With `auto` the camera stays put while
   aiming or firing. The game can center it again once the mouse has been still and both aim and
@@ -675,7 +676,8 @@ to `on` or `auto`. Mouse speed depends on the sensitivity settings.
 **Fix.** In `[mouse]` in `truekeys.ini`, use `vehicle_auto_center = off` to keep the camera where
 you leave it. Use `auto` to pause centering while aiming or firing and for 1.5 s after the last
 mouse movement or release, whichever comes last. `sensitivity` sets the overall speed.
-`aim_sensitivity`, `vehicle_sensitivity` and `vertical_sensitivity` multiply it. Saved changes
+`aim_sensitivity`, `scoped_sensitivity` (scopes and binoculars, on top of the aim one),
+`vehicle_sensitivity` and `vertical_sensitivity` multiply it. Saved changes
 apply at once.
 
 </details>

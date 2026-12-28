@@ -289,6 +289,8 @@ pub(super) fn text(en: &str) -> &str {
         "Mouse 5 (forward)" => "Mouse 5 (avançar)",
         "Mouse and timing" => "Mouse e intervalos",
         "Mouse sensitivity" => "Sensibilidade do mouse",
+        "Scoped sensitivity" => "Sensibilidade com luneta",
+        "For scopes and binoculars; lower turns slower." => "Luneta e binóculos; menor é mais lento.",
         "Move backward" => "Recuar",
         "Move down" => "Mover para baixo",
         "Move forward" => "Avançar",

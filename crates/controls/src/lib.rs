@@ -4058,6 +4058,8 @@ mod game {
             if aim {
                 mult *= m.aim_sensitivity;
             }
+            let scoped = if aim || state == "foot" { m.scoped_sensitivity } else { 1.0 };
+            camera::NATIVE_SCOPED.store(scoped.to_bits(), Ordering::Relaxed);
             camera::NATIVE_SCALE.store((camera::RADIANS_PER_COUNT * mult).to_bits(), Ordering::Relaxed);
             camera::NATIVE_INVERT.store(m.invert_y, Ordering::Relaxed);
             camera::NATIVE_ZOOM_SCALE.store(m.zoom_scale, Ordering::Relaxed);

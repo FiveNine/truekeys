@@ -2513,6 +2513,21 @@ mod tests {
         assert_eq!(retarget_aliases(&mut d4, &m, "F21", "F23", |_| true).unwrap(), (1, 0));
         assert_eq!(d4.lines[1].raw, "E = short(0-80):key:F23 hold:key:F23");
     }
+
+    #[test]
+    fn scoped_sensitivity_is_edited_or_added() {
+        // The default file has the line; a file from before it gets one, still in [mouse].
+        let ini = crate::editor::default_ini();
+        let old: String = ini.lines().filter(|l| !l.starts_with("scoped_sensitivity")).map(|l| format!("{l}\n")).collect();
+        for (text, before) in [(ini, Some("1.0")), (old.as_str(), None)] {
+            let d = Doc::parse(text);
+            assert_eq!(Model::build(&d).mouse_option("scoped_sensitivity"), before);
+            let (d, _) = set_option(&d, "mouse", "scoped_sensitivity", "0.5").unwrap();
+            let m = Model::build(&d);
+            assert_eq!(m.mouse_option("scoped_sensitivity"), Some("0.5"));
+            assert_eq!(m.mouse_option("aim_sensitivity"), Some("0.7"));
+        }
+    }
 }
 
 #[cfg(test)]

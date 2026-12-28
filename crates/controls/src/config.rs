@@ -156,6 +156,8 @@ pub struct Mouse {
     pub camera: CameraMode,
     pub sensitivity: f32,
     pub aim_sensitivity: f32,
+    /// On top of aim_sensitivity, only through a scope or binoculars (camera.rs `scope_scale`; 1 = off).
+    pub scoped_sensitivity: f32,
     pub vehicle_sensitivity: f32,
     pub invert_y: bool,
     /// Zoomed aim (scopes) turns slower, by the field of view.
@@ -230,6 +232,7 @@ impl Default for Mouse {
             camera: CameraMode::Native,
             sensitivity: 1.0,
             aim_sensitivity: 0.7,
+            scoped_sensitivity: 1.0,
             vehicle_sensitivity: 1.0,
             invert_y: false,
             zoom_scale: true,
@@ -934,6 +937,7 @@ impl Config {
             }
             "sensitivity" => m.sensitivity = num(0.05, 10.0)?,
             "aim_sensitivity" => m.aim_sensitivity = num(0.05, 10.0)?,
+            "scoped_sensitivity" => m.scoped_sensitivity = num(0.05, 10.0)?,
             "vehicle_sensitivity" => m.vehicle_sensitivity = num(0.05, 10.0)?,
             "wheel_sensitivity" => m.wheel_sensitivity = num(0.05, 10.0)?,
             "invert_y" => m.invert_y = flag()?,

@@ -86,6 +86,7 @@ pub const CHOICES: [&str; 3] = ["On", "Off", "Auto"];
 pub const SETTINGS: &[Setting] = &[
     setting("Looking Around", "Mouse Sensitivity", "sensitivity", Kind::Percent(10, 400), "How fast the mouse turns the camera. 100 is normal."),
     setting("Looking Around", "While Aiming", "aim_sensitivity", Kind::Percent(10, 400), "How fast it is while you aim, compared to the rest. 100 is the same."),
+    setting("Looking Around", "Through a Scope", "scoped_sensitivity", Kind::Percent(10, 400), "How fast it is through a scope or binoculars, on top of While Aiming. 100 is the same."),
     setting("Looking Around", "In Vehicles", "vehicle_sensitivity", Kind::Percent(10, 400), "How fast it is in vehicles, compared to the rest. 100 is the same."),
     setting("Looking Around", "Up and Down", "vertical_sensitivity", Kind::Percent(10, 400), "How fast it is up and down, compared to sideways. 100 is the same."),
     setting("Looking Around", "Slower With a Scope", "zoom_scale", Kind::Switch, "The more a scope zooms in, the slower the mouse turns."),
@@ -296,6 +297,7 @@ pub fn value_in(m: &Mouse, s: &Setting) -> i32 {
     match s.name {
         "sensitivity" => percent(m.sensitivity),
         "aim_sensitivity" => percent(m.aim_sensitivity),
+        "scoped_sensitivity" => percent(m.scoped_sensitivity),
         "vehicle_sensitivity" => percent(m.vehicle_sensitivity),
         "vertical_sensitivity" => percent(m.vertical_sensitivity),
         "wheel_sensitivity" => percent(m.wheel_sensitivity),

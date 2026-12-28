@@ -559,6 +559,8 @@ pub static NATIVE_INVERT: core::sync::atomic::AtomicBool = core::sync::atomic::A
 pub static NATIVE_ZOOM_SCALE: AtomicBool = AtomicBool::new(true);
 /// Vertical turn speed relative to horizontal (f32 bits; `[mouse] vertical_sensitivity`).
 pub static NATIVE_Y_FACTOR: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0x3F80_0000);
+/// `[mouse] scoped_sensitivity` while on foot or aiming, else 1 (f32 bits).
+pub static NATIVE_SCOPED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0x3F80_0000);
 /// `[mouse] no_coast`: after each look update, the look block's stick-ramp node (`block + 0x340`,
 /// its accumulators `+0x84 / +0x88 / +0x8C`, from Night6767's notes) is zeroed, so a stick-shaped
 /// look input can't keep turning after the input stops. The mouse itself is added after that ramp,
@@ -704,8 +706,10 @@ unsafe extern "system" fn look_pull(block: usize, flag: usize) -> u64 {
     let enabled = NATIVE_ZOOM_SCALE.load(Ordering::Relaxed);
     let zoom = |o: usize| native_zoom(enabled, b.add(o).cast::<f32>().read_unaligned());
     let ydir = if NATIVE_INVERT.load(Ordering::Relaxed) { 1.0 } else { -1.0 };
-    let dh = -(dx as f32) * scale * zoom(0x30);
-    let dp = ydir * dy as f32 * scale * zoom(0x34) * f32::from_bits(NATIVE_Y_FACTOR.load(Ordering::Relaxed));
+    let scoped = f32::from_bits(NATIVE_SCOPED.load(Ordering::Relaxed));
+    let fov = if scoped == 1.0 { 0.0 } else { host::game::gameplay_fov() };
+    let dh = -(dx as f32) * scale * crate::scope::scope_scale(zoom(0x30), fov, scoped);
+    let dp = ydir * dy as f32 * scale * crate::scope::scope_scale(zoom(0x34), fov, scoped) * f32::from_bits(NATIVE_Y_FACTOR.load(Ordering::Relaxed));
     for (o, d) in [(0usize, dh), (4, dp)] {
         let p = b.add(o).cast::<f32>();
         let cur = p.read_unaligned();
