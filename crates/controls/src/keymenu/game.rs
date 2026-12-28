@@ -47,10 +47,13 @@ const ROWS_CHANGED: usize = 0x05A0_ECA0;
 const TELL: usize = 0x0239_EEE0;
 const TELL_NUMBER: usize = 0x023A_38E0;
 const ALERTS: usize = 0x053D_54B0;
+/// How many alerts are up (the game's own answer function reads it so).
+const ALERTS_COUNT: usize = 0x14;
+const COUNTED: usize = 0x0235_8645;
 const SHOW_ALERT: usize = 0x0235_98B0;
 const REMOVE_ALERT: usize = 0x0235_8900;
 /// Their first bytes (the hooked ones are checked as calls).
-pub(super) const STARTS: [(usize, [u8; 8]); 15] = [
+pub(super) const STARTS: [(usize, [u8; 8]); 16] = [
     (ADD_TAB, [0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57]),
     (CLEAR_TABS, [0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC]),
     (BIND_WITH, [0x48, 0x8B, 0x05, 0x61, 0xD3, 0x69, 0x09, 0xC3]),
@@ -66,6 +69,7 @@ pub(super) const STARTS: [(usize, [u8; 8]); 15] = [
     (ALERTS, [0x48, 0x8B, 0x05, 0x41, 0xF9, 0xA4, 0x04, 0xC3]),
     (SHOW_ALERT, [0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57]),
     (REMOVE_ALERT, [0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48]),
+    (COUNTED, [0x8B, 0x46, 0x14, 0x48, 0x85, 0xC0, 0x74, 0x16]),
 ];
 
 // The screen: its tabs and the current one, the rows and the tab they are for, the row with the
@@ -315,17 +319,30 @@ unsafe extern "system" fn on_answered(alerts: usize, about: usize) {
         return stock(alerts, about);
     }
     let (handle, button) = (r64(about + 8) as u64, r32(about + 0x10));
-    stock(alerts, about);
-    if button != PRESSED_A && button != PRESSED_B {
-        return;
-    }
     let mine = *ALERT.lock();
-    if mine != 0 && mine == handle {
+    let ours = mine != 0 && mine == handle;
+    let pressed = button == PRESSED_A || button == PRESSED_B;
+    if pressed && !ours {
+        // First: what the game does with the answer may be our "restore all".
+        UI.lock().other_answered(now(), button == PRESSED_A);
+    }
+    stock(alerts, about);
+    if pressed && ours {
         // The game leaves an alert with a text of the asker's up (its byte +0x54 is 0): who asked
         // takes it down.
         GameAlerts.close();
         UI.lock().answered(now(), button == PRESSED_A);
     }
+}
+
+/// An alert that isn't ours is up. Only their number is read: the list itself is under a lock.
+fn other_alert() -> bool {
+    // SAFETY: the game's function, checked at install; the object lives as long as the game.
+    let all = unsafe {
+        let alerts: unsafe extern "system" fn() -> usize = f(ALERTS);
+        alerts()
+    };
+    all != 0 && r32(all + ALERTS_COUNT) > u32::from(*ALERT.lock() != 0)
 }
 
 /// The texts of the two buttons of our alert on screen: yes, no. The mouse has only those then.
@@ -662,7 +679,8 @@ unsafe extern "system" fn on_update(screen: usize) {
         FOCUS_AT.store(now(), Relaxed);
     }
     let mut later = Later::default();
-    let next = UI.lock().screen(now(), focus, &mut later);
+    let other = other_alert();
+    let next = UI.lock().screen(now(), focus, other, &mut later);
     later.run();
     if let Some(item) = next {
         changed_to(item, (value(item) as i32 + 1) % CHOICES.len() as i32);
@@ -687,7 +705,7 @@ unsafe extern "system" fn on_restore_all(screen: usize) {
         return stock(screen);
     }
     let mouse = focused(screen).is_some_and(|i| setting_of(i).is_some());
-    UI.lock().restore_all(mouse);
+    UI.lock().restore_all(now(), mouse);
 }
 
 // --- the screen ------------------------------------------------------------------------------------

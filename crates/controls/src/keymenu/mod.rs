@@ -377,6 +377,9 @@ pub struct Ui {
     /// Answered with the mouse, still on screen.
     gone: bool,
     closed_at: Option<u64>,
+    /// When an alert that isn't ours was last up, and when the player last said yes to one.
+    other_at: Option<u64>,
+    other_yes: Option<u64>,
     answers: Vec<(About, bool)>,
     /// The player pressed accept on the row with the focus.
     accept: bool,
@@ -412,12 +415,14 @@ pub trait Alerts {
 
 /// The press that answered an alert is not for the row behind it.
 const AFTER_ALERT_MS: u64 = 300;
+/// The game sends "restore all" at most this long after the yes to its own question.
+const GAME_YES_MS: u64 = 2_000;
 /// The screen updates every frame: longer without one and the page is gone.
 const GONE_MS: u64 = 250;
 
 impl Ui {
     pub const fn new() -> Self {
-        Ui { ask: None, close: false, shown: None, gone: false, closed_at: None, answers: Vec::new(), accept: false, todo: Vec::new(), seen_at: None, notes: Vec::new() }
+        Ui { ask: None, close: false, shown: None, gone: false, closed_at: None, other_at: None, other_yes: None, answers: Vec::new(), accept: false, todo: Vec::new(), seen_at: None, notes: Vec::new() }
     }
     pub fn note(&mut self, l: String) {
         if self.notes.len() < 64 {
@@ -452,9 +457,12 @@ impl Ui {
     }
 
     /// One update of the screen with our page on it, `focus` the row that has the focus (None: not
-    /// ours). Returns a row whose choice goes on by one.
-    pub fn screen(&mut self, now: u64, focus: Option<Item>, alerts: &mut dyn Alerts) -> Option<Item> {
+    /// ours), `other` whether an alert that isn't ours is up. Returns a row whose choice goes on by one.
+    pub fn screen(&mut self, now: u64, focus: Option<Item>, other: bool, alerts: &mut dyn Alerts) -> Option<Item> {
         self.seen_at = Some(now);
+        if other {
+            self.other_at = Some(now);
+        }
         let close = core::mem::take(&mut self.close) && self.shown.take().is_some();
         if core::mem::take(&mut self.gone) || close {
             alerts.close();
@@ -467,7 +475,7 @@ impl Ui {
                 self.not_shown(ask);
             }
         }
-        if !core::mem::take(&mut self.accept) || self.busy() {
+        if !core::mem::take(&mut self.accept) || self.busy() || other {
             return None;
         }
         let item = focus?;
@@ -505,10 +513,21 @@ impl Ui {
         }
     }
 
+    /// An alert that isn't ours is up, or was a moment ago: the presses are for it.
+    fn other_up(&self, now: u64) -> bool {
+        self.other_at.is_some_and(|t| now.saturating_sub(t) < AFTER_ALERT_MS)
+    }
+
+    /// The player pressed a button of an alert that isn't ours.
+    pub fn other_answered(&mut self, now: u64, yes: bool) {
+        self.other_at = Some(now);
+        self.other_yes = yes.then_some(now);
+    }
+
     /// Accept went down.
     fn accepted(&mut self, now: u64) {
         let just = self.closed_at.is_some_and(|t| now.saturating_sub(t) < AFTER_ALERT_MS);
-        self.accept = self.up(now) && !self.busy() && !just;
+        self.accept = self.up(now) && !self.busy() && !just && !self.other_up(now);
     }
 
     /// The screen opened (or opened again): nothing of the last time counts.
@@ -520,9 +539,15 @@ impl Ui {
         *self = Ui { notes, todo: alloc::vec![Do::Opened], ..Ui::new() };
     }
 
-    /// "Restore all" on one of our tabs.
-    pub fn restore_all(&mut self, mouse: bool) {
+    /// "Restore all" on one of our tabs. The game asks before it sends this: its yes is enough, a
+    /// second question would only be in the way. Without one, ours comes first.
+    pub fn restore_all(&mut self, now: u64, mouse: bool) {
+        let asked = self.other_yes.take().is_some_and(|t| now.saturating_sub(t) < GAME_YES_MS);
         if self.busy() {
+            return;
+        }
+        if asked {
+            self.answers.push((if mouse { About::AllMouse } else { About::AllKeys }, true));
             return;
         }
         let (about, title, body, yes) = if mouse {
@@ -875,7 +900,8 @@ impl Driver {
         }
         // Losing the foreground or the page is not a release of the key we heard.
         // Check after processing Listen, before sampling any key or wheel notch.
-        if self.wait.row.is_some() && !ui.up(now) {
+        // Nor can a key be asked for under an alert that isn't ours: the player sees only that one.
+        if self.wait.row.is_some() && (!ui.up(now) || ui.other_up(now)) {
             self.wait.stop(now);
             ui.hush();
         }

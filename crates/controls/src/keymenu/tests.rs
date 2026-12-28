@@ -43,6 +43,8 @@ struct Pc {
     no_alerts: bool,
     /// The game's listener byte is where this build has it.
     listeners: bool,
+    /// An alert of the game's own is up.
+    other: bool,
 }
 struct Screen<'a>(&'a mut Option<Ask>, &'a mut Vec<Ask>, bool);
 impl Alerts for Screen<'_> {
@@ -77,7 +79,7 @@ impl Pc {
     fn new(file: &str, letters: [u8; 26]) -> Pc {
         let mut p = Pc {
             ui: Ui::new(), d: Driver::default(), file: file.into(), now: 10_000, letters, down: vec![], wheel: 0, accept: false, focus: None,
-            alert: None, seen: vec![], open: true, writable: true, writes: 0, no_alerts: false, listeners: true,
+            alert: None, seen: vec![], open: true, writable: true, writes: 0, no_alerts: false, listeners: true, other: false,
         };
         p.load();
         p.ui.opened(&mut Screen(&mut p.alert, &mut p.seen, false));
@@ -114,7 +116,7 @@ impl Pc {
             }
             self.wheel = 0;
             if self.open {
-                let next = self.ui.screen(self.now, self.focus, &mut Screen(&mut self.alert, &mut self.seen, self.no_alerts));
+                let next = self.ui.screen(self.now, self.focus, self.other, &mut Screen(&mut self.alert, &mut self.seen, self.no_alerts));
                 if let Some(item) = next {
                     let v = (self.labels().settings[item - ROWS.len()] + 1) % 3;
                     self.ui.want(Do::Set(item, v));
@@ -484,7 +486,7 @@ fn a_tap_is_forgotten_on_focus_loss() {
 fn an_answer_is_not_a_press_on_the_row() {
     let mut p = Pc::stock();
     let jump = row(0, "Jump / Climb");
-    p.ui.restore_all(false);
+    p.ui.restore_all(p.now, false);
     p.run(2);
     assert_eq!(p.alert.as_ref().unwrap().title, "Restore every key?");
     p.accept(jump);
@@ -575,23 +577,104 @@ fn restoring_one_and_all() {
     }
     p.ui.want(Do::Set(set("sensitivity"), 170));
     p.settle();
-    p.ui.restore_all(false);
+    p.ui.restore_all(p.now, false);
     p.run(3);
     p.answer(false);
     assert_eq!(p.key(jump), "F8");
     p.settle();
-    p.ui.restore_all(false);
+    p.ui.restore_all(p.now, false);
     p.run(3);
     p.answer(true);
     let now = p.labels();
     assert_eq!(now.keys, stock.keys);
     assert_eq!(now.settings[0], 170, "the mouse keeps its settings");
     p.settle();
-    p.ui.restore_all(true);
+    p.ui.restore_all(p.now, true);
     p.run(3);
     assert_eq!(p.alert.as_ref().unwrap().title, "Restore the mouse settings?");
     p.answer(true);
     assert_eq!(p.labels(), stock);
+}
+
+/// "Restore all" as the game does it: its own question first, then a press on one of its buttons.
+fn games_question(p: &mut Pc, mouse: bool, yes: bool) {
+    p.other = true;
+    p.run(60);
+    // The press that answers it, seen by the step too.
+    p.accept = yes;
+    p.run(6);
+    p.ui.other_answered(p.now, yes);
+    p.other = false;
+    if yes {
+        p.ui.restore_all(p.now, mouse);
+    }
+    p.run(3);
+    p.accept = false;
+    p.settle();
+}
+
+#[test]
+fn the_games_yes_restores_all_without_a_second_question() {
+    let mut p = Pc::stock();
+    let (jump, stock) = (row(0, "Jump / Climb"), p.labels());
+    p.accept(jump);
+    p.press(code("F8"));
+    p.settle();
+    p.ui.want(Do::Set(set("sensitivity"), 170));
+    p.settle();
+    let (writes, seen) = (p.writes, p.seen.len());
+    games_question(&mut p, false, false);
+    assert_eq!((p.writes, p.key(jump).as_str()), (writes, "F8"), "no is no");
+    games_question(&mut p, false, true);
+    assert_eq!((p.writes, p.labels().keys), (writes + 1, stock.keys.clone()));
+    assert_eq!(p.labels().settings[0], 170, "the mouse keeps its settings");
+    games_question(&mut p, true, true);
+    assert_eq!((p.writes, p.labels()), (writes + 2, stock));
+    assert_eq!((p.seen.len(), &p.alert), (seen, &None), "nothing more was asked");
+    // That yes was for one time: without the game's question ours comes.
+    p.ui.restore_all(p.now, false);
+    p.run(3);
+    assert_eq!(p.alert.as_ref().unwrap().title, "Restore every key?");
+}
+
+#[test]
+fn an_old_yes_to_the_game_is_not_one_to_restoring_all() {
+    let mut p = Pc::stock();
+    p.ui.other_answered(p.now, true);
+    p.run(130);
+    p.ui.restore_all(p.now, false);
+    p.run(3);
+    assert_eq!((p.writes, p.alert.as_ref().unwrap().title), (0, "Restore every key?"));
+}
+
+#[test]
+fn the_rows_hear_nothing_behind_an_alert_of_the_games() {
+    let mut p = Pc::stock();
+    let jump = row(0, "Jump / Climb");
+    p.other = true;
+    p.run(60);
+    for _ in 0..3 {
+        p.accept(jump);
+        assert!(p.alert.is_none() && !p.d.capturing(p.now), "the row behind asks for a key");
+        p.press(code("Space"));
+    }
+    // The last press takes it down and is still held.
+    p.accept = true;
+    p.other = false;
+    p.run(3);
+    p.accept = false;
+    p.run(3);
+    assert_eq!((p.writes, &p.alert), (0, &None));
+    p.settle();
+    p.accept(jump);
+    assert!(p.alert.is_some() && p.d.capturing(p.now), "later it is a press");
+    // One that comes up while a key is asked for: that question is over.
+    p.other = true;
+    p.run(3);
+    p.press(code("F8"));
+    p.settle();
+    assert_eq!((p.writes, &p.alert), (0, &None));
+    assert!(!p.d.capturing(p.now));
 }
 
 #[test]
@@ -703,7 +786,7 @@ fn without_alerts_the_row_still_works() {
     assert_eq!(p.key(jump), "F8");
     p.settle();
     // A question that can't be asked is a no.
-    p.ui.restore_all(false);
+    p.ui.restore_all(p.now, false);
     p.run(5);
     assert_eq!(p.key(jump), "F8");
 }
@@ -728,7 +811,7 @@ fn any_order_of_presses_holds() {
     let mut p = Pc::stock();
     for _ in 0..1000 {
         match next(12) {
-            0 => p.ui.restore_all(next(2) == 0),
+            0 => p.ui.restore_all(p.now, next(2) == 0),
             1 => p.ui.want(Do::Restore(next(ROWS.len() + SETTINGS.len()))),
             2 => p.press(keys[next(keys.len())]),
             3 => p.wheel = next(3) as i32 - 1,
@@ -801,7 +884,7 @@ fn a_mouse_slider_waiting_to_settle_cannot_replace_a_reloaded_file() {
 #[test]
 fn a_restore_question_is_not_consent_to_reset_a_newly_loaded_profile() {
     let mut p = Pc::stock();
-    p.ui.restore_all(false);
+    p.ui.restore_all(p.now, false);
     p.run(3);
     p.file = p.file.replacen("Space = JUMP", "F9 = JUMP", 1);
     assert_ne!(p.file, STOCK);
