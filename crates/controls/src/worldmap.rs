@@ -320,7 +320,11 @@ impl MapPointer {
     fn track(&mut self, dx: f32, dy: f32, slop: i32) {
         if self.down && !self.dragging {
             self.moved += dx.abs() + dy.abs();
-            self.dragging = self.moved > slop as f32;
+            // Subtracting rounded client coordinates can put an exact boundary
+            // a fraction of a pixel above the configured click distance. Allow
+            // one normalized f32 step per axis. A zero threshold stays exact.
+            let rounding = if slop == 0 { 0.0 } else { f32::EPSILON * (1920.0 + 1080.0) };
+            self.dragging = self.moved > slop as f32 + rounding;
         }
     }
 
@@ -929,6 +933,34 @@ mod tests {
         assert!(super::cursor().is_none());
         p.relative((48, 0), 2.0, 30);
         assert!((super::cursor().unwrap().0[0] - 0.55).abs() < 1e-5);
+        super::clear();
+    }
+
+    #[test]
+    fn a_scaled_client_pixel_exactly_at_the_click_threshold_is_still_a_click() {
+        let _guard = CURSOR_TEST.lock().unwrap();
+        super::clear();
+        for width in [1280, 1920, 2560, 3840] {
+            for (extent, units) in [(width, 1920), (width * 9 / 16, 1080)] {
+                let limit = 30 * extent / units;
+                let point = |n: i32| {
+                    let v = n as f32 / extent as f32;
+                    if units == 1920 { Some((v, 0.5)) } else { Some((0.5, v)) }
+                };
+                for distance in [limit - 1, limit, limit + 1] {
+                    for i in 0..extent - distance {
+                        for (a, b) in [(i, i + distance), (i + distance, i)] {
+                            let mut p = super::MapPointer::default();
+                            assert!(!p.button(true, point(a), 30));
+                            assert_eq!(p.button(false, point(b), 30), distance <= limit);
+                        }
+                    }
+                }
+            }
+        }
+        let mut p = super::MapPointer::default();
+        p.button(true, Some((0.0, 0.0)), 0);
+        assert!(!p.button(false, Some((f32::EPSILON, 0.0)), 0));
         super::clear();
     }
 
