@@ -3413,10 +3413,8 @@ mod game {
             let (level, key) = (k.throttle, k.cfg.prompt_label(k.cfg.pressure_key).unwrap_or_default());
             let mut lines: Vec<String> = Vec::new();
             let both = triggers_held == [true; 2];
-            let picture = |w: f32, h: f32| match split {
-                Some(levels) => crate::meter::spec_split_at(levels, &key, w, h),
-                None => crate::meter::spec_at(level, &key, both, w, h),
-            };
+            let compact = k.cfg.pressure_meter_compact;
+            let picture = |w: f32, h: f32| crate::meter::picture_at(level, split, &key, both, compact, w, h);
             k.meter_ui.update(base, now, k.pressure_held, picture, &mut |l| lines.push(String::from(l)));
             for l in &lines {
                 k.log.line(l);
