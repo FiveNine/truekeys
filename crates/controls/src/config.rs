@@ -276,6 +276,8 @@ pub struct Config {
     pub pressure_counts: f32,
     /// Show the game's toast about the pressure key on each load into the world (toast.rs).
     pub pressure_note: bool,
+    /// Opt in to the small pressure panel at the upper left.
+    pub pressure_meter_compact: bool,
     /// PengVIn can report the opposite letter for Y and Z on QWERTZ.
     pengvin_swap_yz_prompts: bool,
     /// The game runs under VODKA (set by the installer's VODKA option): its own keyboard and
@@ -326,7 +328,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { sections: Vec::new(), aim_key: None, plane_look_key: None, keypad_keys: [None; 4], tap_ms: 120, hold_ms: 220, wheel_ms: 120, wheel_gap_ms: 130, host_pad: HostPad::Auto, log: false, log_reads: false, pressure_key: Some(0xA4), pressure_counts: 500.0, pressure_note: true, pengvin_swap_yz_prompts: false, vodka: false, overlay_key: None, pressure_actions: Vec::new(), car_throttle: Default::default(), map_pan_speed: 600.0, map_cursor_speed: 1.0, map_click_slop: 30, write_watch: false, map_drag_invert: false, map_wheel_invert: false, write_actions: Vec::new(), snap_action: None, caller_action: None, watch_action: None, scan_action: None, rebind: Vec::new(), memscan_action: None, rebind_copy: Vec::new(), native_actions: Vec::new(), keybind: Vec::new(), kinds: Vec::new(), mouse: Mouse::default() }
+        Config { sections: Vec::new(), aim_key: None, plane_look_key: None, keypad_keys: [None; 4], tap_ms: 120, hold_ms: 220, wheel_ms: 120, wheel_gap_ms: 130, host_pad: HostPad::Auto, log: false, log_reads: false, pressure_key: Some(0xA4), pressure_counts: 500.0, pressure_note: true, pressure_meter_compact: false, pengvin_swap_yz_prompts: false, vodka: false, overlay_key: None, pressure_actions: Vec::new(), car_throttle: Default::default(), map_pan_speed: 600.0, map_cursor_speed: 1.0, map_click_slop: 30, write_watch: false, map_drag_invert: false, map_wheel_invert: false, write_actions: Vec::new(), snap_action: None, caller_action: None, watch_action: None, scan_action: None, rebind: Vec::new(), memscan_action: None, rebind_copy: Vec::new(), native_actions: Vec::new(), keybind: Vec::new(), kinds: Vec::new(), mouse: Mouse::default() }
     }
 }
 
@@ -716,6 +718,13 @@ impl Config {
                     "on" => true,
                     "off" => false,
                     _ => return Err(alloc::format!("pressure_note: expected on or off, not {value}")),
+                }
+            }
+            "pressure_meter_compact" => {
+                self.pressure_meter_compact = match value.to_ascii_lowercase().as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(alloc::format!("pressure_meter_compact: expected on or off, not {value}")),
                 }
             }
             "pengvin_swap_yz_prompts" => {
@@ -1313,6 +1322,26 @@ plane_look_key =
         assert_eq!(Config::parse("[mouse]
 plane_sensitivity = 0
 ").1.len(), 1);
+    }
+
+    #[test]
+    fn compact_meter_is_opt_in_and_only_changes_presentation() {
+        for text in [include_str!("../../../config/truekeys.ini"), "[options]\npressure_key = F8\npressure_counts = 750\npressure_note = off\n"] {
+            let (normal, notes) = Config::parse(text);
+            assert!(notes.is_empty() && !normal.pressure_meter_compact);
+            let (small, notes) = Config::parse(&alloc::format!("{text}\n[options]\npressure_meter_compact = ON\n"));
+            assert!(notes.is_empty() && small.pressure_meter_compact, "{notes:?}");
+            assert_eq!(normal.keys(), small.keys());
+            assert_eq!(normal.keybind, small.keybind);
+            assert_eq!(normal.pressure_key, small.pressure_key);
+            assert_eq!(normal.pressure_counts, small.pressure_counts);
+            assert_eq!(normal.pressure_note, small.pressure_note);
+            assert_eq!(normal.pressure_actions, small.pressure_actions);
+        }
+        let (off, notes) = Config::parse("[options]\npressure_meter_compact = off\n");
+        assert!(!off.pressure_meter_compact && notes.is_empty());
+        let (bad, notes) = Config::parse("[options]\npressure_meter_compact = maybe\n");
+        assert!(!bad.pressure_meter_compact && notes.len() == 1);
     }
 
     #[test]

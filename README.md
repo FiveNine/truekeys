@@ -306,6 +306,8 @@ both programs are from this build. Normal manual editing still works with older 
   (Anywhere else, moving the mouse sideways with both buttons held splits it too.) The key,
   the mouse travel and the affected actions are `pressure_key`, `pressure_counts` and
   `pressure_actions`; `pressure_note = off` hides the reminder shown on loading in.
+  To move the meter to the upper left and make it smaller, add `pressure_meter_compact = on`
+  under `[options]`. Leave it out or set it to `off` to keep the original centered meter.
 - **Vehicles:** W accelerates at the trigger pressure, 100% unless changed: if a car crawls or
   won't move, raise the meter. For a rev prompt, set the level the engine should hold, then hold W. Q
   opens and closes the vehicle / radio menu, which the mouse works. Motorbike and bicycle lean still
