@@ -63,13 +63,18 @@ impl Studio {
     // A lamp key, zoom or confirmation can also have an on-foot binding.
     // On exit suppress only those same held shortcuts until key-up.
     pub fn filter_keys(&mut self, cfg: &Config, held: &mut Vec<u16>) {
+        // A hot edit can move the binding while this key is still down.
+        // Ownership ends on release, including across the first exit frame.
+        self.keys.retain(|k| held.contains(k));
         if self.active {
-            self.keys.clear();
-            self.keys.extend(held.iter().copied().filter(|&k| {
-                cfg.binds_in("photo", k) || cfg.binds_in("menu", k) || zoom(cfg, k).is_some()
-            }));
+            for &k in held.iter() {
+                if !self.keys.contains(&k) && (cfg.binds_in("photo", k)
+                    || cfg.binds_in("menu", k) || zoom(cfg, k).is_some())
+                {
+                    self.keys.push(k);
+                }
+            }
         } else if !self.keys.is_empty() {
-            self.keys.retain(|k| held.contains(k));
             held.retain(|k| !self.keys.contains(k));
         }
     }
@@ -98,17 +103,107 @@ impl Studio {
 // Use the same physical keys the player chose for the secondary tabs.
 // A held key should drive the action continuously, not cycle weapons.
 pub fn zoom(cfg: &crate::config::Config, code: u16) -> Option<usize> {
-    cfg.keybind.iter().find_map(|(name, k)| match name.as_str() {
-        "GAME_MENU_TAB_LEFT_SECONDARY" if *k == code => Some(OUT),
-        "GAME_MENU_TAB_RIGHT_SECONDARY" if *k == code => Some(IN),
-        _ => None,
-    })
+    cfg.secondary_tab_right(code).map(|right| if right { IN } else { OUT })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::{Config, What, key_code};
+
+    fn movement(cfg: &Config, key: &str) -> Option<(alloc::string::String, f32)> {
+        let chain = cfg.with_layer(cfg.chain("menu", false), "photo");
+        let actions = cfg.lookup(&chain, key_code(key).unwrap())?;
+        // Never forward the rest of a walking group into the editor.
+        if actions.len() != 1 { return None; }
+        match &actions[0].what {
+            What::Action(name, _, value) => Some((name.clone(), *value)),
+            _ => None,
+        }
+    }
+
+    fn profile(s: &str) -> (Config, Vec<alloc::string::String>) {
+        let (mut cfg, notes) = Config::parse(s);
+        cfg.prepare_studio_pan();
+        (cfg, notes)
+    }
+
+    #[test]
+    fn studio_pan_uses_only_the_walking_axes_and_preserves_the_lamp() {
+        let text = include_str!("../../../config/truekeys.ini");
+        let (mut cfg, notes) = profile(text);
+        assert!(notes.is_empty(), "{notes:?}");
+        let before = Config::parse(text).0;
+        cfg.prepare_studio_pan();
+        for (key, axis, sign) in [("W", "MOVE_UD", -1.0), ("S", "MOVE_UD", 1.0),
+                                  ("A", "MOVE_LR", -1.0), ("D", "MOVE_LR", 1.0),
+                                  ("I", "LOOK_UD", -0.65), ("J", "LOOK_LR", -0.65)] {
+            assert_eq!(movement(&cfg, key), Some((axis.into(), sign)), "{key}");
+            for state in ["foot", "car", "menu"] {
+                let k = key_code(key).unwrap();
+                assert_eq!(cfg.lookup(&cfg.chain(state, false), k), before.lookup(&before.chain(state, false), k));
+            }
+        }
+        assert_eq!(cfg.keybind, before.keybind);
+    }
+
+    #[test]
+    fn studio_reserves_real_zoom_keys_and_skips_timed_and_neutral_aliases() {
+        let (cfg, notes) = profile("[native]\nD = GAME_MENU_TAB_RIGHT_SECONDARY\nZ = GAME_MENU_TAB_RIGHT_SECONDARY\n\
+            [foot]\nB = MOVE_UP_ONLY*0\nC = tap:MOVE_UD*-1\nD = MOVE_LR\nE = hold:MOVE_LR\n\
+            Z = MOVE_UP_ONLY\nI = MOVE_UD\nS = MOVE_DOWN_ONLY\n[photo : -]\nI = LOOK_UD*-0.5\n");
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(zoom(&cfg, key_code("D").unwrap()), Some(IN));
+        assert_eq!(zoom(&cfg, key_code("Z").unwrap()), None);
+        for key in ["B", "C", "D", "E"] { assert_eq!(movement(&cfg, key), None); }
+        assert_eq!(movement(&cfg, "Z"), Some(("MOVE_UD".into(), -1.0)));
+        assert_eq!(movement(&cfg, "S"), Some(("MOVE_UD".into(), 1.0)));
+        assert_eq!(movement(&cfg, "I"), Some(("LOOK_UD".into(), -0.5)));
+    }
+
+    #[test]
+    fn a_held_pan_key_stays_captured_across_a_profile_edit_until_release() {
+        let old = profile("[foot]\nW = MOVE_UP_ONLY\n").0;
+        let new = profile("[foot]\nW = JUMP\nZ = MOVE_UP_ONLY\n").0;
+        let w = key_code("W").unwrap();
+        let mut s = Studio::default();
+        s.step(true, studio);
+        assert!(s.step(true, studio));
+        s.filter_keys(&old, &mut alloc::vec![w]);
+        s.filter_keys(&new, &mut alloc::vec![w]);
+        assert!(!s.step(false, studio));
+        let mut held = alloc::vec![w];
+        s.filter_keys(&new, &mut held);
+        assert!(held.is_empty());
+        s.filter_keys(&new, &mut held);
+        held.push(w);
+        s.filter_keys(&new, &mut held);
+        assert_eq!(held, [w]);
+    }
+
+    #[test]
+    fn studio_pan_respects_explicit_blanks_other_keys_and_zoom_on_remapped_layouts() {
+        let ini = "[native]\nD = GAME_MENU_TAB_RIGHT_SECONDARY\n[foot]\nZ = MOVE_UP_ONLY\nQ = MOVE_LEFT_ONLY\nS = MOVE_UD\nD = MOVE_LR\n[photo : -]\nQ =\nX = MOVE_UD\n";
+        let (cfg, notes) = profile(ini);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(movement(&cfg, "Z"), Some(("MOVE_UD".into(), -1.0)));
+        assert_eq!(movement(&cfg, "Q"), None);
+        assert_eq!(movement(&cfg, "X"), Some(("MOVE_UD".into(), 1.0)));
+        for key in ["W", "A", "S", "D"] { assert_eq!(movement(&cfg, key), None, "{key}"); }
+        let key = key_code("Z").unwrap();
+        let mut s = Studio::default();
+        let mut held = alloc::vec![key];
+        s.step(true, studio);
+        assert!(s.step(true, studio));
+        s.filter_keys(&cfg, &mut held);
+        assert!(!s.step(false, studio));
+        s.filter_keys(&cfg, &mut held);
+        assert!(held.is_empty(), "no step when returning to gameplay");
+        s.filter_keys(&cfg, &mut held);
+        held.push(key);
+        s.filter_keys(&cfg, &mut held);
+        assert_eq!(held, [key]);
+    }
 
     fn studio(i: usize, _: u32) -> bool {
         PANEL.contains(&i) || LOOK_MOVE.contains(&i)

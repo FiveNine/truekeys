@@ -343,6 +343,9 @@ both programs are from this build. Normal manual editing still works with older 
 - **The phone:** browsed, the clicks and the wheel are the phone's (`[menu]`), whatever
   `phone_navigation_sensitivity` is; on a page that scrolls the wheel scrolls it
   (`phone_scroll_strength`), elsewhere it steps up and down.
+- **Photo Studio:** pan with your walking keys. The I/J/K/L light controls and the
+  secondary tab keys for zoom stay available. A binding or an empty entry in `[photo]` takes
+  precedence over an inherited direction.
 - **Nearby locations:** on foot, hold the radar key (Z by default) and use Q and Tab to
   cycle through locations. Scrolling over a selected card won't switch weapons with the
   default bindings.

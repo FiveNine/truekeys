@@ -1021,6 +1021,7 @@ mod game {
                 let l = alloc::format!("CONFIG {INI} {n}");
                 self.log.line(&l);
             }
+            cfg.prepare_studio_pan();
             let missing = cfg.resolve(|n| self.action_id(n));
             if !missing.is_empty() {
                 let l = alloc::format!("CONFIG not in the game's action table (ignored): {}", missing.join(" "));
@@ -2627,7 +2628,10 @@ mod game {
                 && own_pad && !pool_ball && !pool_cue && !cable,
             hooks::learn::read_within,
         );
-        k.photo.filter_keys(&k.cfg, &mut held);
+        // An interrupted sample does not mean a held Studio key was released.
+        if focus.is_some() && !pad_mode && !overlay {
+            k.photo.filter_keys(&k.cfg, &mut held);
+        }
         if photo != was_photo {
             k.tap_hold.clear();
             k.toggled.clear();

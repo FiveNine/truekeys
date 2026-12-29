@@ -1098,6 +1098,23 @@ impl Config {
     }
 
     fn walk_keys_where(&self, skip: impl Fn(u16) -> bool) -> [Option<u16>; 4] {
+        self.walk_keys_matching(skip, |_| true)
+    }
+
+    fn walk_direction(target: &Target) -> Option<usize> {
+        let What::Action(name, _, value) = &target.what else { return None };
+        Some(match name.as_str() {
+            "MOVE_UP_ONLY" => 0,
+            "MOVE_DOWN_ONLY" => 1,
+            "MOVE_LEFT_ONLY" => 2,
+            "MOVE_RIGHT_ONLY" => 3,
+            "MOVE_UD" if *value != 0.0 => usize::from(*value > 0.0),
+            "MOVE_LR" if *value != 0.0 => 2 + usize::from(*value > 0.0),
+            _ => return None,
+        })
+    }
+
+    fn walk_keys_matching(&self, skip: impl Fn(u16) -> bool, accept: impl Fn(&Target) -> bool) -> [Option<u16>; 4] {
         let foot = self.chain("foot", false);
         let mut keys = [None; 4];
         for key in self.keys() {
@@ -1105,20 +1122,58 @@ impl Config {
                 continue;
             }
             for target in self.lookup(&foot, key).unwrap_or_default() {
-                let What::Action(name, _, value) = &target.what else { continue };
-                let direction = match name.as_str() {
-                    "MOVE_UP_ONLY" => 0,
-                    "MOVE_DOWN_ONLY" => 1,
-                    "MOVE_LEFT_ONLY" => 2,
-                    "MOVE_RIGHT_ONLY" => 3,
-                    "MOVE_UD" if *value != 0.0 => usize::from(*value > 0.0),
-                    "MOVE_LR" if *value != 0.0 => 2 + usize::from(*value > 0.0),
-                    _ => continue,
-                };
-                keys[direction].get_or_insert(key);
+                if let Some(direction) = Self::walk_direction(target).filter(|_| accept(target)) {
+                    keys[direction].get_or_insert(key);
+                }
             }
         }
         keys
+    }
+
+    // Later duplicates of a native action aren't installed by the game.
+    pub(crate) fn secondary_tab_right(&self, code: u16) -> Option<bool> {
+        self.keybind.iter().find_map(|(name, key)| {
+            if *key != code { return None; }
+            let right = match name.as_str() {
+                "GAME_MENU_TAB_LEFT_SECONDARY" => false,
+                "GAME_MENU_TAB_RIGHT_SECONDARY" => true,
+                _ => return None,
+            };
+            (self.keybind.iter().find(|(n, _)| n == name)?.1 == code).then_some(right)
+        })
+    }
+
+    /// Studio reads only MOVE_UD / MOVE_LR, even if opened from a vehicle.
+    /// Resolve the effective walking layout once before assigning action ids.
+    /// Never import the rest of a walking group into the editor.
+    pub(crate) fn prepare_studio_pan(&mut self) {
+        let keys = self.walk_keys_matching(
+            |k| self.binds_in("photo", k) || self.secondary_tab_right(k).is_some(),
+            |t| !t.tap && !t.short && !t.hold && !t.toggle
+                && matches!(&t.what, What::Action(_, _, v) if v.is_finite() && *v != 0.0),
+        );
+        for (dir, key) in keys.into_iter().enumerate() {
+            let Some(key) = key else { continue };
+            // An earlier direction might have claimed the same physical key.
+            if self.binds_in("photo", key) { continue; }
+            let i = match self.index("photo") {
+                Some(i) => i,
+                None => {
+                    self.sections.push(Section { name: "photo".into(), ..Section::default() });
+                    self.sections.len() - 1
+                }
+            };
+            let binds = &mut self.sections[i].binds;
+            if binds.iter().flat_map(|(_, ts)| ts).any(|t| Self::walk_direction(t) == Some(dir)) {
+                continue;
+            }
+            let axis = if dir < 2 { "MOVE_UD" } else { "MOVE_LR" };
+            let sign = if dir % 2 == 0 { -1.0 } else { 1.0 };
+            binds.push((key, alloc::vec![Target {
+                what: What::Action(axis.into(), None, sign), tap: false, short: false,
+                hold: false, window: (0, 0), toggle: false,
+            }]));
+        }
     }
 
     /// Which ATM amount actions the controls move to [`Config::atm_amount_keys`] on the amount
