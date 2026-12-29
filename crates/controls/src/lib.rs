@@ -1224,10 +1224,15 @@ mod game {
         /// and the whole change is dropped before anything is written.
         fn can_go_live(&mut self, change: &crate::keymenu::Change) -> bool {
             let after = Config::parse_for_host(&change.text, host::native::on()).0;
-            let ok = crate::rekey::live(&self.cfg, &after, listeners_known(host::hooks::game_base()));
+            let base = host::hooks::game_base();
+            let ok = crate::rekey::live(&self.cfg, &after, listeners_known(base));
             if !ok {
                 self.log.line(&alloc::format!("KEYMENU {}: not while the game runs (other [native] actions, or no listener registry); nothing written", change.what));
                 self.key_page.refused(&mut crate::keymenu::UI.lock());
+            } else if self.cfg.keybind != after.keybind && full_rebind_pending(base) {
+                self.log.line(&alloc::format!("KEYMENU {}: full rebind pending; nothing written", change.what));
+                self.key_page.rebuilding(&mut crate::keymenu::UI.lock());
+                return false;
             }
             ok
         }
@@ -1674,7 +1679,6 @@ mod game {
             const GET_DEVICE_ID: usize = 0x0545_79F0;
             const ATTACH_DEVICE: usize = 0x041C_9310;
             const MARK_ROUTING_DIRTY: usize = 0x01BA_5250;
-            const MAPPER: usize = 0x0AB7_7B90;
             const ALLOC: usize = 0x04D9_C140;
             let mut want: BTreeMap<usize, u16> = BTreeMap::new();
             let mut want_combo: BTreeMap<usize, u16> = BTreeMap::new();
@@ -1720,8 +1724,7 @@ mod game {
                 want.insert(cut, crate::grate::SOURCE);
             }
             // Not while the game has a full rebind pending (it would replace the mappings).
-            // SAFETY: a flag byte in the mapped image.
-            let rebind_pending = unsafe { ((base_now + MAPPER + 0x2788) as *const u8).read_volatile() } != 0;
+            let rebind_pending = full_rebind_pending(base_now);
             let atm_screen = crate::menu::atm_screen(base_now);
             let mut remap_atm = |(id, original, replacement)| {
                 if want.get(&id) != Some(&original) || want_combo.contains_key(&id) {
@@ -2251,8 +2254,13 @@ mod game {
         // SAFETY: the game image is mapped at `base`; seven bytes of its code.
         base != 0 && unsafe { core::slice::from_raw_parts((base + LISTENERS_STALE_READ.0) as *const u8, 7) } == LISTENERS_STALE_READ.1
     }
+    const MAPPER: usize = 0x0AB7_7B90;
+    fn full_rebind_pending(base: usize) -> bool {
+        // SAFETY: the same flag byte in the mapped game image guards both saving and applying keys.
+        base == 0 || unsafe { ((base + MAPPER + 0x2788) as *const u8).read_volatile() } != 0
+    }
     /// The mapper's routing-dirty byte (MARK_ROUTING_DIRTY sets it, the rebuild clears it).
-    const ROUTING_DIRTY: usize = 0x0AB7_7B90 + 0x2787;
+    const ROUTING_DIRTY: usize = MAPPER + 0x2787;
     /// Frames the byte is set for after a change of sources, at most.
     const RELISTEN_FRAMES: u8 = 30;
 

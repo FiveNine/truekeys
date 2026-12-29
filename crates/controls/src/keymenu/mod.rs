@@ -946,6 +946,16 @@ impl Driver {
         });
     }
 
+    pub fn rebuilding(&mut self, ui: &mut Ui) {
+        ui.ask(Ask {
+            about: About::Told,
+            title: "Controls are updating",
+            body: "Nothing was saved. Try again in a moment.".to_string(),
+            yes: "OK",
+            no: "",
+        });
+    }
+
     /// Whether a change could be written.
     pub fn written(&mut self, ui: &mut Ui, change: &Change, ok: bool) {
         if ok {
