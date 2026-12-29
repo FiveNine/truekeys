@@ -183,6 +183,31 @@ mod numpad_tests {
     }
 }
 
+/// Hidden door and safe keypad mappings, in the same order as Config::keypad_keys.
+/// Match the binding before generic D-pad rules: in particular, left must never
+/// become the radio menu's key, even when the player has cleared walking left.
+fn keypad_direction(binding: u32) -> Option<usize> {
+    [0x201F6, 0x2010E, 0x2014A, 0x20269].iter().position(|&id| id == binding)
+}
+
+#[test]
+fn keypad_bindings_follow_the_resolved_layout() {
+    use config::{Config, key_code};
+    let ini = "[options]\nkeypad_up = Num8\nkeypad_up = AUTO\nkeypad_down = Num2\nkeypad_left = WheelUp\n\
+               [groups]\n@FORWARD = MOVE_UD*-1\n[common]\nD = MOVE_RIGHT_ONLY\n\
+               [foot]\nZ = @FORWARD\nS = MOVE_DOWN_ONLY\nQ = MOVE_LR*-1\n";
+    let (cfg, notes) = Config::parse(ini);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("keypad_left"));
+    let keys = cfg.keypad_keys();
+    for (id, key) in [(0x201F6, "Z"), (0x2010E, "Num2"), (0x2014A, "Q"), (0x20269, "D")] {
+        assert_eq!(keys[keypad_direction(id).unwrap()], key_code(key));
+    }
+    assert_eq!(keypad_direction(0x20103), None); // phone
+    let (cleared, _) = Config::parse("[common]\nA = MOVE_LEFT_ONLY\n[foot]\nA =\n");
+    assert_eq!(cleared.keypad_keys()[keypad_direction(0x2014A).unwrap()], None);
+}
+
 #[cfg(not(test))]
 pub use game::*;
 
@@ -702,7 +727,7 @@ mod game {
         /// Last camera request: (heading read, pitch read, heading asked, pitch asked).
         cam_pending: Option<(f32, f32, f32, f32)>,
         /// Per-second mouse report: counts, asked and done (radians), since `stats_at`.
-        stats: [f32; 6],
+        stats: camera::MotionStats,
         stats_at: u64,
         wheel_ptr: (f32, f32),
         wheel_was_open: bool,
@@ -1155,10 +1180,10 @@ mod game {
                         // The camera has used the last request: what did it do?
                         // SAFETY: as above.
                         let (h, p) = unsafe { camera::relative(base) };
-                        k.stats[2] += ah;
-                        k.stats[3] += ap;
-                        k.stats[4] += camera::diff(h0, h);
-                        k.stats[5] += p - p0;
+                        k.stats.values[2] += ah;
+                        k.stats.values[3] += ap;
+                        k.stats.values[4] += camera::diff(h0, h);
+                        k.stats.values[5] += p - p0;
                     }
                 }
                 if dx == 0 && dy == 0 {
@@ -1181,8 +1206,7 @@ mod game {
                 k.cam_target = unsafe { camera::turn(base, h, p, dh, dp) };
                 k.cam_frame = Some(frame);
                 k.cam_pending = Some((h0, p0, ah0 + dh, ap0 + dp));
-                k.stats[0] += dx as f32;
-                k.stats[1] += dy as f32;
+                k.stats.record(m.camera, dx, dy);
             }
             CameraMode::Look => {
                 // Stick-like: counts per tick to a deflection (full at ~40 counts a frame).
@@ -1195,8 +1219,7 @@ mod game {
                         }
                     }
                 }
-                k.stats[0] += dx as f32;
-                k.stats[1] += dy as f32;
+                k.stats.record(m.camera, dx, dy);
             }
             _ => {}
         }
@@ -1227,12 +1250,6 @@ mod game {
         (0x2005A, "SNIPER_ZOOM_OUT_SECONDARY"),
     ];
 
-    /// The door / safe keypad's buttons: hidden mappings on one D-pad direction each, made when a
-    /// keypad opens (binding ids as above). They go to W / S / A / D instead of the arrows: the
-    /// player can't walk while a keypad is open, and Space presses the digit. Its left (0x2014A)
-    /// would otherwise go with the other D-pad-left-only mappings to the radio menu's key (F15).
-    const KEYPAD_BY_BINDING: [(u32, u16); 4] = [(0x201F6, 0x57), (0x2010E, 0x53), (0x2014A, 0x41), (0x20269, 0x44)];
-
     /// Slow jobs, a few times a second: bindings file, field of view, log.
     /// The slow work (settings reload, caught mappings, scans, reports), a few times a second.
     /// `fov`: the gameplay camera's field of view (0 = unknown).
@@ -1255,6 +1272,7 @@ mod game {
             // and holds it with the left arrow (key:F15), without the arrow's indicator.
             let left_key = Some(0x7Eu16);
             if !caught.is_empty() {
+                let keypad_keys = k.cfg.keypad_keys();
                 let base = host::hooks::game_base();
                 for m in caught {
                     // SAFETY: a live mapping object the game's own walk just passed (0x60 bytes),
@@ -1296,11 +1314,11 @@ mod game {
                         // action it belongs with (when that action has one), before the
                         // by-source rules below.
                         let by_binding = HIDDEN_BY_BINDING.iter().find(|&&(b, _)| b == binding).and_then(|&(_, a)| key_of(a));
-                        let keypad = KEYPAD_BY_BINDING.iter().find(|&&(b, _)| b == binding).map(|&(_, vk)| vk);
+                        let keypad = super::keypad_direction(binding);
                         let (tag, key) = if by_binding.is_some() {
                             ("DPADMAP", by_binding)
-                        } else if keypad.is_some() {
-                            ("KEYPADMAP", keypad)
+                        } else if let Some(direction) = keypad {
+                            ("KEYPADMAP", keypad_keys[direction])
                         } else if only_lb {
                             ("WHEELMAP", wheel_key)
                         } else if focus {
@@ -2579,7 +2597,8 @@ mod game {
             });
         }
         k.phone_browsed = phone_here;
-        // The wheel scrolls the page when the open app reads a right stick (phone_scroll.rs).
+        let phone_menu = phone_here.then(|| k.cfg.chain("menu", false));
+        // A selectable inbox also reads the page axis (phone_scroll.rs).
         let phone_scrolls = if phone_here {
             k.phone_scroll.step(now, hooks::learn::read_within)
         } else {
@@ -2587,11 +2606,21 @@ mod game {
             false
         };
         if phone_scrolls != k.phone_scrolling {
+            // One held notch must not both scroll the old page and step the new
+            // selection. Leave unrelated custom shortcuts alone.
+            if phone_was && wheel_pending && k.cfg.mouse.phone_scroll_strength > 0.0
+                && phone_menu.as_deref().is_some_and(|menu| {
+                    [config::WHEEL_UP, config::WHEEL_DOWN].into_iter().any(|code|
+                        held.contains(&code) && crate::phone_scroll::direction(&k.cfg, menu, code).is_some())
+                })
+            {
+                crate::discard_old_wheel(wheel, &mut held, &mut k.wheel_queue, &mut k.wheel_until, &mut k.wheel_next);
+            }
             k.phone_scrolling = phone_scrolls;
             let l = if phone_scrolls {
                 alloc::format!("PHONE the page scrolls with {}: the wheel scrolls it", k.phone_scroll.line(now))
             } else {
-                String::from("PHONE no page scroll read: the wheel steps up / down")
+                String::from("PHONE wheel uses menu bindings")
             };
             k.log.line(&l);
         }
@@ -2704,7 +2733,6 @@ mod game {
                 0x01 | 0x02 | 0x0D | 0x20 | 0x25..=0x28 | 0xA2 | config::WHEEL_UP | config::WHEEL_DOWN));
             k.phone_navigation.update(now, dx, dy, phone_sensitivity, !phone_was || other_input)
         });
-        let phone_menu = phone_here.then(|| k.cfg.chain("menu", false));
         // Reuse only the phone menu's mouse controls. Their gameplay bindings would fire
         // or change weapons behind the phone.
         let phone_mouse = |code| matches!(code, 0x01 | 0x02 | config::WHEEL_UP | config::WHEEL_DOWN);
@@ -3793,7 +3821,8 @@ mod game {
                     k.log.line(&l);
                 }
             }
-            let s = k.stats;
+            let stats = core::mem::take(&mut k.stats);
+            let s = stats.values;
             // SAFETY: as for play_state.
             let frame_now = unsafe { camera::frame(base) };
             let frames = frame_now.wrapping_sub(k.frames_at);
@@ -3805,13 +3834,12 @@ mod game {
                 let deg = 180.0 / core::f32::consts::PI;
                 let l = alloc::format!(
                     "MOUSE 1s ({}): counts {:+.0},{:+.0} | asked heading {:+.1}° pitch {:+.1}° | camera moved {:+.1}° / {:+.1}° | raw events {}",
-                    k.cfg.mouse.camera.name(),
+                    stats.label(),
                     s[0], s[1], s[2] * deg, s[3] * deg, s[4] * deg, s[5] * deg,
                     camera::raw_events()
                 );
                 k.log.line(&l);
             }
-            k.stats = [0.0; 6];
             k.stats_at = now;
         }
 
@@ -4666,7 +4694,7 @@ mod game {
                 names: BTreeMap::new(),
                 cam_ok: false,
                 cam_pending: None,
-                stats: [0.0; 6],
+                stats: camera::MotionStats::default(),
                 stats_at: 0,
                 wheel_ptr: (0.0, 0.0),
                 wheel_was_open: false,

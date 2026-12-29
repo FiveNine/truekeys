@@ -2,6 +2,18 @@
 //! truekeys.dll beside it, from the release zip) and Linux (one file).
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+extern crate alloc;
+
+// Reuse the game's INI parser for presets with an implicit native source.
+// A legacy keybind can reset earlier native entries, and an alias can
+// claim the grate's internal key without any edit under [native].
+#[allow(dead_code)]
+#[path = "../../crates/controls/src/config.rs"]
+mod config;
+#[allow(dead_code)]
+#[path = "../../crates/controls/src/grate.rs"]
+mod grate;
+
 #[macro_use]
 mod i18n;
 

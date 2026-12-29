@@ -413,7 +413,7 @@ impl Drop for File {
 }
 
 /// The process's environment variable `name` (UTF-16, no terminating null); `None` when unset or
-/// empty.
+/// unavailable. An explicitly empty value is present, as for `std::env::var_os`.
 pub fn env_var(name: &str) -> Option<Vec<u16>> {
     let f = GET_ENVIRONMENT_VARIABLE_W.get();
     if f == 0 {
@@ -427,7 +427,9 @@ pub fn env_var(name: &str) -> Option<Vec<u16>> {
     loop {
         let n = get(name.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) as usize;
         if n == 0 {
-            return None;
+            // A size query includes the terminator even for an empty value. VODKA
+            // falls back to LOCALAPPDATA only when LARP_DATA_DIR is absent.
+            return (get(name.as_ptr(), buf.as_mut_ptr(), 0) == 1).then(Vec::new);
         }
         if n < buf.len() {
             buf.truncate(n);
@@ -438,6 +440,19 @@ pub fn env_var(name: &str) -> Option<Vec<u16>> {
         }
         buf.resize(n, 0);
     }
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn empty_environment_values_are_distinct_from_missing_ones() {
+    extern crate std;
+    let key = alloc::format!("TRUEKEYS_TEST_EMPTY_{}", std::process::id());
+    assert_eq!(env_var(&key), None);
+    std::env::set_var(&key, "");
+    let empty = env_var(&key);
+    std::env::remove_var(&key);
+    assert_eq!(empty, Some(Vec::new()));
+    assert_eq!(env_var(&key), None);
 }
 
 /// The whole file, up to `max` bytes.

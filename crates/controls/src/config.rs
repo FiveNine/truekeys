@@ -253,6 +253,7 @@ pub struct Config {
     pub aim_key: Option<u16>,
     /// While held in a plane steered by the mouse (`[mouse] plane_steer`), the mouse looks around.
     pub plane_look_key: Option<u16>,
+    keypad_keys: [Option<u16>; 4],
     pub tap_ms: u64,
     pub hold_ms: u64,
     pub wheel_ms: u64,
@@ -325,7 +326,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { sections: Vec::new(), aim_key: None, plane_look_key: None, tap_ms: 120, hold_ms: 220, wheel_ms: 120, wheel_gap_ms: 130, host_pad: HostPad::Auto, log: false, log_reads: false, pressure_key: Some(0xA4), pressure_counts: 500.0, pressure_note: true, pengvin_swap_yz_prompts: false, vodka: false, overlay_key: None, pressure_actions: Vec::new(), car_throttle: Default::default(), map_pan_speed: 600.0, map_cursor_speed: 1.0, map_click_slop: 30, write_watch: false, map_drag_invert: false, map_wheel_invert: false, write_actions: Vec::new(), snap_action: None, caller_action: None, watch_action: None, scan_action: None, rebind: Vec::new(), memscan_action: None, rebind_copy: Vec::new(), native_actions: Vec::new(), keybind: Vec::new(), kinds: Vec::new(), mouse: Mouse::default() }
+        Config { sections: Vec::new(), aim_key: None, plane_look_key: None, keypad_keys: [None; 4], tap_ms: 120, hold_ms: 220, wheel_ms: 120, wheel_gap_ms: 130, host_pad: HostPad::Auto, log: false, log_reads: false, pressure_key: Some(0xA4), pressure_counts: 500.0, pressure_note: true, pengvin_swap_yz_prompts: false, vodka: false, overlay_key: None, pressure_actions: Vec::new(), car_throttle: Default::default(), map_pan_speed: 600.0, map_cursor_speed: 1.0, map_click_slop: 30, write_watch: false, map_drag_invert: false, map_wheel_invert: false, write_actions: Vec::new(), snap_action: None, caller_action: None, watch_action: None, scan_action: None, rebind: Vec::new(), memscan_action: None, rebind_copy: Vec::new(), native_actions: Vec::new(), keybind: Vec::new(), kinds: Vec::new(), mouse: Mouse::default() }
     }
 }
 
@@ -738,6 +739,21 @@ impl Config {
                     .map(|w| w.trim_start_matches("INPUT_").to_uppercase())
                     .collect()
             }
+            "keypad_up" | "keypad_down" | "keypad_left" | "keypad_right" => {
+                let direction = match key {
+                    "keypad_up" => 0,
+                    "keypad_down" => 1,
+                    "keypad_left" => 2,
+                    _ => 3,
+                };
+                self.keypad_keys[direction] = if value.eq_ignore_ascii_case("auto") {
+                    None
+                } else {
+                    Some(key_code(value)
+                        .filter(|&code| !is_mouse_button(code) && code < WHEEL_UP)
+                        .ok_or_else(|| alloc::format!("{key}: expected a keyboard key or auto, not {value}"))?)
+                };
+            }
             "car_throttle_enabled" => {
                 self.car_throttle.enabled = match value.to_ascii_lowercase().as_str() {
                     "on" | "true" | "1" => true,
@@ -1097,6 +1113,11 @@ impl Config {
         self.walk_keys_where(|_| false)
     }
 
+    pub(crate) fn keypad_keys(&self) -> [Option<u16>; 4] {
+        let walk = self.walk_keys();
+        core::array::from_fn(|direction| self.keypad_keys[direction].or(walk[direction]))
+    }
+
     fn walk_keys_where(&self, skip: impl Fn(u16) -> bool) -> [Option<u16>; 4] {
         let foot = self.chain("foot", false);
         let mut keys = [None; 4];
@@ -1377,6 +1398,17 @@ plane_sensitivity = 0
         assert_eq!(custom.map_pan_keys(), [90, 83, 81, 68].map(Some));
         let (reserved, _) = Config::parse(&alloc::format!("{text}Q = key:F13\n"));
         assert_eq!(reserved.map_pan_keys(), [Some(90), Some(83), None, Some(68)]);
+    }
+
+    #[test]
+    fn keypad_follows_walking_with_per_direction_overrides() {
+        let (stock, _) = Config::parse(include_str!("../../../config/truekeys.ini"));
+        assert_eq!(stock.keypad_keys(), [Some(0x57), Some(0x53), Some(0x41), Some(0x44)]);
+
+        let (remapped, notes) = Config::parse("[options]\nkeypad_up = Num8\nkeypad_down = auto\nkeypad_right = Mouse2\n[foot]\nZ = MOVE_UP_ONLY\nS = MOVE_DOWN_ONLY\nQ = MOVE_LEFT_ONLY\nD = MOVE_RIGHT_ONLY\n");
+        assert_eq!(remapped.keypad_keys(), [Some(0x68), Some(0x53), Some(0x51), Some(0x44)]);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("keypad_right"));
     }
 
     #[test]

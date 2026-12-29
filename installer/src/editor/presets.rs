@@ -133,6 +133,7 @@ pub fn switch_flight_keys(doc: &Doc, state: &'static super::model::State) -> sup
     let name = state.id;
     let stock = Model::build(&Doc::parse(crate::editor::default_ini()));
     let original = Model::build(doc);
+    let reserved = original.legacy_keys();
     let restore = flight_on_letters(&original, name);
     let shared = original.sections.iter().any(|s| original.chain_of(&s.name).iter().skip(1).any(|n| n == name));
     let mut d = doc.clone();
@@ -150,6 +151,7 @@ pub fn switch_flight_keys(doc: &Doc, state: &'static super::model::State) -> sup
         });
         // Only our empty numpad masks may be replaced when moving back.
         if !matches!(name, "plane" | "heli") || shared || aliased || m.parent_binds(name, letter)
+            || reserved.iter().any(|k| k == num || k == letter)
             || !flight_native_free(&m, &stock, num, letter)
             || m.options.values().chain(m.mouse.values()).any(|o| key_eq(&o.value, num) || key_eq(&o.value, letter))
             || section.binds.iter().filter(|b| b.key == from).count() != 1

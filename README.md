@@ -105,7 +105,7 @@ controller from your keys, mouse look, its own key prompts). It changes the same
 as truekeys, so the two fight. Tick **I use VODKA** in the installer (without a window:
 `--install <game folder> --vodka`) to switch VODKA's mode off. It is off unless you pick it, and
 an update keeps your choice; untick it (`--no-vodka`) to take it out again. That does two things,
-and **Uninstall** takes both back:
+and **Uninstall** reverts the changes in the game folder.
 
 - `Enabled = 0` in `bindings.ini` in the game folder, which is where VODKA keeps its bindings. Only
   that one line changes, with a comment holding the line that was there.
@@ -117,6 +117,13 @@ and **Uninstall** takes both back:
   If you picked another bindings file
   in VODKA's launcher, or switched VODKA's mode back on in its menu, truekeys switches it off there
   and shows a note in the game asking you to restart once.
+
+**If truekeys changed a bindings file outside the game folder**, restore it before uninstalling.
+Untick **I use VODKA** and reinstall (`--install <game folder> --no-vodka`). Once that succeeds
+and the game's `truekeys.ini` says `vodka = off`, start the game once with the same launcher
+and profile. The plug-in must load and find its restore comment in that same file. It skips this
+check when the launcher sets `LARP_MNK=0` or uses Mousse keys or pad mode. Confirm that the
+original setting is back in the external file, then close the game and uninstall.
 
 Your keys stay in `truekeys.ini`. Don't point VODKA's bindings file setting at `truekeys.ini`: the
 two files look alike but mean different things, and VODKA stops with an error such as
@@ -313,6 +320,9 @@ both programs are from this build. Normal manual editing still works with older 
   Set `car_throttle_start` and `car_throttle_end` in percent, and `car_throttle_time` and
   `car_throttle_decay` in seconds. An empty decay uses the ramp time. This applies to
   held `*level` car accelerator actions with `host_pad = auto` or `ignore`.
+- **Unarmed:** hold **R** to grab someone and press **J** to let go. The v0.6.3 default used
+  R for both. To change J, search for **Melee grapple release** in Bindings. Close the game
+  before editing the key directly in `[native]`.
 - With a firearm in hand, tap the reload key (R by default) to reload. Hold it
   past the configured `hold_ms` threshold for a melee strike. A visible action
   prompt keeps its own timing. This only affects a shared reload and melee key.
@@ -332,6 +342,10 @@ both programs are from this build. Normal manual editing still works with older 
   left, and holding `arcade_fire_key` (left click) shoots (Street Trash 3: Shift sprints, C uses
   the medkit, Space picks up). `arcade_aim_sensitivity` tunes the aim if it doesn't feel right
   (`vertical_sensitivity` scales its vertical axis).
+- **Door and safe keypads** use your walking keys to select a digit and Space by default to
+  press it. To change just one direction, set `keypad_up`, `keypad_down`, `keypad_left` or
+  `keypad_right` in `[options]` to a keyboard key name. Set it to `auto` to follow walking
+  again. Restart the game after changing these keys.
 - **The phone:** browsed, the clicks and the wheel are the phone's (`[menu]`), whatever
   `phone_navigation_sensitivity` is; on a page that scrolls the wheel scrolls it
   (`phone_scroll_strength`), elsewhere it steps up and down.

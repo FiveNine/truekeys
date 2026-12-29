@@ -24,6 +24,40 @@
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
+/// The configured mode is restored before the one-second report. Remember
+/// which paths actually handled movement, including a native fallback or a
+/// shop preview during the same second. Native counts have a separate report.
+#[derive(Default)]
+pub(crate) struct MotionStats {
+    pub values: [f32; 6],
+    direct: bool,
+    look: bool,
+}
+
+impl MotionStats {
+    pub fn record(&mut self, mode: crate::config::CameraMode, dx: i32, dy: i32) {
+        use crate::config::CameraMode;
+        if dx == 0 && dy == 0 { return; }
+        match mode {
+            CameraMode::Direct => self.direct = true,
+            CameraMode::Look => self.look = true,
+            _ => return,
+        }
+        self.values[0] += dx as f32;
+        self.values[1] += dy as f32;
+    }
+
+    pub fn label(&self) -> &'static str {
+        use crate::config::CameraMode;
+        match (self.direct, self.look) {
+            (true, true) => "direct + look",
+            (true, false) => CameraMode::Direct.name(),
+            (false, true) => CameraMode::Look.name(),
+            (false, false) => CameraMode::Off.name(),
+        }
+    }
+}
+
 /// Two `i32` mouse counters packed into one `AtomicU64` so `(dx, dy)` are always accumulated and
 /// drained as an indivisible pair without diagonal tearing.
 pub(crate) struct AtomicPair(AtomicU64);
@@ -792,6 +826,30 @@ pub fn auto_center_sites(base: usize) -> [host::hooks::CallSite; 1] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn report_tracks_actual_mouse_routes_across_preview_and_fallback() {
+        use crate::config::CameraMode::*;
+        let mut stats = MotionStats::default();
+        stats.record(Native, 32, 9);
+        stats.record(Off, 2, 4);
+        stats.record(Direct, -3, 7);
+        stats.record(Look, 0, 0);
+        assert_eq!(stats.label(), "direct");
+        assert_eq!(&stats.values[..2], &[-3.0, 7.0]);
+        stats.record(Look, 0, -2);
+        assert_eq!(stats.label(), "direct + look");
+        assert_eq!(&stats.values[..2], &[-3.0, 5.0]);
+
+        // An interval whose movement cancelled out must not label the next one.
+        stats.record(Direct, 3, -5);
+        let previous = core::mem::take(&mut stats);
+        assert_eq!(&previous.values[..2], &[0.0, 0.0]);
+        stats.record(Look, 1, 1);
+        assert_eq!(stats.label(), "look");
+        stats.record(Direct, 0, 2);
+        assert_eq!(stats.label(), "direct + look");
+    }
 
     #[test]
     fn native_look_respects_zoom_scale() {
