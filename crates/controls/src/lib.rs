@@ -758,6 +758,7 @@ mod game {
     /// Actions the mouse drives.
     #[derive(Default, Clone, Copy)]
     struct Ids {
+        aim: Option<usize>,
         wheel: Option<usize>,
         look_lr: Option<usize>,
         look_ud: Option<usize>,
@@ -2752,12 +2753,11 @@ mod game {
                 k.fishing_fast = false;
             }
         }
-        let aim = k.cfg.aim_key.is_some_and(|a| held.contains(&a)) && !phone_here && !photo && !arcade;
+        let aim_held = k.cfg.aim_key.is_some_and(|a| held.contains(&a)) && !phone_here && !photo && !arcade;
         // A car shop uses the same navigation as on foot, including the stick axes on WASD.
         let car_shop = state == "car" && (shop_tabs || shop_accept);
         // Keep the menu aliases under [photo] even when the game has returned the pad.
         let binding_state = if photo { "menu" } else if car_shop { "foot" } else { state };
-        let mut chain = k.cfg.chain(binding_state, aim);
         // The viewfinder closes the phone HUD but still polls the flash binding.
         // The physical key reaches the host directly, independently of the alias.
         let keyboard_live = focus.is_some() && world && !pad_mode;
@@ -2771,6 +2771,18 @@ mod game {
         );
         hooks::learn::set_tracking(hooks::learn::VIEWFINDER_READS, watch_camera);
         let viewfinder = watch_camera && crate::viewfinder::matches(hooks::learn::read_within);
+        let can_aim = camera_keys && state == "foot" && !viewfinder && !phone_nav
+            && !shop_accept && !shop_tabs && !list_open && !on_map && !overlay && !interrupted
+            && !k.fishing_active && !pool_shot && !pool_ball && !cable;
+        let aim = crate::scope::aiming(&k.cfg, aim_held, can_aim,
+            gun && k.hand_raw.flatten().is_some(), || {
+                let st = state_for(k.ids.aim?);
+                // As in the existing action trace, +0x14 is the current game value.
+                // The host reader returns zero for an unavailable row.
+                if !crate::peek::ptr(st) { return None; }
+                Some(f32::from_bits(crate::peek::r32(st + 0x14)))
+            });
+        let mut chain = k.cfg.chain(binding_state, aim);
         let watch_preview = shop_accept && shop_tabs && camera_keys && !viewfinder && !aim
             && k.cfg.mouse.camera != CameraMode::Off && !crate::picker::cancel_held(&k.cfg, &held);
         hooks::learn::set_tracking(hooks::learn::SHOP_LOOK_READS, watch_preview);
@@ -4704,6 +4716,7 @@ mod game {
             state.log.line(&l);
             let id = |s: &Controls, n: &str| s.action_id(n);
             state.ids = Ids {
+                aim: id(&state, "AIM"),
                 wheel: id(&state, "OPEN_WHEEL_MENU"),
                 look_lr: id(&state, "LOOK_LR"),
                 look_ud: id(&state, "LOOK_UD"),
