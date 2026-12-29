@@ -190,8 +190,8 @@ pub struct Mouse {
     pub arcade_fire_key: Option<u16>,
     /// Log the arcade aim's values (twice a second) and what the game reads.
     pub arcade_aim_log: bool,
-    /// Vehicles: the follow camera's auto-center (camera.rs): 0 on (the game's), 1 off, 2 auto
-    /// (held for a moment after the mouse moves).
+    /// Vehicle follow camera: 0 on (the game's), 1 off, 2 auto (held during vehicle aim or fire
+    /// and until 1.5 s after the last mouse movement or release).
     pub vehicle_auto_center: u8,
     /// Planes: the mouse is the stick, pitch and rudder (plane.rs).
     pub plane_steer: bool,
@@ -1172,6 +1172,35 @@ impl Config {
             .unwrap_or(0x51)
     }
 
+    /// Read this step's routed outputs. A physical key alone doesn't tell us if a tap, hold,
+    /// toggle or alias is actually down. Mouse buttons and internal key slots reach the game
+    /// through its keyboard queue, while physical keyboard keys also work directly.
+    pub fn vehicle_aim_active(
+        held: &[u16],
+        queued: &[u16],
+        values: &alloc::collections::BTreeMap<usize, f32>,
+        native: impl Fn(usize) -> Option<u16>,
+        active: impl Fn(usize) -> bool,
+    ) -> bool {
+        if held.is_empty() && queued.is_empty() && values.is_empty() {
+            return false;
+        }
+        // VEH_AIM / ATTACK, PASSENGER, FLY_ATTACK, PLANE, DRAFT, BOAT and CAR.
+        // VEH_FLY_ATTACK_CAMERA only switches views.
+        const VEHICLE_AIM_ACTIONS: [usize; 13] = [
+            0x0a2, 0x0a3, 0x0ba, 0x0bb, 0x0e6, 0x0e7, 0x0e8, 0x10f, 0x110, 0x119, 0x11a, 0x127, 0x128,
+        ];
+        VEHICLE_AIM_ACTIONS.into_iter().any(|id| {
+            let routed = values.get(&id).is_some_and(|v| v.is_finite() && *v != 0.0)
+                || native(id).is_some_and(|key| {
+                    queued.contains(&key) || (key < WHEEL_UP && !is_mouse_button(key)
+                        && !(0x7c..=0x87).contains(&key) && held.contains(&key))
+                });
+            // A shared group can send passenger aim on the driver's brake.
+            routed && active(id)
+        })
+    }
+
     /// Every key named anywhere (the keys worth polling).
     pub fn keys(&self) -> Vec<u16> {
         let mut v: Vec<u16> = self.sections.iter().flat_map(|s| s.binds.iter().map(|(c, _)| *c)).collect();
@@ -1785,13 +1814,73 @@ plane_sensitivity = 0
     #[test]
     fn a_leading_utf8_bom_keeps_the_first_mouse_section() {
         for pengvin in [false, true] {
-            for (value, mode) in [("on", 0), ("auto", 2)] {
+            for (value, mode) in [("on", 0), ("off", 1), ("auto", 2)] {
                 let text = format!("\u{feff}[mouse]\r\nvehicle_auto_center = {value}\r\n");
                 let (cfg, notes) = Config::parse_for_host(&text, pengvin);
                 assert_eq!(cfg.mouse.vehicle_auto_center, mode, "{value}: {notes:?}");
                 assert!(notes.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn vehicle_aim_active_follows_the_layout_and_active_layers() {
+        use alloc::collections::BTreeMap;
+        let (def, notes) = Config::parse(include_str!("../../../config/truekeys.ini"));
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(def.mouse.vehicle_auto_center, 1);
+        assert_eq!(Config::default().mouse.vehicle_auto_center, 1);
+        let native = |cfg: &Config, id: usize| {
+            let name = canonical_action(&format!("ID_{id:X}"));
+            cfg.keybind.iter().find(|(a, _)| *a == name).map(|&(_, k)| k)
+        };
+        let empty = BTreeMap::new();
+        let [m1, m2, drive] = ["Mouse1", "Mouse2", "W"].map(|key| key_code(key).unwrap());
+        for key in [m1, m2] {
+            let queued = |queue: &[u16]| Config::vehicle_aim_active(
+                &[key, drive], queue, &empty, |id| native(&def, id), |_| true,
+            );
+            assert!(queued(&[key]));
+            // The click is still physically held when a layer takes it out of the queue.
+            for layer in ["radio", "talk", "wheel"] {
+                assert!(def.binds_in(layer, key));
+                assert!(!queued(&[]));
+            }
+        }
+        let (custom, notes) = Config::parse(
+            "[options]\naim_key = K\n[native]\nJ = VEH_CAR_ATTACK\nH = VEH_CAR_ATTACK\nF14 = ID_10F\n\
+             [car]\nJ = CONTEXT\nL = key:F14\n",
+        );
+        assert!(notes.is_empty(), "{notes:?}");
+        let [j, h, k, l, f14] = ["J", "H", "K", "L", "F14"].map(|key| key_code(key).unwrap());
+        let aiming = |held: &[u16], queue: &[u16]| Config::vehicle_aim_active(
+            held, queue, &empty, |id| native(&custom, id), |_| true,
+        );
+        assert!(!aiming(&[m1, m2, k, h, f14], &[])); // duplicate source, on-foot aim and stale slot
+        assert!(aiming(&[j], &[])); // keyboard native still works alongside CONTEXT
+        assert!(!aiming(&[l], &[]));
+        assert!(aiming(&[l], &[f14]));
+        assert!(aiming(&[], &[f14])); // an alias can outlast its key
+    }
+
+    #[test]
+    fn vehicle_aim_uses_only_live_actions_in_the_current_context() {
+        use alloc::collections::BTreeMap;
+        for (id, line) in ACTION_TABLE.lines().enumerate() {
+            let Some(name) = line.split('\t').nth(2).and_then(|n| n.strip_prefix("INPUT_VEH_")) else { continue };
+            let expected = matches!(name, "AIM" | "ATTACK") || name.ends_with("_AIM") || name.ends_with("_ATTACK");
+            for v in [0.0, 1.0, f32::NAN] {
+                let values = BTreeMap::from([(id, v)]);
+                let aiming = |enabled| Config::vehicle_aim_active(&[], &[], &values, |_| None, |i| enabled && i == id);
+                assert_eq!(aiming(true), expected && v == 1.0, "{name}");
+                assert!(!aiming(false));
+            }
+        }
+        // A held brake can also send VEH_PASSENGER_AIM, but only a passenger uses it.
+        let values = BTreeMap::from([(0x0a6, 1.0), (0x0ba, 1.0)]);
+        let active = |id| Config::vehicle_aim_active(&[], &[], &values, |_| None, |i| i == id);
+        assert!(!active(0x0a6));
+        assert!(active(0x0ba));
     }
 
     #[test]

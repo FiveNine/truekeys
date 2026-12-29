@@ -491,6 +491,13 @@ mod tests {
     }
 
     #[test]
+    fn a_personal_auto_camera_is_not_an_old_default() {
+        let user = payload::INI.replace("vehicle_auto_center = off", "vehicle_auto_center = auto  # mine");
+        assert!(user.contains("vehicle_auto_center = auto"));
+        assert_eq!(run(&user), Outcome::Current);
+    }
+
+    #[test]
     fn users_changes_stay_and_new_bindings_arrive() {
         let old = first().replacen("tap_ms = 120", "tap_ms = 90", 1).replacen("\n[foot]\n", "\n[foot]\nF5 = JUMP   # mine\n", 1);
         let Outcome::Upgraded { text, kept, .. } = run(&old) else { panic!("not upgraded") };

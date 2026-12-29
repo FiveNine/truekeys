@@ -23,7 +23,10 @@ def main():
     log = git('log', '-m', '--format=%h', '--follow', '--', 'config/truekeys.ini').decode().split()
     commits = list(dict.fromkeys(reversed(log)))
     os.makedirs(OUT, exist_ok=True)
-    names = sorted(f for f in os.listdir(OUT) if f.endswith('.ini'))
+    # A default used only on a development branch can be identical to a player's
+    # own edit. Keep it as .ini.unreleased so we don't regenerate it or offer it
+    # to the installer and patcher as an upgrade base.
+    names = sorted(f for f in os.listdir(OUT) if f.endswith(('.ini', '.ini.unreleased')))
     seen = {open(os.path.join(OUT, f), 'rb').read() for f in names}
     n = int(names[-1].split('-')[0]) if names else 0
     written = 0
