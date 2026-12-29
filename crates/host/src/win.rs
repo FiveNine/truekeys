@@ -201,6 +201,28 @@ pub unsafe fn module(name: &str) -> usize {
     0
 }
 
+/// The first loaded module `wanted` takes, by base address (load order), up to 512; 0 for none.
+pub unsafe fn find_module(mut wanted: impl FnMut(usize) -> bool) -> usize {
+    let peb: usize;
+    core::arch::asm!("mov {}, gs:[0x60]", out(reg) peb, options(nostack, readonly, preserves_flags));
+    let ldr = if peb == 0 { 0 } else { rd::<usize>(peb + 0x18) };
+    if ldr == 0 {
+        return 0;
+    }
+    let head = ldr + 0x10;
+    let mut link = rd::<usize>(head);
+    let mut guard = 0;
+    while link != head && link != 0 && guard < 512 {
+        let base = rd::<usize>(link + 0x30); // DllBase
+        if base != 0 && wanted(base) {
+            return base;
+        }
+        link = rd::<usize>(link);
+        guard += 1;
+    }
+    0
+}
+
 /// Calls `f` with the full path of every loaded module (load order), up to 512.
 pub unsafe fn each_module_path(mut f: impl FnMut(&[u16])) {
     let peb: usize;
