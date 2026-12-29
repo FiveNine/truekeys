@@ -541,15 +541,12 @@ mod game {
         toggled: Vec<(u16, Vec<Target>)>,
         /// Keys whose `short:` / `hold:` targets are split by press length (tap_hold.rs).
         tap_hold: crate::tap_hold::TapHold,
-        /// The world map (worldmap.rs): open last tick, when the last pan step was, the left
-        /// button held on it, how far the mouse moved since (counts), whether that is a drag.
+        /// The world map (worldmap.rs): open last tick, panning and click/drag tracking.
         map_open: bool,
         pause_tab: bool,
         map_pan_run: Option<(i32, i32, u64)>,
         map_step_ms: u64,
-        map_button: bool,
-        map_moved: i32,
-        map_dragging: bool,
+        map_pointer: crate::worldmap::MapPointer,
         /// The trigger pressure meter (`*level` values, config::LEVEL, and `pressure_actions`): 1 to
         /// begin with; set with the pressure key + the mouse's up / down, kept where it is set.
         throttle: f32,
@@ -826,6 +823,8 @@ mod game {
     static PRESSURE_ALT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
     static HOOKED_HWND: AtomicIsize = AtomicIsize::new(0);
     static OLD_WNDPROC: AtomicIsize = AtomicIsize::new(0);
+    use crate::worldmap::MapButtons;
+    static MAP_BUTTONS: host::lock::Lock<MapButtons> = host::lock::Lock::new(MapButtons::Off);
 
     unsafe extern "system" fn wheel_wndproc(hwnd: host::os::Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize {
         // The cursor: kept in the window, out while a menu is up, back when it closes (confine.rs);
@@ -842,6 +841,7 @@ mod game {
         if msg == host::os::WM_KILLFOCUS || (msg == host::os::WM_ACTIVATE && wparam & 0xFFFF == 0) {
             camera::set_focused(false);
             crate::discard_window_input(&WHEEL);
+            *MAP_BUTTONS.lock() = MapButtons::Off;
         } else if msg == host::os::WM_SETFOCUS || msg == host::os::WM_ACTIVATE {
             camera::set_focused(true);
         }
@@ -852,6 +852,17 @@ mod game {
             && HOOKED_HWND.load(Ordering::Acquire) == hwnd as isize && host::os::in_front(hwnd)
         {
             crate::confine::overlay_message(msg, wparam, lparam);
+        }
+        // A short drag can finish before the first map sample with Mouse1 down.
+        // The window messages only corroborate motion. They never press a key.
+        if matches!(msg, 0x0201..=0x0203) && !overlay && camera::window_focused()
+            && HOOKED_HWND.load(Ordering::Acquire) == hwnd as isize
+        {
+            let watch = !matches!(*MAP_BUTTONS.lock(), MapButtons::Off);
+            if watch && host::os::in_front(hwnd) {
+                let size = host::os::message_client_size(hwnd);
+                MAP_BUTTONS.lock().edge(msg == 0x0202, lparam, size);
+            }
         }
         if msg == camera::WM_INPUT && !overlay && camera::window_focused() {
             camera::on_main_window_raw_input(lparam);
@@ -2277,6 +2288,7 @@ mod game {
         }
         k.pause_tab = pause_tab;
         let mut map_click: Option<u16> = None;
+        let was_dragging = k.map_pointer.dragging;
         if on_map && !k.map_open {
             crate::worldmap::reset_cursor();
             k.log.line("MAP open: the mouse moves the map's cursor, a left drag pans, the wheel zooms");
@@ -2302,24 +2314,24 @@ mod game {
                 crate::worldmap::zoom(if k.cfg.map_wheel_invert { -notches } else { notches });
             }
             let button = held.contains(&0x01);
-            if button && !k.map_button {
-                k.map_moved = 0;
-                k.map_dragging = false;
+            if interrupted || pad_mode {
+                k.map_pointer = Default::default();
             }
-            if !button && k.map_button {
-                // Losing the mouse to another window, overlay or device is not a click.
-                if !k.map_dragging && !interrupted && !pad_mode {
+            let edges = MAP_BUTTONS.lock().sample(!interrupted && !pad_mode && !host::native::on(), button);
+            if let Some(hwnd) = focus.filter(|_| !pad_mode) {
+                let absolute = camera::ABSOLUTE.load(Ordering::Relaxed);
+                let client = k.map_pointer.sample_client(button, host::os::cursor_in_client(hwnd),
+                    absolute, moved.0 != 0, host::os::clip_now);
+                if k.map_pointer.map_button(button, client, edges, k.cfg.map_click_slop) {
                     map_click = Some(0x01);
                 }
-                k.map_dragging = false;
             }
-            k.map_button = button;
             held.retain(|&c| c != 0x01);
         } else if k.map_open {
             k.map_pan_run = None;
             crate::worldmap::clear();
-            k.map_button = false;
-            k.map_dragging = false;
+            *MAP_BUTTONS.lock() = MapButtons::Off;
+            k.map_pointer = Default::default();
         }
         k.map_open = on_map;
         // Lockpick minigames (slim jim, hotwire, snap gun): open while the game reads their stick
@@ -3656,29 +3668,10 @@ mod game {
                     k.log.line("MENU hover on: the item under the mouse gets the focus");
                 }
             }
-            if on_map && (mdx, mdy) != (0, 0) {
-                // The map's cursor follows the mouse (counts as pixels of a 1920 x 1080 screen); past a
-                // few counts with the left button held it drags the map point under it along.
-                if k.map_button {
-                    k.map_moved = k.map_moved.saturating_add(mdx.abs() + mdy.abs());
-                    if k.map_moved > k.cfg.map_click_slop && !k.map_dragging {
-                        k.map_dragging = true;
-                        k.log.line("MAP drag: the map point under the cursor goes with it");
-                    }
-                }
-                // Where the host shows the Windows cursor on the map (it lets the mouse go there), the
-                // map's cursor sits under it; else it moves by the counts.
-                match focus.and_then(host::os::cursor_in_client) {
-                    Some((x, y, true)) if !host::os::cursor_pinned() => crate::worldmap::cursor_to(x, y, k.map_dragging),
-                    _ => {
-                        let s = k.cfg.map_cursor_speed;
-                        let (dx, dy) = (mdx as f32 * s / 1920.0, mdy as f32 * s / 1080.0);
-                        if k.map_dragging {
-                            crate::worldmap::drag_cursor(dx, dy);
-                        } else {
-                            crate::worldmap::move_cursor(dx, dy);
-                        }
-                    }
+            if on_map && focus.is_some() && !pad_mode {
+                k.map_pointer.relative((mdx, mdy), k.cfg.map_cursor_speed, k.cfg.map_click_slop);
+                if k.map_pointer.dragging && !was_dragging {
+                    k.log.line("MAP drag: the map point under the cursor goes with it");
                 }
             }
             if live {
@@ -4583,9 +4576,7 @@ mod game {
                 pause_tab: false,
                 map_pan_run: None,
                 map_step_ms: 0,
-                map_button: false,
-                map_moved: 0,
-                map_dragging: false,
+                map_pointer: Default::default(),
                 throttle: 1.0,
                 car_throttle: Default::default(),
                 pressure_held: false,
