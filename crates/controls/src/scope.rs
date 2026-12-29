@@ -5,6 +5,17 @@
 /// The most zoom that waits (in notches): a long spin stops soon after the wheel does.
 const NOTCHES_MAX: u64 = 4;
 
+/// A binding in [aim] can outlive the physical press in Gameplay > Aiming > Press.
+/// Follow the game's resolved AIM value. Never infer a toggle from the order of clicks.
+pub fn aiming(cfg: &crate::config::Config, held: bool, available: bool, firearm: bool,
+              current: impl FnOnce() -> Option<f32>) -> bool {
+    // An unarmed lock-on also reads as one. The hand and gameplay checks must
+    // pass independently. Partial trigger values or an explicit unbind do not count.
+    held || (available && firearm && cfg.aim_key.is_some_and(|key|
+        current() == Some(1.0) && cfg.keybind.iter().find(|(action, _)| action == "AIM")
+            .is_some_and(|&(_, k)| k == key)))
+}
+
 /// Whether `action` is a zoom step (the [native] keys the wheel presses).
 pub fn is_zoom(action: &str) -> bool {
     action.starts_with("SNIPER_ZOOM_")
@@ -57,6 +68,51 @@ impl Zoom {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn press_aim_keeps_shoulder_scope_and_zoom_until_the_game_leaves_aim() {
+        use crate::config::{Config, key_code};
+        let (cfg, notes) = Config::parse(include_str!("../../../config/truekeys.ini"));
+        assert!(notes.is_empty(), "{notes:?}");
+        for (down, value, expected) in [(false, 0., false), (true, 0., true),
+                (false, 1., true), (false, 1., true), (false, 0., false)] {
+            let active = aiming(&cfg, down, true, true, || Some(value));
+            assert_eq!(active, expected);
+            let chain = cfg.chain("foot", active);
+            for k in ["X", "V", "WheelUp", "WheelDown"] {
+                let route = cfg.lookup_with_source(&chain, key_code(k).unwrap());
+                assert_eq!(route.is_some_and(|(section, targets)| section == "aim" && !targets.is_empty()), expected, "{k}");
+            }
+        }
+    }
+
+    #[test]
+    fn press_aim_obeys_the_native_binding_and_ignores_invalid_or_partial_values() {
+        use crate::config::Config;
+        let src = "[options]\naim_key = K\n[native]\nK = AIM\n[aim : -]\nV = ACCURATE_AIM\n";
+        let (cfg, notes) = Config::parse(src);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(aiming(&cfg, false, true, true, || Some(1.)));
+        for level in [None, Some(0.), Some(-1.), Some(0.5), Some(f32::NAN), Some(f32::INFINITY), Some(1.1)] {
+            assert!(!aiming(&cfg, false, true, true, || level));
+        }
+        for key in ["", "J"] {
+            let (other, notes) = Config::parse(&src.replace("aim_key = K", &alloc::format!("aim_key = {key}")));
+            assert!(notes.is_empty(), "{notes:?}");
+            assert!(!aiming(&other, false, true, true, || Some(1.)));
+        }
+    }
+
+    #[test]
+    fn press_aim_is_never_polled_on_a_controller_in_a_menu_or_with_empty_hands() {
+        let (cfg,_) = crate::config::Config::parse("[options]\naim_key = K\n[native]\nK = AIM\n");
+        // An empty hand can also report AIM=1. Keep ordinary on-foot controls.
+        for (available, firearm) in [(false,true),(true,false),(false,false)] {
+            assert!(!aiming(&cfg, false, available, firearm, || panic!("unexpected AIM read")));
+        }
+        // Existing physical modifier bindings work immediately, including tools and NPCs.
+        assert!(aiming(&cfg, true,  false, false, || panic!("physical shortcut")));
+    }
 
     #[test]
     fn a_spin_is_one_press() {

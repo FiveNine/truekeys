@@ -43,6 +43,7 @@ pub(super) fn text(en: &str) -> &str {
         "Aiming" => "瞄准",
         "Use the numpad" => "使用小键盘",
         "No numpad for vehicles" => "所有载具不用小键盘",
+        "This key is shared across vehicles. Use Restore vehicle keys to reset the group together." => "此按键与其他载具共用。请用“还原载具按键”一起重置整组按键。",
         "Restore vehicle keys" => "还原载具按键",
         "I/K for lean and the arm, IJKL for flight, [ and ] for targets. Keeps GTA flight and motorbike controls." => "I/K 控制倾斜和机械臂，IJKL 控制飞行，[ 和 ] 切换目标。保留 GTA 预设的飞行和摩托车按键。",
         "Restore the numpad for vehicles. Keeps any aircraft already set to IJKL before the change." => "还原所有载具的数字小键盘设置。保留转换前已使用 IJKL 的机型。",
@@ -246,6 +247,12 @@ pub(super) fn text(en: &str) -> &str {
         "Puts back the file as it was before the last save." => "恢复到上一次保存之前的文件。",
         "Puts truekeys in your app menu and its icon in the taskbar: a .desktop file and icon in ~/.local/share." => "将快捷方式与图标放到 ~/.local/share，使 truekeys 出现在应用菜单和任务栏中。",
         "Radio episodes" => "电台节目",
+        "Check keybind in [options]. It conflicts with this edit. Nothing changed." => "请检查 [options] 中的 keybind。它与本次改键冲突，未做任何修改。",
+        "This radio binding is shared. Move the radio menu in this layout to keep the other layouts unchanged." => "这是多个布局共用的电台绑定。请在当前布局中移动电台菜单，以免影响其他布局。",
+        "Another key has a custom aiming binding. Move it back or remove that row before resetting this key." => "另一按键有自定义瞄准绑定。请先移回该动作或移除对应行，再重置此键。",
+        "Another key has a custom pickup binding. Move it back or remove that row before resetting this key." => "另一个按键有自定义拾取绑定。请先将其移回或移除该行，再重置此键。",
+        "Another key opens the radio menu. Move the menu back or remove that row before resetting this key." => "另一个按键也能打开电台菜单。请先将菜单移回，或移除另一个按键的电台菜单行，再重置此键。",
+        "The radio menu uses that key. Choose another key to open it." => "电台菜单已使用该键。请选择其他按键打开菜单。",
         "Radio menu" => "电台菜单",
         "Radio menu: the game's D-pad left mappings that have no action name" => "电台菜单：游戏中没有动作名称的十字键左映射",
         "Radio rail (hold)" => "电台栏目（按住）",
@@ -268,7 +275,7 @@ pub(super) fn text(en: &str) -> &str {
         "Save the bindings shown here as a file to share. Anyone can import it, on any truekeys version." => "将当前键位保存为文件以分享。其他版本的 truekeys 也可导入。",
         "Save your changes?" => "保存更改？",
         "Save" => "保存",
-        "Saved changes go live in the game within a second." => "保存后约一秒内即可在游戏中生效。",
+        "Saved changes usually apply within a second. Edits that affect [native] keys wait until you close the game." => "大多数改动保存后会在一秒内生效。涉及 [native] 原生键位的改动会等游戏退出后再写入。",
         "Saving…" => "保存中…",
         "Search actions or keys" => "搜索动作或按键",
         "Search: jump, reload, horn, map zoom…" => "搜索：跳跃、装弹、喇叭、地图缩放…",
@@ -299,6 +306,8 @@ pub(super) fn text(en: &str) -> &str {
         "Takes it off this key in this state" => "从当前状态的此键移除",
         "Takes it off this key's [native] line (the game reads that at start)" => "从此键的 [native] 配置行移除（游戏启动时读取）",
         "Talk to the person (hold)" => "与人交谈（按住）",
+        "Use different keys to open a conversation and reply." => "打开对话和选择回应需要使用不同的按键。",
+        "The Talking layer would override this binding. Choose another key." => "交谈时此键已有其他用途，请选择其他按键。",
         "Talking" => "交谈",
         "Tap it to open the trigger pressure meter, then move the mouse up / down (the throttle in vehicles, how hard minigame triggers press); tap again to close. Or hold it to adjust only while held." => "轻按打开扳机力度条，上下移动鼠标可调节车辆油门或小游戏扳机力度，再按一次关闭。也可按住临时调节。",
         "Tap time (ms)" => "点按时长（毫秒）",
@@ -319,6 +328,7 @@ pub(super) fn text(en: &str) -> &str {
         "There's no truekeys.ini in the game folder yet. Install truekeys (Install tab), or start the game once: truekeys writes the default file." => "游戏目录尚无 truekeys.ini。请在“安装”页安装 truekeys，或启动一次已安装插件的游戏以生成默认文件。",
         "This computer" => "此电脑",
         "This isn't a truekeys.ini: it has no key bindings." => "这不是有效的 truekeys.ini：文件不包含任何按键绑定。",
+        "This interaction has a custom binding. Remove the separate action before resetting this key." => "此交互已有自定义绑定。请先移除单独绑定的动作，再重置此键。",
         "This key does nothing here. Add an action to give it one." => "此键在当前状态下没有功能。你可以为它添加动作。",
         "This state's line is empty on purpose, so the parent sections don't answer for this key." => "当前状态刻意设为空，不继承上层为此键指定的动作。",
         "This state, live" => "当前状态（即时生效）",
@@ -429,7 +439,7 @@ macro_rules! zh_format {
     ("Couldn't read the backup ({e}).") => { "无法读取备份（{e}）。" };
     ("{aliases} alias{} still point at {from}, which keeps other actions") => { "{aliases} 处别名仍指向 {from}，该按键仍有其他动作{:.0}" };
     ("{count} alias{} of {from} now point at {to}") => { "{count} 处 {from} 的别名现在指向 {to}{:.0}" };
-    ("All changes from \"{}\" will apply when the game closes to avoid a movement key conflict.") => { "为避免移动键冲突，“{}”的所有更改将在退出游戏后一起应用。" };
+    ("All changes from \"{}\" will apply together when the game closes to avoid a key conflict.") => { "为避免按键冲突，退出游戏后会一起应用“{}”的所有更改。" };
     ("{n} native key change{} from \"{}\" will be written when the game closes (changing them mid-game can crash it).") => { "来自“{1}”的 {n} 项原生键位更改将在游戏关闭后写入（运行中修改可能导致崩溃）。{0:.0}" };
     ("can't replace {}: {e}") => { "无法替换 {}：{e}" };
     ("can't write {}: {e}") => { "无法写入 {}：{e}" };

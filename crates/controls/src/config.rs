@@ -190,9 +190,12 @@ pub struct Mouse {
     pub arcade_fire_key: Option<u16>,
     /// Log the arcade aim's values (twice a second) and what the game reads.
     pub arcade_aim_log: bool,
-    /// Vehicles: the follow camera's auto-center (camera.rs): 0 on (the game's), 1 off, 2 auto
-    /// (held for a moment after the mouse moves).
+    /// Vehicle follow camera: 0 on (the game's), 1 off, 2 auto (held during vehicle aim or fire
+    /// and until 1.5 s after the last mouse movement or release).
     pub vehicle_auto_center: u8,
+    /// Planes: the mouse is the stick, pitch and rudder (plane.rs).
+    pub plane_steer: bool,
+    pub plane_sensitivity: f32,
 }
 
 impl Default for Mouse {
@@ -223,6 +226,8 @@ impl Default for Mouse {
             arcade_fire_key: Some(0x01),
             arcade_aim_log: false,
             vehicle_auto_center: 1,
+            plane_steer: false,
+            plane_sensitivity: 1.0,
         }
     }
 }
@@ -246,6 +251,9 @@ impl Default for CarThrottleSettings {
 pub struct Config {
     pub sections: Vec<Section>,
     pub aim_key: Option<u16>,
+    /// While held in a plane steered by the mouse (`[mouse] plane_steer`), the mouse looks around.
+    pub plane_look_key: Option<u16>,
+    keypad_keys: [Option<u16>; 4],
     pub tap_ms: u64,
     pub hold_ms: u64,
     pub wheel_ms: u64,
@@ -268,6 +276,8 @@ pub struct Config {
     pub pressure_counts: f32,
     /// Show the game's toast about the pressure key on each load into the world (toast.rs).
     pub pressure_note: bool,
+    /// Opt in to the small pressure panel at the upper left.
+    pub pressure_meter_compact: bool,
     /// PengVIn can report the opposite letter for Y and Z on QWERTZ.
     pengvin_swap_yz_prompts: bool,
     /// The game runs under VODKA (set by the installer's VODKA option): its own keyboard and
@@ -318,7 +328,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { sections: Vec::new(), aim_key: None, tap_ms: 120, hold_ms: 220, wheel_ms: 120, wheel_gap_ms: 130, host_pad: HostPad::Auto, log: false, log_reads: false, pressure_key: Some(0xA4), pressure_counts: 500.0, pressure_note: true, pengvin_swap_yz_prompts: false, vodka: false, overlay_key: None, pressure_actions: Vec::new(), car_throttle: Default::default(), map_pan_speed: 600.0, map_cursor_speed: 1.0, map_click_slop: 30, write_watch: false, map_drag_invert: false, map_wheel_invert: false, write_actions: Vec::new(), snap_action: None, caller_action: None, watch_action: None, scan_action: None, rebind: Vec::new(), memscan_action: None, rebind_copy: Vec::new(), native_actions: Vec::new(), keybind: Vec::new(), kinds: Vec::new(), mouse: Mouse::default() }
+        Config { sections: Vec::new(), aim_key: None, plane_look_key: None, keypad_keys: [None; 4], tap_ms: 120, hold_ms: 220, wheel_ms: 120, wheel_gap_ms: 130, host_pad: HostPad::Auto, log: false, log_reads: false, pressure_key: Some(0xA4), pressure_counts: 500.0, pressure_note: true, pressure_meter_compact: false, pengvin_swap_yz_prompts: false, vodka: false, overlay_key: None, pressure_actions: Vec::new(), car_throttle: Default::default(), map_pan_speed: 600.0, map_cursor_speed: 1.0, map_click_slop: 30, write_watch: false, map_drag_invert: false, map_wheel_invert: false, write_actions: Vec::new(), snap_action: None, caller_action: None, watch_action: None, scan_action: None, rebind: Vec::new(), memscan_action: None, rebind_copy: Vec::new(), native_actions: Vec::new(), keybind: Vec::new(), kinds: Vec::new(), mouse: Mouse::default() }
     }
 }
 
@@ -548,6 +558,7 @@ impl Config {
     /// The configuration in `text`, and one note per line not understood ("line N: why"). Lines
     /// not understood are left out; everything else still applies.
     pub fn parse(text: &str) -> (Config, Vec<String>) {
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let mut cfg = Config::default();
         let mut notes = Vec::new();
         // Groups first, so a binding can use a group defined further down.
@@ -682,6 +693,10 @@ impl Config {
         match key {
             "aim_key" if value.is_empty() => self.aim_key = None,
             "aim_key" => self.aim_key = Some(key_code(value).ok_or_else(|| alloc::format!("unknown key {value}"))?),
+            "plane_look_key" if value.is_empty() => self.plane_look_key = None,
+            "plane_look_key" => self.plane_look_key = Some(key_code(value)
+                .filter(|&key| key < WHEEL_UP)
+                .ok_or_else(|| alloc::format!("{key}: expected a keyboard key or mouse button, not {value}"))?),
             "tap_ms" => self.tap_ms = ms()?,
             "hold_ms" => self.hold_ms = ms()?,
             "wheel_ms" => self.wheel_ms = ms()?,
@@ -705,6 +720,13 @@ impl Config {
                     _ => return Err(alloc::format!("pressure_note: expected on or off, not {value}")),
                 }
             }
+            "pressure_meter_compact" => {
+                self.pressure_meter_compact = match value.to_ascii_lowercase().as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(alloc::format!("pressure_meter_compact: expected on or off, not {value}")),
+                }
+            }
             "pengvin_swap_yz_prompts" => {
                 self.pengvin_swap_yz_prompts = match value.to_ascii_lowercase().as_str() {
                     "on" => true,
@@ -725,6 +747,21 @@ impl Config {
                     .filter(|w| !w.is_empty())
                     .map(|w| w.trim_start_matches("INPUT_").to_uppercase())
                     .collect()
+            }
+            "keypad_up" | "keypad_down" | "keypad_left" | "keypad_right" => {
+                let direction = match key {
+                    "keypad_up" => 0,
+                    "keypad_down" => 1,
+                    "keypad_left" => 2,
+                    _ => 3,
+                };
+                self.keypad_keys[direction] = if value.eq_ignore_ascii_case("auto") {
+                    None
+                } else {
+                    Some(key_code(value)
+                        .filter(|&code| !is_mouse_button(code) && code < WHEEL_UP)
+                        .ok_or_else(|| alloc::format!("{key}: expected a keyboard key or auto, not {value}"))?)
+                };
             }
             "car_throttle_enabled" => {
                 self.car_throttle.enabled = match value.to_ascii_lowercase().as_str() {
@@ -904,6 +941,8 @@ impl Config {
             "arcade_fire_key" => m.arcade_fire_key = Some(key_code(value).ok_or_else(|| alloc::format!("unknown key {value}"))?),
             "arcade_aim_log" => m.arcade_aim_log = flag()?,
             "zoom_scale" => m.zoom_scale = flag()?,
+            "plane_steer" => m.plane_steer = flag()?,
+            "plane_sensitivity" => m.plane_sensitivity = num(0.05, 10.0)?,
             "vehicle_auto_center" => {
                 m.vehicle_auto_center = match value.to_ascii_lowercase().as_str() {
                     "on" | "true" | "1" | "yes" => 0,
@@ -1083,7 +1122,29 @@ impl Config {
         self.walk_keys_where(|_| false)
     }
 
+    pub(crate) fn keypad_keys(&self) -> [Option<u16>; 4] {
+        let walk = self.walk_keys();
+        core::array::from_fn(|direction| self.keypad_keys[direction].or(walk[direction]))
+    }
+
     fn walk_keys_where(&self, skip: impl Fn(u16) -> bool) -> [Option<u16>; 4] {
+        self.walk_keys_matching(skip, |_| true)
+    }
+
+    fn walk_direction(target: &Target) -> Option<usize> {
+        let What::Action(name, _, value) = &target.what else { return None };
+        Some(match name.as_str() {
+            "MOVE_UP_ONLY" => 0,
+            "MOVE_DOWN_ONLY" => 1,
+            "MOVE_LEFT_ONLY" => 2,
+            "MOVE_RIGHT_ONLY" => 3,
+            "MOVE_UD" if *value != 0.0 => usize::from(*value > 0.0),
+            "MOVE_LR" if *value != 0.0 => 2 + usize::from(*value > 0.0),
+            _ => return None,
+        })
+    }
+
+    fn walk_keys_matching(&self, skip: impl Fn(u16) -> bool, accept: impl Fn(&Target) -> bool) -> [Option<u16>; 4] {
         let foot = self.chain("foot", false);
         let mut keys = [None; 4];
         for key in self.keys() {
@@ -1091,20 +1152,58 @@ impl Config {
                 continue;
             }
             for target in self.lookup(&foot, key).unwrap_or_default() {
-                let What::Action(name, _, value) = &target.what else { continue };
-                let direction = match name.as_str() {
-                    "MOVE_UP_ONLY" => 0,
-                    "MOVE_DOWN_ONLY" => 1,
-                    "MOVE_LEFT_ONLY" => 2,
-                    "MOVE_RIGHT_ONLY" => 3,
-                    "MOVE_UD" if *value != 0.0 => usize::from(*value > 0.0),
-                    "MOVE_LR" if *value != 0.0 => 2 + usize::from(*value > 0.0),
-                    _ => continue,
-                };
-                keys[direction].get_or_insert(key);
+                if let Some(direction) = Self::walk_direction(target).filter(|_| accept(target)) {
+                    keys[direction].get_or_insert(key);
+                }
             }
         }
         keys
+    }
+
+    // Later duplicates of a native action aren't installed by the game.
+    pub(crate) fn secondary_tab_right(&self, code: u16) -> Option<bool> {
+        self.keybind.iter().find_map(|(name, key)| {
+            if *key != code { return None; }
+            let right = match name.as_str() {
+                "GAME_MENU_TAB_LEFT_SECONDARY" => false,
+                "GAME_MENU_TAB_RIGHT_SECONDARY" => true,
+                _ => return None,
+            };
+            (self.keybind.iter().find(|(n, _)| n == name)?.1 == code).then_some(right)
+        })
+    }
+
+    /// Studio reads only MOVE_UD / MOVE_LR, even if opened from a vehicle.
+    /// Resolve the effective walking layout once before assigning action ids.
+    /// Never import the rest of a walking group into the editor.
+    pub(crate) fn prepare_studio_pan(&mut self) {
+        let keys = self.walk_keys_matching(
+            |k| self.binds_in("photo", k) || self.secondary_tab_right(k).is_some(),
+            |t| !t.tap && !t.short && !t.hold && !t.toggle
+                && matches!(&t.what, What::Action(_, _, v) if v.is_finite() && *v != 0.0),
+        );
+        for (dir, key) in keys.into_iter().enumerate() {
+            let Some(key) = key else { continue };
+            // An earlier direction might have claimed the same physical key.
+            if self.binds_in("photo", key) { continue; }
+            let i = match self.index("photo") {
+                Some(i) => i,
+                None => {
+                    self.sections.push(Section { name: "photo".into(), ..Section::default() });
+                    self.sections.len() - 1
+                }
+            };
+            let binds = &mut self.sections[i].binds;
+            if binds.iter().flat_map(|(_, ts)| ts).any(|t| Self::walk_direction(t) == Some(dir)) {
+                continue;
+            }
+            let axis = if dir < 2 { "MOVE_UD" } else { "MOVE_LR" };
+            let sign = if dir % 2 == 0 { -1.0 } else { 1.0 };
+            binds.push((key, alloc::vec![Target {
+                what: What::Action(axis.into(), None, sign), tap: false, short: false,
+                hold: false, window: (0, 0), toggle: false,
+            }]));
+        }
     }
 
     /// Which ATM amount actions the controls move to [`Config::atm_amount_keys`] on the amount
@@ -1137,11 +1236,43 @@ impl Config {
             .unwrap_or(0x51)
     }
 
+    /// Read this step's routed outputs. A physical key alone doesn't tell us if a tap, hold,
+    /// toggle or alias is actually down. Mouse buttons and internal key slots reach the game
+    /// through its keyboard queue, while physical keyboard keys also work directly.
+    pub fn vehicle_aim_active(
+        held: &[u16],
+        queued: &[u16],
+        values: &alloc::collections::BTreeMap<usize, f32>,
+        native: impl Fn(usize) -> Option<u16>,
+        active: impl Fn(usize) -> bool,
+    ) -> bool {
+        if held.is_empty() && queued.is_empty() && values.is_empty() {
+            return false;
+        }
+        // VEH_AIM / ATTACK, PASSENGER, FLY_ATTACK, PLANE, DRAFT, BOAT and CAR.
+        // VEH_FLY_ATTACK_CAMERA only switches views.
+        const VEHICLE_AIM_ACTIONS: [usize; 13] = [
+            0x0a2, 0x0a3, 0x0ba, 0x0bb, 0x0e6, 0x0e7, 0x0e8, 0x10f, 0x110, 0x119, 0x11a, 0x127, 0x128,
+        ];
+        VEHICLE_AIM_ACTIONS.into_iter().any(|id| {
+            let routed = values.get(&id).is_some_and(|v| v.is_finite() && *v != 0.0)
+                || native(id).is_some_and(|key| {
+                    queued.contains(&key) || (key < WHEEL_UP && !is_mouse_button(key)
+                        && !(0x7c..=0x87).contains(&key) && held.contains(&key))
+                });
+            // A shared group can send passenger aim on the driver's brake.
+            routed && active(id)
+        })
+    }
+
     /// Every key named anywhere (the keys worth polling).
     pub fn keys(&self) -> Vec<u16> {
         let mut v: Vec<u16> = self.sections.iter().flat_map(|s| s.binds.iter().map(|(c, _)| *c)).collect();
         if let Some(a) = self.aim_key {
             v.push(a);
+        }
+        if let Some(l) = self.plane_look_key {
+            v.push(l);
         }
         if let Some(p) = self.pressure_key {
             v.push(p);
@@ -1229,6 +1360,75 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
 "#;
 
     #[test]
+    fn plane_steering_leaves_native_yaw_and_keyboard_roll_in_place() {
+        let (cfg, notes) = Config::parse(include_str!("../../../config/truekeys.ini"));
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(!cfg.mouse.plane_steer);
+        assert_eq!(cfg.plane_look_key, Some(4));
+        for (side, letter, num) in [("LEFT", b'A', 0x64), ("RIGHT", b'D', 0x66)] {
+            for prefix in ["VEH_FLY", "VEH_PLANE"] {
+                let yaw = alloc::format!("{prefix}_YAW_{side}");
+                assert!(cfg.keybind.iter().any(|(name, key)| name == &yaw && *key == letter as u16));
+            }
+            for state in ["plane", "heli"] {
+                let chain = cfg.chain(state, false);
+                let bindings = cfg.lookup(&chain, num).unwrap();
+                assert!(bindings.iter().any(|t| matches!(&t.what, What::Action(name, _, _) if name == "VEH_FLY_ROLL_LR")));
+                assert!(cfg.lookup(&chain, letter as u16).unwrap().is_empty());
+                assert!(cfg.lookup(&chain, 4).is_none_or(|targets| targets.is_empty()));
+            }
+        }
+        let (cfg, notes) = Config::parse("[options]\nplane_look_key = WheelDown\n");
+        assert_eq!(cfg.plane_look_key, None);
+        assert_eq!(notes.len(), 1);
+    }
+
+    #[test]
+    fn plane_steering_options() {
+        let (c, notes) = Config::parse("");
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(!c.mouse.plane_steer, "off unless the file says otherwise");
+        assert_eq!(c.plane_look_key, None, "no key in the code");
+        let (c, notes) = Config::parse("[options]
+plane_look_key = Mouse3
+[mouse]
+plane_steer = on
+plane_sensitivity = 1.5
+");
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(c.mouse.plane_steer);
+        assert_eq!(c.mouse.plane_sensitivity, 1.5);
+        assert_eq!(c.plane_look_key, Some(0x04));
+        assert!(c.keys().contains(&0x04), "the look key is polled");
+        assert_eq!(Config::parse("[options]
+plane_look_key =
+").0.plane_look_key, None);
+        assert_eq!(Config::parse("[mouse]
+plane_sensitivity = 0
+").1.len(), 1);
+    }
+
+    #[test]
+    fn compact_meter_is_opt_in_and_only_changes_presentation() {
+        for text in [include_str!("../../../config/truekeys.ini"), "[options]\npressure_key = F8\npressure_counts = 750\npressure_note = off\n"] {
+            let (normal, notes) = Config::parse(text);
+            assert!(notes.is_empty() && !normal.pressure_meter_compact);
+            let (small, notes) = Config::parse(&alloc::format!("{text}\n[options]\npressure_meter_compact = ON\n"));
+            assert!(notes.is_empty() && small.pressure_meter_compact, "{notes:?}");
+            assert_eq!(normal.keys(), small.keys());
+            assert_eq!(normal.keybind, small.keybind);
+            assert_eq!(normal.pressure_key, small.pressure_key);
+            assert_eq!(normal.pressure_counts, small.pressure_counts);
+            assert_eq!(normal.pressure_note, small.pressure_note);
+            assert_eq!(normal.pressure_actions, small.pressure_actions);
+        }
+        let (off, notes) = Config::parse("[options]\npressure_meter_compact = off\n");
+        assert!(!off.pressure_meter_compact && notes.is_empty());
+        let (bad, notes) = Config::parse("[options]\npressure_meter_compact = maybe\n");
+        assert!(!bad.pressure_meter_compact && notes.len() == 1);
+    }
+
+    #[test]
     fn pressure_options() {
         let (c, notes) = Config::parse("[options]\nthrottle_reset_ms = 2000\n");
         assert!(notes.is_empty(), "{notes:?}");
@@ -1282,6 +1482,17 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
         assert_eq!(custom.map_pan_keys(), [90, 83, 81, 68].map(Some));
         let (reserved, _) = Config::parse(&alloc::format!("{text}Q = key:F13\n"));
         assert_eq!(reserved.map_pan_keys(), [Some(90), Some(83), None, Some(68)]);
+    }
+
+    #[test]
+    fn keypad_follows_walking_with_per_direction_overrides() {
+        let (stock, _) = Config::parse(include_str!("../../../config/truekeys.ini"));
+        assert_eq!(stock.keypad_keys(), [Some(0x57), Some(0x53), Some(0x41), Some(0x44)]);
+
+        let (remapped, notes) = Config::parse("[options]\nkeypad_up = Num8\nkeypad_down = auto\nkeypad_right = Mouse2\n[foot]\nZ = MOVE_UP_ONLY\nS = MOVE_DOWN_ONLY\nQ = MOVE_LEFT_ONLY\nD = MOVE_RIGHT_ONLY\n");
+        assert_eq!(remapped.keypad_keys(), [Some(0x68), Some(0x53), Some(0x51), Some(0x44)]);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("keypad_right"));
     }
 
     #[test]
@@ -1682,6 +1893,88 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
         assert_eq!(a.keybind, [(String::from("VEH_ARTICULATED_ARM_MOVE_UD-"), key_code("Num8").unwrap())]);
         let t = a.lookup(&a.chain("car", false), key_code("Num5").unwrap()).unwrap();
         assert!(matches!(&t[0].what, What::Action(n, _, _) if n == "VEH_ARTICULATED_ARM_MOVE_UD"));
+    }
+
+    #[test]
+    fn a_leading_utf8_bom_keeps_the_first_mouse_section() {
+        for pengvin in [false, true] {
+            for (value, mode) in [("on", 0), ("off", 1), ("auto", 2)] {
+                let text = format!("\u{feff}[mouse]\r\nvehicle_auto_center = {value}\r\n");
+                let (cfg, notes) = Config::parse_for_host(&text, pengvin);
+                assert_eq!(cfg.mouse.vehicle_auto_center, mode, "{value}: {notes:?}");
+                assert!(notes.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn vehicle_aim_active_follows_the_layout_and_active_layers() {
+        use alloc::collections::BTreeMap;
+        let (def, notes) = Config::parse(include_str!("../../../config/truekeys.ini"));
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(def.mouse.vehicle_auto_center, 1);
+        assert_eq!(Config::default().mouse.vehicle_auto_center, 1);
+        let native = |cfg: &Config, id: usize| {
+            let name = canonical_action(&format!("ID_{id:X}"));
+            cfg.keybind.iter().find(|(a, _)| *a == name).map(|&(_, k)| k)
+        };
+        let empty = BTreeMap::new();
+        let [m1, m2, drive] = ["Mouse1", "Mouse2", "W"].map(|key| key_code(key).unwrap());
+        for key in [m1, m2] {
+            let queued = |queue: &[u16]| Config::vehicle_aim_active(
+                &[key, drive], queue, &empty, |id| native(&def, id), |_| true,
+            );
+            assert!(queued(&[key]));
+            // The click is still physically held when a layer takes it out of the queue.
+            for layer in ["radio", "talk", "wheel"] {
+                assert!(def.binds_in(layer, key));
+                assert!(!queued(&[]));
+            }
+        }
+        let (custom, notes) = Config::parse(
+            "[options]\naim_key = K\n[native]\nJ = VEH_CAR_ATTACK\nH = VEH_CAR_ATTACK\nF14 = ID_10F\n\
+             [car]\nJ = CONTEXT\nL = key:F14\n",
+        );
+        assert!(notes.is_empty(), "{notes:?}");
+        let [j, h, k, l, f14] = ["J", "H", "K", "L", "F14"].map(|key| key_code(key).unwrap());
+        let aiming = |held: &[u16], queue: &[u16]| Config::vehicle_aim_active(
+            held, queue, &empty, |id| native(&custom, id), |_| true,
+        );
+        assert!(!aiming(&[m1, m2, k, h, f14], &[])); // duplicate source, on-foot aim and stale slot
+        assert!(aiming(&[j], &[])); // keyboard native still works alongside CONTEXT
+        assert!(!aiming(&[l], &[]));
+        assert!(aiming(&[l], &[f14]));
+        assert!(aiming(&[], &[f14])); // an alias can outlast its key
+    }
+
+    #[test]
+    fn vehicle_aim_uses_only_live_actions_in_the_current_context() {
+        use alloc::collections::BTreeMap;
+        for (id, line) in ACTION_TABLE.lines().enumerate() {
+            let Some(name) = line.split('\t').nth(2).and_then(|n| n.strip_prefix("INPUT_VEH_")) else { continue };
+            let expected = matches!(name, "AIM" | "ATTACK") || name.ends_with("_AIM") || name.ends_with("_ATTACK");
+            for v in [0.0, 1.0, f32::NAN] {
+                let values = BTreeMap::from([(id, v)]);
+                let aiming = |enabled| Config::vehicle_aim_active(&[], &[], &values, |_| None, |i| enabled && i == id);
+                assert_eq!(aiming(true), expected && v == 1.0, "{name}");
+                assert!(!aiming(false));
+            }
+        }
+        // A held brake can also send VEH_PASSENGER_AIM, but only a passenger uses it.
+        let values = BTreeMap::from([(0x0a6, 1.0), (0x0ba, 1.0)]);
+        let active = |id| Config::vehicle_aim_active(&[], &[], &values, |_| None, |i| i == id);
+        assert!(!active(0x0a6));
+        assert!(active(0x0ba));
+    }
+
+    #[test]
+    fn a_leading_utf8_bom_is_skipped_before_both_parser_passes() {
+        let text = "\u{feff}[groups]\n@advance = MOVE_UD*-1\n[foot]\nZ = @advance\n";
+        let (cfg, notes) = Config::parse(text);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(cfg.lookup(&cfg.chain("foot", false), key_code("Z").unwrap()).unwrap().len(), 1);
+        let stock = include_str!("../../../config/truekeys.ini");
+        assert!(Config::parse(&format!("\u{feff}{stock}")).1.is_empty());
     }
 
     #[test]

@@ -28,6 +28,32 @@ pub struct Device {
     wake_from: u64,
 }
 
+/// Keep an id for queued key events only while the mapper has the keyboard.
+/// An attach request alone doesn't mean a slot was assigned. Tell the caller
+/// to refresh routing only for a confirmed new or renewed attachment.
+/// Forget the old device's queued presses if its id goes away or changes.
+/// A successful retry with the same id keeps the current hold intact.
+pub fn attach_keyboard(
+    current: &mut u8,
+    dev: u8,
+    present: impl Fn() -> bool,
+    attach: impl FnOnce(),
+    forget: impl FnOnce(),
+) -> bool {
+    let registered = dev < 32;
+    let already = registered && present();
+    if registered && !already {
+        attach();
+    }
+    let attached = registered && (already || present());
+    let previous = *current;
+    *current = if attached { dev } else { u8::MAX };
+    if previous < 32 && previous != *current {
+        forget();
+    }
+    attached && (!already || previous != dev)
+}
+
 impl Device {
     /// Ignore stale keyboard and mouse input while unfocused. Movement on opposite sides
     /// of a focus change never adds up to a wake, even if no input frame ran in between.
@@ -177,6 +203,40 @@ mod tests {
         // Moved on purpose.
         assert!(d.step(10_000 + WAKE_MS + 116, false, 12, false));
         assert!(!d.pad);
+    }
+
+    #[test]
+    fn keyboard_attachment_tracks_the_slot_not_the_attempt() {
+        use core::cell::Cell;
+        let mut id = u8::MAX;
+        let slot = Cell::new(false);
+        let present = || slot.get();
+        let resets = Cell::new(0);
+        let forget = || resets.set(resets.get() + 1);
+        assert!(!attach_keyboard(&mut id, 32, || unreachable!(), || unreachable!(), forget));
+        assert!(!attach_keyboard(&mut id, 3, present, || {}, forget));
+        assert_eq!(id, u8::MAX);
+        assert!(attach_keyboard(&mut id, 3, present, || slot.set(true), forget));
+        assert_eq!(id, 3);
+        assert!(!attach_keyboard(&mut id, 3, present, || unreachable!(), forget));
+        slot.set(false);
+        assert!(attach_keyboard(&mut id, 3, present, || slot.set(true), forget));
+        assert_eq!(resets.get(), 0);
+        slot.set(false);
+        assert!(!attach_keyboard(&mut id, 3, present, || {}, forget));
+        assert_eq!(id, u8::MAX);
+        assert_eq!(resets.get(), 1);
+        // A delayed attach can become visible by the next check.
+        slot.set(true);
+        assert!(attach_keyboard(&mut id, 5, present, || unreachable!(), forget));
+        assert_eq!(id, 5);
+        assert_eq!(resets.get(), 1);
+        // A different id may already be in the mapper with no observed gap.
+        assert!(attach_keyboard(&mut id, 6, present, || unreachable!(), forget));
+        assert_eq!(resets.get(), 2);
+        assert!(!attach_keyboard(&mut id, u8::MAX, || unreachable!(), || unreachable!(), forget));
+        assert_eq!(id, u8::MAX);
+        assert_eq!(resets.get(), 3);
     }
 
     #[test]

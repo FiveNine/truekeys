@@ -78,6 +78,18 @@ impl ControlDef {
 
 use Category::*;
 
+const FOOT_ATTACK: &[&str] = &[
+    "ATTACK", "DRAW_WEAPON", "MELEE_ATTACK", "MELEE_ATTACK_HOLD_ON", "MELEE_ATTACK_LIGHT", "MELEE_ATTACK_HEAVY",
+    "MELEE_ATTACK_COMBO", "MELEE_GRAPPLE_ATTACK", "MELEE_GRAPPLE_ATTACK_HOLD_ON", "MELEE_GRAPPLE_ATTACK_LIGHT",
+    "MELEE_GRAPPLE_ATTACK_HEAVY",
+];
+const VEHICLE_ATTACK: &[&str] = &[
+    "VEH_ATTACK", "VEH_CAR_ATTACK", "VEH_PASSENGER_ATTACK", "VEH_FLY_ATTACK", "VEH_PLANE_ATTACK",
+    "VEH_BOAT_ATTACK", "VEH_ARTICULATED_ARM_ATTACHMENT",
+];
+const FOOT_AIM: &[&str] = &["AIM", "INTERACT_LOCKON", "MELEE_STRAFE"];
+const VEHICLE_AIM: &[&str] = &["VEH_AIM", "VEH_CAR_AIM", "VEH_PASSENGER_AIM", "VEH_BOAT_AIM", "VEH_PLANE_AIM"];
+
 pub static CONTROLS: &[ControlDef] = &[
     // on foot
     c("jump", Move, &["JUMP"], Some("foot")),
@@ -101,15 +113,10 @@ pub static CONTROLS: &[ControlDef] = &[
     c("look_behind", Camera, &["LOOK_BEHIND"], None),
     c("map", Menu, &["MAP"], Some("foot")),
     c("switch_character", Action, &["SWITCH_CHARACTER"], None),
-    c("attack", Combat,
-        &[
-            "ATTACK", "DRAW_WEAPON", "MELEE_ATTACK", "MELEE_ATTACK_HOLD_ON", "MELEE_ATTACK_LIGHT", "MELEE_ATTACK_HEAVY", "MELEE_ATTACK_COMBO", "MELEE_GRAPPLE_ATTACK",
-            "MELEE_GRAPPLE_ATTACK_HOLD_ON", "MELEE_GRAPPLE_ATTACK_LIGHT", "MELEE_GRAPPLE_ATTACK_HEAVY", "VEH_ATTACK", "VEH_CAR_ATTACK", "VEH_PASSENGER_ATTACK",
-            "VEH_FLY_ATTACK", "VEH_PLANE_ATTACK", "VEH_BOAT_ATTACK", "VEH_ARTICULATED_ARM_ATTACHMENT",
-        ],
-        Some("foot"),
-    ),
-    c("aim", Combat, &["AIM", "INTERACT_LOCKON", "MELEE_STRAFE", "VEH_AIM", "VEH_CAR_AIM", "VEH_PASSENGER_AIM", "VEH_BOAT_AIM", "VEH_PLANE_AIM"], Some("foot")),
+    c("attack", Combat, FOOT_ATTACK, Some("foot")),
+    c("vehicle_attack", Combat, VEHICLE_ATTACK, None),
+    c("aim", Combat, FOOT_AIM, Some("foot")),
+    c("vehicle_aim", Combat, VEHICLE_AIM, None),
     c("focus", Combat, &["SPECIAL_ABILITY"], None),
     c("aim_sight", Combat, &["ACCURATE_AIM"], None),
     c("camera_view", Camera, &["NEXT_CAMERA"], None),
@@ -208,6 +215,19 @@ pub fn prettify_raw(word: &str) -> String {
     match ch.next() {
         Some(f) => f.to_uppercase().chain(ch).collect(),
         None => word.to_string(),
+    }
+}
+
+/// A native line can mix actions from different pages. Keep each vehicle
+/// attack and aim group together, including its boat and aircraft variants.
+/// Enter and exit keep one label group but have separate page resets.
+pub(super) fn native_class(action: &str, block: &'static str) -> &'static str {
+    if FOOT_AIM.contains(&action) || FOOT_ATTACK.contains(&action) || matches!(action, "ENTER" | "QUICK_SWAP_WEAPON") {
+        "foot"
+    } else if VEHICLE_AIM.contains(&action) || VEHICLE_ATTACK.contains(&action) {
+        "vehicle"
+    } else {
+        class_of_word(action).unwrap_or(block)
     }
 }
 

@@ -30,6 +30,14 @@ class Upgrade(unittest.TestCase):
         result = up.upgrade(self.ini, NEW, PREVIOUS, say=said.append)
         return result, up.read(self.ini), said
 
+    def test_auto_camera_is_a_personal_setting(self):
+        user = NEW.replace('vehicle_auto_center = off', 'vehicle_auto_center = auto  # mine')
+        self.assertIn('vehicle_auto_center = auto', user)
+        result, text, _ = self.run_upgrade(user)
+        self.assertEqual(result, 'current')
+        self.assertEqual(text, user)
+        self.assertFalse(os.path.exists(self.ini + '.before-1'))
+
     def test_untouched_old_default_becomes_the_new_one(self):
         result, text, _ = self.run_upgrade(FIRST)
         self.assertEqual(result, 'upgraded')
@@ -228,6 +236,49 @@ class Upgrade(unittest.TestCase):
         self.assertFalse(up.same_bindings(up.parse(old), up.parse(user)))
         text, _ = up.merge(user, old, '[bike]\n')
         self.assertIn('[car : -]', text)
+
+    def test_upgrade_keeps_a_moved_foot_radio_without_adding_another_opener(self):
+        for name in ('030-bb083e8.ini', '031-fb73083.ini'):
+            old = up.read(os.path.join(PREVIOUS, name)).replace('Left = key:F15 layer:radio\n', '')
+            own = 'K = JUMP layer:Radio,key:f15  # mine\n'
+            user = old.replace('[foot]\n', '[foot]\n' + own, 1)
+            result, text, _ = self.run_upgrade(user)
+            self.assertEqual(result, 'upgraded')
+            self.assertIn(own, text)
+            self.assertNotIn('Left', [k for k, _ in bindings(text, 'foot')])
+            self.assertIn(('Q', 'toggle:key:F15 toggle:layer:radio'), bindings(text, 'vehicle'))
+            self.assertEqual(self.run_upgrade(text)[:2], ('current', text))
+
+    def test_only_an_effective_personal_hold_replaces_an_incoming_foot_radio(self):
+        base = '[foot]\n'
+        default = 'Left = key:F15 layer:radio\n'
+        new = base + default + '[radio : -]\nR = JUMP\n'
+
+        def update(rows):
+            return up.merge(base + rows + '\n', base, new)[0]
+
+        for other in (
+            'K = key:F15', 'K = layer:radio', 'K = toggle:key:F15 toggle:layer:radio',
+            'K = ON_FOOT_NEXT_RADIO ON_FOOT_RADIO_ON_OFF', 'K = tap:key:F15 layer:radio',
+            'F16 = key:F15 layer:radio', 'Unknown = key:F15 layer:radio', 'R = key:F15 layer:radio',
+            'K = key:F15 layer:radio\n[radio : -]\nk =', 'K = key:F15 layer:radio\n[foot]\nk =',
+            'F1 = key:F15 layer:radio\nF001 =',
+            'K = key:F15 layer:radio layer:other\n[other : -]\nK = JUMP',
+            'K = key:F15 layer:radio @more\n[groups]\n@more = layer:other\n[other : -]\nK = JUMP',
+        ):
+            self.assertIn(default, update(other), other)
+        for rows in ('K = JUMP\nk =\nK = key:F15 layer:radio', 'Mouse4 = hold:key:F15 layer:radio',
+                     'K = key:F015 layer:radio', 'K = key:F15 layer:radio\nJ = key:F15 layer:radio'):
+            text = update(rows)
+            self.assertIn(rows, text)
+            self.assertNotIn(default, text)
+        disabled = 'K = JUMP\nk = key:F15 layer:radio\nK ='
+        text = update(disabled)
+        self.assertIn(disabled, text)
+        self.assertIn(default, text)
+        for explicit in ('Left =', 'Left = JUMP', 'Left = key:F15 layer:radio'):
+            rows = explicit + '\nK = key:F15 layer:radio'
+            self.assertIn(rows, update(rows))
 
     def test_current_file_is_left_alone(self):
         result, text, _ = self.run_upgrade(NEW)

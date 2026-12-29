@@ -116,7 +116,7 @@ controller from your keys, mouse look, its own key prompts). It changes the same
 as truekeys, so the two fight. Tick **I use VODKA** in the installer (without a window:
 `--install <game folder> --vodka`) to switch VODKA's mode off. It is off unless you pick it, and
 an update keeps your choice; untick it (`--no-vodka`) to take it out again. That does two things,
-and **Uninstall** takes both back:
+and **Uninstall** reverts the changes in the game folder.
 
 - `Enabled = 0` in `bindings.ini` in the game folder, which is where VODKA keeps its bindings. Only
   that one line changes, with a comment holding the line that was there.
@@ -128,6 +128,13 @@ and **Uninstall** takes both back:
   If you picked another bindings file
   in VODKA's launcher, or switched VODKA's mode back on in its menu, truekeys switches it off there
   and shows a note in the game asking you to restart once.
+
+**If truekeys changed a bindings file outside the game folder**, restore it before uninstalling.
+Untick **I use VODKA** and reinstall (`--install <game folder> --no-vodka`). Once that succeeds
+and the game's `truekeys.ini` says `vodka = off`, start the game once with the same launcher
+and profile. The plug-in must load and find its restore comment in that same file. It skips this
+check when the launcher sets `LARP_MNK=0` or uses Mousse keys or pad mode. Confirm that the
+original setting is back in the external file, then close the game and uninstall.
 
 Your keys stay in `truekeys.ini`. Don't point VODKA's bindings file setting at `truekeys.ini`: the
 two files look alike but mean different things, and VODKA stops with an error such as
@@ -292,8 +299,10 @@ both programs are from this build. Normal manual editing still works with older 
   own look input, 1:1 with no stick and no lag; `direct`, `look` and `off` are the other ways.
   `sensitivity`, with `aim_sensitivity` (right mouse held) and `vehicle_sensitivity` on top,
   `vertical_sensitivity` and `invert_y`; scopes turn slower by their field of view (`zoom_scale`).
-  In vehicles the camera stays where the mouse leaves it (`vehicle_auto_center = off`); `on` is the
-  game's own swing back behind the vehicle, `auto` swings back 1.5 s after the mouse last moved.
+  In vehicles the camera stays where the mouse leaves it by default (`vehicle_auto_center = off`).
+  Use `on` for the game's own swing back behind the vehicle. With `auto` the camera stays put while
+  aiming or firing. The game can center it again once the mouse has been still and both aim and
+  fire have been released for 1.5 s.
   While the weapon wheel is held (Tab) the mouse points at a slot (`wheel_sensitivity`).
 - **Weapon slots:** 1-6 pick a weapon class (1 unarmed, 2 melee, 3 sidearms, 4 binoculars /
   flashlight / fishing rod, 5 long guns, 6 other firearms / throwables); pressing it again goes to
@@ -310,6 +319,8 @@ both programs are from this build. Normal manual editing still works with older 
   (Anywhere else, moving the mouse sideways with both buttons held splits it too.) The key,
   the mouse travel and the affected actions are `pressure_key`, `pressure_counts` and
   `pressure_actions`; `pressure_note = off` hides the reminder shown on loading in.
+  To move the meter to the upper left and make it smaller, add `pressure_meter_compact = on`
+  under `[options]`. Leave it out or set it to `off` to keep the original centered meter.
 - **Vehicles:** W accelerates at the trigger pressure, 100% unless changed: if a car crawls or
   won't move, raise the meter. For a rev prompt, set the level the engine should hold, then hold W. Q
   opens and closes the vehicle / radio menu, which the mouse works. Motorbike and bicycle lean still
@@ -322,9 +333,16 @@ both programs are from this build. Normal manual editing still works with older 
   Set `car_throttle_start` and `car_throttle_end` in percent, and `car_throttle_time` and
   `car_throttle_decay` in seconds. An empty decay uses the ramp time. This applies to
   held `*level` car accelerator actions with `host_pad = auto` or `ignore`.
+- **Unarmed:** hold **R** to grab someone and press **J** to let go. The v0.6.3 default used
+  R for both. To change J, search for **Melee grapple release** in Bindings. Close the game
+  before editing the key directly in `[native]`.
 - With a firearm in hand, tap the reload key (R by default) to reload. Hold it
   past the configured `hold_ms` threshold for a melee strike. A visible action
   prompt keeps its own timing. This only affects a shared reload and melee key.
+- **Aircraft** use W / S for throttle, A / D for the rudder and Num4 / Num6 for roll.
+  In planes, set `[mouse] plane_steer = on` for mouse pitch and rudder. Adjust
+  `plane_sensitivity` and `invert_y` as needed. Hold `[options] plane_look_key`
+  (middle mouse by default) to look around, then release to steer again.
 - **Minigames:** while a lockpick minigame is open (slim jim, hotwire) the mouse is the right
   stick and W A S D the left one; a `[minigame]` section goes in front for other keys. The snap gun
   has one stick, on the mouse: move it to find the direction the lock wants, left click pulls the
@@ -337,9 +355,16 @@ both programs are from this build. Normal manual editing still works with older 
   left, and holding `arcade_fire_key` (left click) shoots (Street Trash 3: Shift sprints, C uses
   the medkit, Space picks up). `arcade_aim_sensitivity` tunes the aim if it doesn't feel right
   (`vertical_sensitivity` scales its vertical axis).
+- **Door and safe keypads** use your walking keys to select a digit and Space by default to
+  press it. To change just one direction, set `keypad_up`, `keypad_down`, `keypad_left` or
+  `keypad_right` in `[options]` to a keyboard key name. Set it to `auto` to follow walking
+  again. Restart the game after changing these keys.
 - **The phone:** browsed, the clicks and the wheel are the phone's (`[menu]`), whatever
   `phone_navigation_sensitivity` is; on a page that scrolls the wheel scrolls it
   (`phone_scroll_strength`), elsewhere it steps up and down.
+- **Photo Studio:** pan with your walking keys. The I/J/K/L light controls and the
+  secondary tab keys for zoom stay available. A binding or an empty entry in `[photo]` takes
+  precedence over an inherited direction.
 - **Nearby locations:** on foot, hold the radar key (Z by default) and use Q and Tab to
   cycle through locations. Scrolling over a selected card won't switch weapons with the
   default bindings.
@@ -618,12 +643,14 @@ why it doesn't.
 
 &nbsp;
 
-**Cause.** `[mouse]` in `truekeys.ini`: `vehicle_auto_center = on` (the game's own swing back), or
-the sensitivities.
+**Cause.** The game can turn the camera back behind a vehicle when `vehicle_auto_center` is set
+to `on` or `auto`. Mouse speed depends on the sensitivity settings.
 
-**Fix.** `vehicle_auto_center = off` keeps the camera where the mouse leaves it (`auto`: until the
-mouse has been still for 1.5 s). `sensitivity` sets the overall speed; `aim_sensitivity`,
-`vehicle_sensitivity` and `vertical_sensitivity` multiply it. Saved changes apply at once.
+**Fix.** In `[mouse]` in `truekeys.ini`, use `vehicle_auto_center = off` to keep the camera where
+you leave it. Use `auto` to pause centering while aiming or firing and for 1.5 s after the last
+mouse movement or release, whichever comes last. `sensitivity` sets the overall speed.
+`aim_sensitivity`, `vehicle_sensitivity` and `vertical_sensitivity` multiply it. Saved changes
+apply at once.
 
 </details>
 

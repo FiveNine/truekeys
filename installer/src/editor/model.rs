@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::doc::{Doc, Info, Parent};
 use super::keys::{canon_key, is_internal_key, key_label};
-use super::labels::{class_of_word, control_by_id, control_of_word, group_label, prettify, Category, CONTROLS};
+use super::labels::{class_of_word, control_by_id, control_of_word, group_label, native_class, prettify, Category, CONTROLS};
 
 /// A player state the editor shows.
 #[derive(Debug)]
@@ -341,7 +341,9 @@ impl Model {
         for s in secs.iter().filter(|s| s.name == "groups") {
             for i in s.start..s.end {
                 if let Info::Bind(b) = &doc.lines[i].info {
-                    m.groups.insert(b.key.trim_start_matches('@').to_ascii_uppercase(), Group { idx: i, words: b.words.clone() });
+                    // Config looks up the first matching definition, including across sections.
+                    m.groups.entry(b.key.trim_start_matches('@').to_ascii_uppercase())
+                        .or_insert_with(|| Group { idx: i, words: b.words.clone() });
                 }
             }
         }
@@ -457,6 +459,18 @@ impl Model {
         self.options.get(key).map(|o| o.value.as_str())
     }
 
+    /// A later [options] keybind line replaces earlier native assignments.
+    pub(super) fn native_active(&self, line: usize) -> bool {
+        self.options.get("keybind").is_none_or(|opt| line > opt.idx)
+    }
+
+    /// These older native assignments are not separate rows in the editor.
+    pub(super) fn legacy_keys(&self) -> Vec<String> {
+        let Some(old) = self.option("keybind") else { return Vec::new() };
+        let (cfg, _) = crate::config::Config::parse(&format!("[options]\nkeybind = {old}"));
+        cfg.keybind.iter().map(|(_, k)| crate::config::key_name(*k)).collect()
+    }
+
     pub fn mouse_option(&self, key: &str) -> Option<&str> {
         self.mouse.get(key).map(|o| o.value.as_str())
     }
@@ -570,6 +584,7 @@ pub struct Override {
 pub struct Slot {
     pub controls: Vec<Control>,
     pub overrides: Vec<Override>,
+    hidden_interactions: BTreeSet<u16>,
 }
 
 /// What every key does in a state.
@@ -581,10 +596,6 @@ pub struct View {
     pub order: Vec<String>,
 }
 
-fn class_in(word: &str, ctx: &'static str) -> &'static str {
-    class_of_word(word).unwrap_or(ctx)
-}
-
 /// A [native] line's words split into controls: named ones by the words they claim, the rest as
 /// one control for "the rest of this line". Only the words that count in `classes`.
 fn native_parts(nb: &NativeBind, classes: &[&str]) -> Vec<(String, Option<&'static super::labels::ControlDef>, Vec<String>)> {
@@ -594,7 +605,7 @@ fn native_parts(nb: &NativeBind, classes: &[&str]) -> Vec<(String, Option<&'stat
         // MAP is listed under on-foot actions but also opens the map in
         // vehicles. Follow the user's binding and keep vehicle reset visible.
         let vehicle_map = name == "MAP" && classes.contains(&"vehicle");
-        if !vehicle_map && !classes.contains(&class_in(&name, nb.ctx)) {
+        if !vehicle_map && !classes.contains(&native_class(&name, nb.ctx)) {
             continue;
         }
         let def = control_of_word(&name);
@@ -812,6 +823,24 @@ fn note_of(word: &str) -> Option<String> {
     None
 }
 
+/// F15 opens the game's radio menu and the matching layer supplies its mouse controls.
+/// Keep the two words on one editable row. Station taps and custom F15 actions stay separate.
+pub(super) fn radio_menu_pair(model: &Model, words: &[String]) -> Option<(usize, usize)> {
+    let mut layers = words.iter().enumerate().filter(|(_, w)| {
+        matches!(w.split_once("layer:"), Some(("" | "toggle:", name)) if name.eq_ignore_ascii_case("radio"))
+    });
+    let (layer, word) = layers.next()?;
+    let mut keys = words.iter().enumerate().filter(|(_, w)| {
+        matches!(w.split_once("key:"), Some(("" | "hold:" | "toggle:", key)) if key.eq_ignore_ascii_case("F15"))
+    });
+    let (key, alias) = keys.next()?;
+    if layers.next().is_some() || keys.next().is_some() || word.starts_with("toggle:") != alias.starts_with("toggle:")
+        || model.native.iter().any(|n| n.key == "F15" && !n.words.is_empty()) {
+        return None;
+    }
+    Some((layer, key))
+}
+
 /// Everything a key does in a state, one row per game action (a @group and the controller button's
 /// other actions as one row each), in file order, the state's own lines first.
 pub fn key_rows(model: &Model, slot: &Slot) -> Vec<Row> {
@@ -867,7 +896,13 @@ pub fn key_rows(model: &Model, slot: &Slot) -> Vec<Row> {
         }
         let section = c.section.clone().unwrap_or_default();
         let line = |w: &String| RowSrc::Line { section: section.clone(), inherited: c.inherited, words: vec![w.clone()] };
-        for w in &c.words {
+        let radio = radio_menu_pair(model, &c.words);
+        for (i, w) in c.words.iter().enumerate() {
+            if radio.is_some_and(|(layer, key)| i == layer || i == key) {
+                let when = tr(if w.starts_with("toggle:") { "toggle" } else { "hold" }).into();
+                push(&mut out, Row { kind: RowKind::Note(tr("Radio menu").into()), src: line(w), when, cat: Category::Vehicle });
+                continue;
+            }
             let when = timing_of(w);
             let bare = strip_timing(w);
             if let Some(k) = alias_target(w) {
@@ -1077,6 +1112,11 @@ pub fn live_view(model: &Model, state: &'static State, base_id: Option<&str>) ->
             .flat_map(|c| c.words.iter().filter_map(|w| alias_target(w))).filter(|k| is_internal_key(k))
             .flat_map(|k| model.native.iter().filter(move |n| !n.generated && n.key == k).flat_map(|n| n.words.iter().filter_map(|w| action_of(w))))
             .collect();
+        // Moving one action leaves the physical key's short/hold words unchanged.
+        if state.id == "foot" && slot.controls.iter().any(|c| c.src == Src::Section && !c.inherited && c.internal_alias) {
+            slot.hidden_interactions.extend(paired.iter().filter_map(|name| super::actions::find(name))
+                .filter(|a| control_of_word(&a.name).is_some_and(|c| c.id == "interact")).map(|a| a.index));
+        }
         if paired.is_empty() { continue; }
         for n in model.native.iter().filter(|n| !n.generated && &n.key == physical) {
             for w in &n.words {
@@ -1114,7 +1154,7 @@ pub fn slot_sig(slot: Option<&Slot>) -> String {
         // comments above that row should not mark it as a new binding.
         let id = if c.id.starts_with("n:line:") { "n:line" } else { &c.id };
         format!("{}|{}|{}", c.section.as_deref().unwrap_or("native"), id, c.words.join(" "))
-    }).collect::<Vec<_>>().join("\n")
+    }).chain(s.hidden_interactions.iter().map(|i| format!("interact|{i}"))).collect::<Vec<_>>().join("\n")
 }
 
 // ---------- warnings ----------

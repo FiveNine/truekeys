@@ -147,6 +147,57 @@ pub fn spec_at(level: f32, key: &str, both: bool, w: f32, h: f32) -> String {
     s.data
 }
 
+const COMPACT_SIDES: [(&str, &str); 2] = [("LEFT", "UP / DOWN"), ("RIGHT", "SIDEWAYS")];
+const COMPACT_SPLIT: &str = "MOVE SIDEWAYS TO SPLIT";
+
+/// The meter view caches the complete polygon string. Keep the original pictures
+/// unchanged unless the player opts into the smaller corner panel.
+pub fn picture_at(level: f32, split: Option<[f32; 2]>, key: &str, both: bool, compact: bool, w: f32, h: f32) -> String {
+    if !compact {
+        return match split {
+            Some(levels) => spec_split_at(levels, key, w, h),
+            None => spec_at(level, key, both, w, h),
+        };
+    }
+
+    let mut s = Picture::new(w, h);
+    s.left = 0.0; // Anchor to the actual canvas, including on wide screens.
+    // Keep the top inset for performance overlays.
+    let (x, y, pad) = (48.0, Y, 16.0);
+    // Keep the width stable across the shared and split states. Long key
+    // names grow the panel instead of shrinking the glyphs.
+    let label = key_label(key);
+    let hint = alloc::format!("MOUSE UP/DOWN - TAP {label}");
+    let close = alloc::format!("{label} TO CLOSE");
+    let room = 288.0f32.max(width(&hint, 16.0))
+        .max(width("PRESSURE", 17.0) + 12.0 + width(&close, 17.0));
+    let left = x + pad;
+    let right = left + room;
+    let bottom = y + if split.is_some() { 106.0 } else { 82.0 };
+    rect(&mut s, BACK, 0.86, x, y, right + pad, bottom);
+    rect(&mut s, EDGE, 1.0, x, y, x + 4.0, bottom);
+
+    if let Some(levels) = split {
+        text(&mut s, DIM, 1.0, "PRESSURE", left, y + 24.0, 17.0, Align::Left);
+        text(&mut s, DIM, 1.0, &close, right, y + 24.0, 17.0, Align::Right);
+        let each = (room - 20.0) * 0.5;
+        for (i, (name, how)) in COMPACT_SIDES.iter().enumerate() {
+            let x0 = left + i as f32 * (each + 20.0);
+            let x1 = x0 + each;
+            text(&mut s, TEXT, 1.0, name, x0, y + 54.0, 17.0, Align::Left);
+            percent(&mut s, levels[i], x1, y + 54.0, 20.0);
+            bar(&mut s, levels[i], x0, x1, y + 62.0, y + 74.0);
+            text(&mut s, DIM, 1.0, how, x0, y + 96.0, 16.0, Align::Left);
+        }
+    } else {
+        text(&mut s, TEXT, 1.0, "PRESSURE", left, y + 30.0, 21.0, Align::Left);
+        percent(&mut s, level, right, y + 30.0, 26.0);
+        bar(&mut s, level, left, right, y + 38.0, y + 50.0);
+        text(&mut s, DIM, 1.0, if both { COMPACT_SPLIT } else { &hint }, left, y + 72.0, 16.0, Align::Left);
+    }
+    s.data
+}
+
 // --- The safe drill's rings --------------------------------------------------------------------
 
 /// When the drill's rings are up: the game asked for a trigger's button while the drill is on
@@ -552,6 +603,87 @@ mod tests {
     }
 
     #[test]
+    fn pressure_panel_can_switch_without_changing_the_default_picture() {
+        for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0),
+                       (3440.0, 1440.0), (3840.0, 2160.0), (5120.0, 1440.0)] {
+            for (split, both) in [(None, false), (None, true), (Some([0.25, 0.8]), true)] {
+                let picture = |compact| picture_at(0.998, split, "RAlt", both, compact, w, h);
+                let old = match split {
+                    Some(levels) => spec_split_at(levels, "RAlt", w, h),
+                    None => spec_at(0.998, "RAlt", both, w, h),
+                };
+                assert_eq!(picture(false), old);
+                let small = picture(true);
+                assert_ne!(small, old);
+                assert_eq!(picture(true), small);
+                assert_eq!(picture(false), old);
+                let scale = f32::min(w / 1920.0, h / 1080.0);
+                let (left, right) = span(small.lines().next().unwrap());
+                assert!((left - 48.0 * scale).abs() < 0.1);
+                assert!((right - left - 320.0 * scale).abs() < 0.2);
+                let bottom = (Y + if split.is_some() { 106.0 } else { 82.0 }) * scale;
+                for line in small.lines() {
+                    let xy: Vec<f32> = line.split(',').skip(2).filter(|&v| v != "M")
+                        .map(|v| v.parse().unwrap()).collect();
+                    assert!(!xy.is_empty() && xy.len() % 2 == 0);
+                    for pt in xy.chunks_exact(2) {
+                        assert!((left - 0.1..=right + 0.1).contains(&pt[0]));
+                        assert!((Y * scale - 0.1..=bottom + 0.1).contains(&pt[1]));
+                        assert!(pt[1] > 90.0 * scale, "overlaps the top statistics strip");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn compact_key_hints_and_split_labels_fit_for_every_key() {
+        for code in 0..=crate::config::WHEEL_DOWN {
+            let key = crate::config::key_name(code);
+            if crate::config::key_code(&key) != Some(code) { continue; }
+            assert!(key_label(&key).chars().all(|c| c == ' ' || glyph(c).is_some()), "{key}");
+            let small = |split| picture_at(1.0, split, &key, false, true, 3840.0, 2160.0);
+            let single = small(None);
+            let split = small(Some([1.0, 1.0]));
+            assert!(single.len() < 40_000 && split.len() < 40_000, "{key}");
+            let (a, b) = span(single.lines().next().unwrap());
+            assert_eq!((a, b), span(split.lines().next().unwrap()));
+            let room = (b - a) / 2.0 - 32.0;
+            let label = key_label(&key);
+            assert!(room < 400.0 && width(&alloc::format!("MOUSE UP/DOWN - TAP {label}"), 16.0) <= room + 0.1, "{key}");
+            assert!(width(COMPACT_SPLIT, 16.0) <= room);
+            let close = alloc::format!("{label} TO CLOSE");
+            assert!(width(&close, 17.0) + width("PRESSURE", 17.0) + 12.0 <= room + 0.1, "{key}");
+            for (name, how) in COMPACT_SIDES {
+                let each = (room - 20.0) * 0.5;
+                assert!(width(name, 17.0) + width("100%", 20.0) + 8.0 <= each);
+                assert!(width(how, 16.0) <= each);
+            }
+        }
+    }
+
+    #[test]
+    fn compact_uses_the_same_real_percentages_and_trigger_order() {
+        let single = |v| picture_at(v, None, "", false, true, 1920.0, 1080.0);
+        assert_eq!(single(0.02), single(0.0));
+        assert_eq!(single(f32::NAN), single(1.0));
+        for (v, label) in [(0.0, "0%"), (0.998, "99%"), (1.0, "100%")] {
+            let mut digits = Picture::new(1920.0, 1080.0);
+            text(&mut digits, EDGE, 1.0, label, 352.0, Y + 30.0, 26.0, Align::Right);
+            assert_eq!(single(v).lines().nth(3).unwrap(), digits.data);
+        }
+        let pair = picture_at(0.0, Some([0.25, 0.8]), "", false, true, 1920.0, 1080.0);
+        let lines: Vec<_> = pair.lines().collect();
+        assert!(span(lines[6]).1 < span(lines[14]).0);
+        for (i, level) in [(6, 0.25), (14, 0.8)] {
+            let (a, b) = span(lines[i]);
+            let (c, d) = span(lines[i + 1]);
+            assert_eq!(a, c);
+            assert!(((d - c) / (b - a) - level).abs() < 0.001);
+        }
+    }
+
+    #[test]
     fn center_and_scale_on_the_actual_view() {
         for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0), (3840.0, 2160.0),
                        (3440.0, 1440.0), (1024.0, 768.0)] {
@@ -871,6 +1003,15 @@ mod dump {
             std::fs::write(std::format!("{p}.both"), super::spec(0.3, "LAlt", true)).unwrap();
             std::fs::write(std::format!("{p}.split"), super::spec_split([0.42, 0.71], "LAlt")).unwrap();
             std::fs::write(std::format!("{p}.full"), super::spec_split([1.0, 0.0], "LAlt")).unwrap();
+            for (name, split, key, both) in [
+                ("compact", None, "LAlt", false),
+                ("compact.both", None, "LAlt", true),
+                ("compact.split", Some([0.42, 0.71]), "LAlt", true),
+                ("compact.long", Some([0.998, 1.0]), "NumDecimal", false),
+            ] {
+                let spec = super::picture_at(0.64, split, key, both, true, 1920.0, 1080.0);
+                std::fs::write(std::format!("{p}.{name}"), spec).unwrap();
+            }
         }
     }
 }

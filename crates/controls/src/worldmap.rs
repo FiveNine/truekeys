@@ -196,6 +196,174 @@ pub fn exp(x: f32) -> f32 {
     e
 }
 
+/// Ordered mouse messages from the foreground map. Reject duplicate or
+/// reversed edges, invalid positions and changes in message size within a pair.
+#[derive(Clone, Copy)]
+pub enum MapButtons {
+    Off,
+    Idle,
+    Down([i32; 2], [i32; 2]),
+    Pair([i32; 2], [i32; 2], [i32; 2]),
+    Mixed,
+}
+
+impl MapButtons {
+    pub fn edge(&mut self, up: bool, pos: isize, size: Option<[i32; 2]>) {
+        let [x, y] = [pos as i16 as i32, (pos >> 16) as i16 as i32];
+        let size = size.filter(|&[w, h]| (0..w).contains(&x) && (0..h).contains(&y));
+        *self = match (*self, up, size) {
+            (Self::Off, _, _) => Self::Off,
+            (Self::Idle, false, Some(s)) => Self::Down([x, y], s),
+            (Self::Down(a, s), true, Some(t)) if s == t => Self::Pair(a, [x, y], s),
+            _ => Self::Mixed,
+        };
+    }
+
+    pub fn sample(&mut self, active: bool, held: bool) -> Self {
+        if !active {
+            *self = Self::Off;
+        }
+        let result = *self;
+        if active && (!held || !matches!(result, Self::Down(..) | Self::Mixed)) {
+            *self = Self::Idle;
+        }
+        result
+    }
+
+    fn confirms(self, from: (f32, f32), to: (f32, f32), released: bool) -> bool {
+        // Both the Windows cursor and the scaled message coordinates round to pixels.
+        let at = |(x, y): (f32, f32), p: [i32; 2], [w, h]: [i32; 2]| {
+            (x * w as f32 - p[0] as f32).abs() <= 2.0 && (y * h as f32 - p[1] as f32).abs() <= 2.0
+        };
+        match self {
+            Self::Pair(a, b, size) => a != b && at(from, a, size) && at(to, b, size),
+            // The game can release before the window reports button up. The
+            // press must identify the start unambiguously, even after rounding.
+            Self::Down(a, size) => released && at(from, a, size) && !at(to, a, size),
+            _ => false,
+        }
+    }
+}
+
+/// A remote desktop can move the Windows cursor without sending any relative counts.
+/// Use just one source per frame. A newly visible cursor sets a baseline, not a drag.
+#[derive(Default)]
+pub struct MapPointer {
+    absolute: Option<(i32, (f32, f32))>,
+    fast_from: Option<(f32, f32)>,
+    client: Option<(f32, f32)>,
+    down: bool,
+    moved: f32,
+    pub dragging: bool,
+}
+
+impl MapPointer {
+    /// Some hosts hide the Windows cursor on the map, even with an absolute mouse.
+    /// Only follow it on a fresh absolute event. A host recenter is not mouse motion.
+    pub fn sample_client(&mut self, down: bool, point: Option<(f32, f32, bool)>, sequence: i32, relative: bool,
+                         clip: impl FnOnce() -> Option<[i32; 4]>) -> Option<(f32, f32)> {
+        let previous = self.absolute.take();
+        let start = self.fast_from.take();
+        let (x, y, visible) = point?;
+        if visible {
+            if clip().is_some_and(crate::confine::pinned) {
+                return None;
+            }
+        } else {
+            if relative {
+                return None;
+            }
+            let (last, from) = previous.unwrap_or((sequence, (x, y)));
+            if last == sequence {
+                if self.down && start.is_some() && from == (x, y)
+                    && (down || clip().is_some_and(|r| !crate::confine::pinned(r)))
+                {
+                    self.fast_from = start;
+                }
+                // A quick move before the button went down must not count towards a drag.
+                self.absolute = Some((sequence, if down && !self.down { (x, y) } else { from }));
+                return None;
+            }
+            if crate::confine::pinned(clip()?) {
+                return None;
+            }
+            if down && !self.down && from != (x, y) {
+                self.fast_from = Some(from);
+            } else if self.down && from == (x, y) {
+                // A fresh absolute event can repeat the same endpoint. It
+                // does not invalidate the pending press or prove a drag.
+                self.fast_from = start;
+            }
+            self.client = Some(from);
+        }
+        self.absolute = Some((sequence, (x, y)));
+        Some((x, y))
+    }
+
+    /// A press and its first move may share a sample. If only the press
+    /// message has arrived, require the same endpoint through game release.
+    pub fn map_button(&mut self, down: bool, mut client: Option<(f32, f32)>, edges: MapButtons, slop: i32) -> bool {
+        if let (Some(from), Some((_, to))) = (self.fast_from, self.absolute) {
+            if (down || self.down) && edges.confirms(from, to, self.down && !down) {
+                self.down = true;
+                self.client = Some(from);
+                client = Some(to);
+            }
+        }
+        // A later press cannot supply evidence for an earlier, rejected pair.
+        if !down || !matches!(edges, MapButtons::Idle | MapButtons::Down(..)) {
+            self.fast_from = None;
+        }
+        self.button(down, client, slop)
+    }
+
+    fn track(&mut self, dx: f32, dy: f32, slop: i32) {
+        if self.down && !self.dragging {
+            self.moved += dx.abs() + dy.abs();
+            // Subtracting rounded client coordinates can put an exact boundary
+            // a fraction of a pixel above the configured click distance. Allow
+            // one normalized f32 step per axis. A zero threshold stays exact.
+            let rounding = if slop == 0 { 0.0 } else { f32::EPSILON * (1920.0 + 1080.0) };
+            self.dragging = self.moved > slop as f32 + rounding;
+        }
+    }
+
+    /// Include the release position before deciding whether a press was a click.
+    pub fn button(&mut self, down: bool, client: Option<(f32, f32)>, slop: i32) -> bool {
+        let previous = core::mem::replace(&mut self.client, client);
+        if let (Some((a, b)), Some((x, y))) = (previous, client) {
+            if (a, b) != (x, y) {
+                self.track((x - a) * 1920.0, (y - b) * 1080.0, slop);
+                let drag = self.down && self.dragging;
+                if drag {
+                    // The first move may already cross the threshold. Start at the previous
+                    // client position, not the centre the game uses when the map opens.
+                    cursor_to(a, b, false);
+                }
+                cursor_to(x, y, drag);
+            }
+        }
+        let click = self.down && !down && !self.dragging;
+        if !down {
+            self.moved = 0.0;
+            self.dragging = false;
+        }
+        self.down = down;
+        click
+    }
+
+    /// Without a client sample, use counts and the configured pointer speed.
+    pub fn relative(&mut self, counts: (i32, i32), speed: f32, slop: i32) {
+        if self.client.is_some() || counts == (0, 0) {
+            return;
+        }
+        let (x, y) = (counts.0 as f32, counts.1 as f32);
+        self.track(x, y, slop);
+        let (dx, dy) = (x * speed / 1920.0, y * speed / 1080.0);
+        if self.down && self.dragging { drag_cursor(dx, dy) } else { move_cursor(dx, dy) }
+    }
+}
+
 /// Moves the mouse's cursor on the map by a share of the screen (+x right, +y down).
 pub fn move_cursor(dx: f32, dy: f32) {
     if !dx.is_finite() || !dy.is_finite() {
@@ -518,9 +686,287 @@ mod tests {
         assert_eq!(held, [87, 65, 1]);
     }
 
-    // The only test that touches the cursor's statics (tests run in parallel).
+    // Tests of the cursor share the queued drag and the current position.
+    static CURSOR_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn absolute_map_motion_uses_one_source_and_can_finish_on_release() {
+        let _guard = CURSOR_TEST.lock().unwrap();
+        let mut p = super::MapPointer::default();
+        let x = |v| Some((v, 0.5));
+        for release in [false, true] {
+            super::clear();
+            p.button(false, x(0.25), 30);
+            p.button(true, x(0.25), 30);
+            p.relative((100, 100), 1.0, 30);
+            assert!(!p.dragging && super::cursor().is_none(), "ignore simultaneous raw input");
+            assert!(!p.button(!release, x(0.5), 30), "absolute-only drag is not a waypoint");
+            assert_eq!(super::DRAG_ON.load(super::Ordering::Acquire), 1);
+            assert_eq!(f32::from_bits(super::DRAG_FROM_X.load(super::Ordering::Acquire)), 0.25);
+            assert_eq!(f32::from_bits(super::DRAG_TO_X.load(super::Ordering::Acquire)), 0.5);
+            assert!(!p.button(false, x(0.5), 30));
+            p = super::MapPointer::default();
+        }
+        super::clear();
+        p.button(true, x(0.5), 30);
+        p.button(true, x(0.505), 30);
+        assert!(p.button(false, x(0.510), 30), "a little movement is still a click");
+        p.button(true, None, 30);
+        p.relative((48, 0), 2.0, 30);
+        assert!(p.dragging);
+        let at = super::cursor().unwrap().0[0];
+        assert!((at - 0.560).abs() < 1e-5, "hidden cursor uses configured speed");
+        p.button(true, x(0.2), 30);
+        assert_eq!(super::cursor().unwrap().0[0], at, "first absolute sample is a new baseline");
+        assert!(!p.button(false, x(0.2), 30));
+        super::clear();
+    }
+
+    #[test]
+    fn hidden_absolute_motion_drags_on_release_and_preserves_a_click() {
+        let _guard = CURSOR_TEST.lock().unwrap();
+        super::clear();
+        let mut p = super::MapPointer::default();
+        let mut sample = |seq, down, x| {
+            let point = p.sample_client(down, Some((x, 0.414, false)), seq, false, || Some([0, 0, 1920, 1080]));
+            p.button(down, point, 30)
+        };
+        sample(7, false, 0.5);
+        sample(8, false, 0.817);
+        sample(8, true, 0.817);
+        assert!(!sample(9, false, 0.606));
+        assert_eq!(super::DRAG_ON.swap(0, super::Ordering::Acquire), 1);
+        let x = |slot: &super::AtomicU32| f32::from_bits(slot.load(super::Ordering::Acquire));
+        assert!((x(&super::DRAG_FROM_X) - 0.817).abs() < 1e-5);
+        assert!((x(&super::DRAG_TO_X) - 0.606).abs() < 1e-5);
+        sample(10, true, 0.348);
+        assert!(sample(10, false, 0.348));
+        assert_eq!(super::DRAG_ON.load(super::Ordering::Acquire), 0);
+        super::clear();
+    }
+
+    #[test]
+    fn quick_drag_needs_matching_down_and_up_in_message_units() {
+        use super::{MapButtons, MapPointer, Ordering::Acquire, DRAG_FROM_X, DRAG_ON, DRAG_TO_X};
+        let _guard = CURSOR_TEST.lock().unwrap();
+        // The first sample with the button down already sees the end of the move.
+        // The two window messages can arrive in one step or straddle two steps.
+        for (a, b, w, h, x, y, single, drag) in [
+            (0.448, 0.632, 1264, 681, 566, 800, false, true),
+            (0.764, 0.553, 1264, 681, 966, 700, true, true),
+            (0.25, 0.50, 1920, 1080, 480, 960, true, true),
+            (0.25, 0.50, 1920, 1080, 960, 960, false, false), // moved before down
+            (0.25, 0.50, 1920, 1080, 480, 480, true, false), // moved after up
+            (0.25, 0.50, 1920, 1080, 480, 720, true, false), // different endpoint
+            (0.25, 0.26, 1920, 1080, 480, 499, false, false), // under the threshold
+        ] {
+            super::clear();
+            let mut p = MapPointer::default();
+            let mut m = MapButtons::Idle;
+            let mut step = |down, seq, x, edges| {
+                let sample = p.sample_client(down, Some((x, 0.5, false)), seq, false, || Some([0, 0, 1920, 1080]));
+                p.map_button(down, sample, edges, 30)
+            };
+            let at = |x: i32| ((h / 2) << 16 | x) as isize;
+            step(false, 4, a, m.sample(true, false));
+            m.edge(false, at(x), Some([w, h]));
+            if single { m.edge(true, at(y), Some([w, h])); }
+            assert!(!step(true, 5, b, m.sample(true, true)));
+            if !single { m.edge(true, at(y), Some([w, h])); }
+            assert_eq!(step(false, 5, b, m.sample(true, false)), !drag);
+            assert_eq!(DRAG_ON.load(Acquire) != 0, drag);
+            if drag {
+                assert!((f32::from_bits(DRAG_FROM_X.load(Acquire)) - a).abs() < 1e-5);
+                assert!((f32::from_bits(DRAG_TO_X.load(Acquire)) - b).abs() < 1e-5);
+            }
+        }
+        super::clear();
+    }
+
+    #[test]
+    fn repeated_absolute_endpoint_keeps_the_first_confirmed_move() {
+        use super::{MapButtons, MapPointer, Ordering::Acquire, DRAG_ON};
+        let _guard = CURSOR_TEST.lock().unwrap();
+        for press in [Some(25), None, Some(75)] {
+            super::clear();
+            let mut p = MapPointer::default();
+            let mut m = MapButtons::Idle;
+            let mut step = |down, seq, x, edges| {
+                let sample = p.sample_client(down, Some((x, 0.5, false)), seq, false, || Some([0, 0, 100, 100]));
+                p.map_button(down, sample, edges, 30)
+            };
+            assert!(!step(false, 1, 0.25, m.sample(true, false)));
+            if let Some(x) = press {
+                m.edge(false, (50 << 16) | x, Some([100, 100]));
+            }
+            for sequence in [2, 3] {
+                assert!(!step(true, sequence, 0.75, m.sample(true, true)));
+                assert_eq!(DRAG_ON.load(Acquire), 0);
+            }
+            m.edge(true, (50 << 16) | 75, Some([100, 100]));
+            assert_eq!(step(false, 4, 0.75, m.sample(true, false)), press != Some(25));
+            assert_eq!(DRAG_ON.swap(0, Acquire) != 0, press == Some(25));
+        }
+        super::clear();
+    }
+
+    #[test]
+    fn quick_drag_can_finish_before_the_window_reports_button_up() {
+        use super::{MapButtons, MapPointer, Ordering::Acquire, DRAG_ON};
+        let _guard = CURSOR_TEST.lock().unwrap();
+        let size = Some([1264, 681]);
+        let pos = |x| ((463 << 16) | x) as isize;
+        for (from, to, press, late, drag) in [
+            (0.553, 0.764, 700, false, true),
+            (0.764, 0.553, 966, true, true), // even the down message arrived on release
+            (0.553, 0.764, 966, false, false), // moved before the press
+            (0.553, 0.764, 800, true, false), // neither endpoint
+            (0.553, 0.560, 700, false, false), // under slop
+            (0.553, 0.553, 700, true, false),
+        ] {
+            super::clear();
+            let mut p = MapPointer::default();
+            let mut m = MapButtons::Idle;
+            let mut step = |down, seq, x, edges| {
+                let sample = p.sample_client(down, Some((x, 0.679, false)), seq, false, || Some([0, 0, 1896, 1021]));
+                p.map_button(down, sample, edges, 30)
+            };
+            assert!(!step(false, 7, from, m.sample(true, false)));
+            if !late { m.edge(false, pos(press), size); }
+            assert!(!step(true, 8, to, m.sample(true, true)));
+            assert_eq!(DRAG_ON.load(Acquire), 0);
+            if late { m.edge(false, pos(press), size); }
+            assert_eq!(step(false, 8, to, m.sample(true, false)), !drag);
+            assert_eq!(DRAG_ON.swap(0, Acquire) != 0, drag);
+            m.edge(true, pos((to * 1264.) as i32), size);
+            assert!(!step(false, 8, to, m.sample(true, false)));
+            assert_eq!(DRAG_ON.load(Acquire), 0);
+        }
+        super::clear();
+    }
+
+    #[test]
+    fn another_press_cannot_revive_a_rejected_pair() {
+        use super::{MapButtons, MapPointer, Ordering::Acquire, DRAG_ON};
+        let _guard = CURSOR_TEST.lock().unwrap();
+        super::clear();
+        let mut p = MapPointer::default();
+        let mut m = MapButtons::Idle;
+        let mut step = |down, seq, x, edges| {
+            let sample = p.sample_client(down, Some((x, 0.5, false)), seq, false, || Some([0, 0, 100, 100]));
+            p.map_button(down, sample, edges, 30)
+        };
+        step(false, 1, 0.25, m.sample(true, false));
+        for up in [false, true] {
+            m.edge(up, (50 << 16) | 75, Some([100, 100]));
+        }
+        assert!(!step(true, 2, 0.75, m.sample(true, true)));
+        m.edge(false, (50 << 16) | 25, Some([100, 100]));
+        assert!(step(false, 2, 0.75, m.sample(true, false)));
+        assert_eq!(DRAG_ON.load(Acquire), 0);
+        super::clear();
+    }
+
+    #[test]
+    fn quick_drag_rejects_missing_presses_reversed_or_interrupted_messages() {
+        use super::MapButtons;
+        let size = Some([100, 100]);
+        let (down, up) = ((50 << 16) | 25, (50 << 16) | 75);
+        for mut m in [MapButtons::Off, MapButtons::Idle] {
+            m.edge(false, down, size);
+            assert!(!m.sample(true, true).confirms((0.25, 0.5), (0.75, 0.5), false));
+            m.sample(false, false);
+            m.edge(true, up, size);
+            assert!(!m.sample(true, false).confirms((0.25, 0.5), (0.75, 0.5), true));
+        }
+        for (first, pos, end_size) in [(true, down, size), (false, -1, size), (false, down, None), (false, down, Some([120, 100]))] {
+            let mut m = MapButtons::Idle;
+            m.edge(first, pos, size);
+            m.edge(true, up, end_size);
+            assert!(!m.sample(true, false).confirms((0.25, 0.5), (0.75, 0.5), true));
+        }
+    }
+
+    #[test]
+    fn quick_drag_needs_new_absolute_motion_and_an_uninterrupted_release() {
+        use super::MapButtons;
+        let _guard = CURSOR_TEST.lock().unwrap();
+        let pair = MapButtons::Pair([25, 50], [75, 50], [100, 100]);
+        let free = Some([0, 0, 100, 100]);
+        for (seq, raw, position, release_clip) in [
+            (1, false, 0.75, free), // recenter without an absolute event
+            (2, true, 0.75, free),
+            (2, false, 0.5, free), // recentered before release
+            (2, false, 0.75, None),
+            (2, false, 0.75, Some([75, 50, 76, 51])),
+        ] {
+            super::clear();
+            let mut p = super::MapPointer::default();
+            let mut step = |held, x, seq, raw, clip, edges| {
+                let at = p.sample_client(held, Some((x, 0.5, false)), seq, raw, || clip);
+                p.map_button(held, at, edges, 30)
+            };
+            step(false, 0.25, 1, false, free, MapButtons::Idle);
+            step(true, 0.75, seq, raw, free, MapButtons::Idle);
+            assert!(step(false, position, seq, false, release_clip, pair));
+            assert_eq!(super::DRAG_ON.load(super::Ordering::Acquire), 0);
+        }
+        super::clear();
+    }
+
+    #[test]
+    fn hidden_cursor_ignores_recentering_pins_and_relative_motion() {
+        let _guard = CURSOR_TEST.lock().unwrap();
+        super::clear();
+        let mut p = super::MapPointer::default();
+        let mut sample = |x, seq, raw, clip| {
+            let point = p.sample_client(false, Some((x, 0.5, false)), seq, raw, || clip);
+            assert!(point.is_none());
+            p.button(false, point, 30);
+        };
+        sample(0.25, 1, false, None);
+        sample(0.5, 1, false, None);
+        sample(0.6, 2, false, Some([100, 20, 101, 21]));
+        sample(0.7, 3, false, None);
+        sample(0.8, 4, false, None);
+        sample(0.9, 5, true, Some([0, 0, 1920, 1080]));
+        assert!(super::cursor().is_none());
+        p.relative((48, 0), 2.0, 30);
+        assert!((super::cursor().unwrap().0[0] - 0.55).abs() < 1e-5);
+        super::clear();
+    }
+
+    #[test]
+    fn a_scaled_client_pixel_exactly_at_the_click_threshold_is_still_a_click() {
+        let _guard = CURSOR_TEST.lock().unwrap();
+        super::clear();
+        for width in [1280, 1920, 2560, 3840] {
+            for (extent, units) in [(width, 1920), (width * 9 / 16, 1080)] {
+                let limit = 30 * extent / units;
+                let point = |n: i32| {
+                    let v = n as f32 / extent as f32;
+                    if units == 1920 { Some((v, 0.5)) } else { Some((0.5, v)) }
+                };
+                for distance in [limit - 1, limit, limit + 1] {
+                    for i in 0..extent - distance {
+                        for (a, b) in [(i, i + distance), (i + distance, i)] {
+                            let mut p = super::MapPointer::default();
+                            assert!(!p.button(true, point(a), 30));
+                            assert_eq!(p.button(false, point(b), 30), distance <= limit);
+                        }
+                    }
+                }
+            }
+        }
+        let mut p = super::MapPointer::default();
+        p.button(true, Some((0.0, 0.0)), 0);
+        assert!(!p.button(false, Some((f32::EPSILON, 0.0)), 0));
+        super::clear();
+    }
+
     #[test]
     fn picking_a_place_gives_the_map_its_centred_cursor_back() {
+        let _guard = CURSOR_TEST.lock().unwrap();
         let on = || super::cursor().map(|c| (c.0[0], c.0[1]));
         super::reset_cursor();
         assert!(on().is_none(), "centred until the mouse moves");

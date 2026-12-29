@@ -150,6 +150,20 @@ struct State {
 }
 
 impl State {
+    /// Keep the first map marker as a diagnostic sample. Individual BLIP names
+    /// are not controls and can crowd input prompts out of the shared log.
+    fn remember_token(&mut self, token: &str) -> bool {
+        if !(self.cfg.log || self.cfg.log_reads) || self.logged_tokens.len() >= 300 {
+            return false;
+        }
+        let key = if token.trim_start_matches('~').starts_with("BLIP_") { "BLIP_*" } else { token };
+        if self.logged_tokens.iter().any(|t| t == key) {
+            return false;
+        }
+        self.logged_tokens.push(String::from(key));
+        true
+    }
+
     fn keycap(&self, key: u16) -> Option<u32> {
         icons::keycap(&self.cfg, &self.keycaps, key)
     }
@@ -496,13 +510,16 @@ fn token_action(text: &str) -> Option<String> {
 
 /// Logs a token the runtime has no keycap rule for, once (`site`: which hook saw it; `found`: what
 /// the game itself found).
-fn log_unknown(token: &str, site: &str, found: impl core::fmt::Display) {
+fn log_unknown(token: &str, site: &str, found: impl FnOnce() -> String) {
     let Some(mut guard) = STATE.try_lock() else { return };
     let Some(st) = guard.as_mut() else { return };
-    if st.logged_tokens.len() < 300 && !st.logged_tokens.iter().any(|t| t == token) {
-        st.logged_tokens.push(String::from(token));
-        log::line(format_args!("keycaps: token {token} ({site}): no keycap rule; the game found {found}"));
+    if !st.remember_token(token) {
+        return;
     }
+    // File and debugger output can block. Release the shared state first.
+    drop(guard);
+    let found = found();
+    log::line(format_args!("keycaps: token {token} ({site}): no keycap rule; the game found {found}"));
 }
 
 fn atm_amount_icons() -> Option<[u32; 2]> {
@@ -576,8 +593,7 @@ fn combined_icon(st: &mut State, token: &str) -> Option<u32> {
     keys.dedup();
     let (left, right) = (crate::config::key_code("Mouse1")?, crate::config::key_code("Mouse2")?);
     let icon = (keys.len() == 2 && keys.contains(&left) && keys.contains(&right)).then_some(BOTH_BUTTONS_ICON)?;
-    if st.logged_tokens.len() < 300 && !st.logged_tokens.iter().any(|t| t == token) {
-        st.logged_tokens.push(String::from(token));
+    if st.remember_token(token) {
         log::line(format_args!("keycaps: token {token} in {} -> both mouse buttons, icon {icon}", st.state));
     }
     Some(icon)
@@ -729,8 +745,7 @@ fn keycap_for(st: &mut State, action: &str, token: &str) -> Option<u32> {
         st.caps.clear();
     }
     st.caps.insert((String::from(action), state), cap);
-    if st.logged_tokens.len() < 300 && !st.logged_tokens.iter().any(|t| t == token) {
-        st.logged_tokens.push(String::from(token));
+    if st.remember_token(token) {
         let shown = key.map(crate::config::key_name).unwrap_or_else(|| String::from("-"));
         log::line(format_args!("keycaps: token {token} ({action}) in {state} -> key {shown}, icon {cap:?}"));
     }
@@ -763,12 +778,14 @@ unsafe fn icon_resolve_keys(this: usize, token: *const u8, list: *mut u32) -> u8
                 list.write(id);
                 list.cast::<u8>().add(0x18).cast::<u32>().write(1);
                 list.cast::<u8>().add(0x1C).cast::<u32>().write(5);
-                log_unknown(&text, "resolver", alloc::format!("{r}; given group icon {id}"));
+                log_unknown(&text, "resolver", || alloc::format!("{r}; given group icon {id}"));
                 return 1;
             }
         }
-        let ids: Vec<u32> = (0..count).map(|i| list.add(i).read()).collect();
-        log_unknown(&text, "resolver", alloc::format!("{r}, icons {ids:?}"));
+        log_unknown(&text, "resolver", || {
+            let ids: Vec<u32> = (0..count).map(|i| list.add(i).read()).collect();
+            alloc::format!("{r}, icons {ids:?}")
+        });
         return r;
     };
     if icons::is_script_trigger(&action) {
@@ -1032,10 +1049,10 @@ unsafe fn icon_source_keys(this: usize, name: *const u8, len: usize, list: *mut 
             list.write(id);
             list.cast::<u8>().add(0x18).cast::<u32>().write(1);
             list.cast::<u8>().add(0x1C).cast::<u32>().write(5);
-            log_unknown(&text, "icon source", alloc::format!("{n} icons; given group icon {id}"));
+            log_unknown(&text, "icon source", || alloc::format!("{n} icons; given group icon {id}"));
             return 1;
         }
-        log_unknown(&text, "icon source", alloc::format!("{n} icons"));
+        log_unknown(&text, "icon source", || alloc::format!("{n} icons"));
         return n;
     };
     let cap = {
@@ -1225,6 +1242,30 @@ unsafe extern "system" fn hint_pre_update(w: usize, b: usize) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn map_markers_leave_room_for_input_diagnostics_after_logging_is_enabled() {
+        let mut st = State {
+            cfg: Config::default(), state: "menu", on_map: true, keycaps: Vec::new(), ini_stamp: 1,
+            url: None, map: Vec::new(), logged_states: Vec::new(), caps: Default::default(), logged_tokens: Vec::new(),
+        };
+        assert!(!st.remember_token("~BLIP_A~"));
+        assert!(!st.remember_token("~INPUT_JUMP~"));
+        assert!(st.logged_tokens.is_empty());
+
+        st.cfg.log = true;
+        assert!(st.remember_token("~BLIP_A~"));
+        for i in 0..400 {
+            assert!(!st.remember_token(&alloc::format!("~BLIP_{i}~")));
+        }
+        assert!(st.remember_token("~INPUT_JUMP~"));
+        assert!(!st.remember_token("~INPUT_JUMP~"));
+        st.cfg.log = false;
+        st.cfg.log_reads = true;
+        assert!(st.remember_token("~INPUT_BLIP_A~"));
+        assert!(st.remember_token("~INPUT_BLIP_B~"));
+        assert_eq!(st.logged_tokens.len(), 4);
+    }
 
     #[test]
     fn pengvin_yz_prompts_follow_the_host_and_reload_without_rebinding() {

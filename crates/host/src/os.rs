@@ -236,6 +236,19 @@ pub fn cursor_pos() -> Option<[i32; 2]> {
     (ok != 0).then_some(p)
 }
 
+/// The client size in the window procedure's own units, for coordinates in a mouse
+/// message. Switching to physical pixels here would mix units on a scaled monitor.
+pub fn message_client_size(hwnd: Hwnd) -> Option<[i32; 2]> {
+    let f = GET_CLIENT_RECT.get();
+    if f == 0 || hwnd.is_null() {
+        return None;
+    }
+    let mut r = [0i32; 4];
+    // SAFETY: GetClientRect's documented signature, into our own structure.
+    let ok = unsafe { core::mem::transmute::<usize, extern "system" fn(Hwnd, *mut i32) -> i32>(f)(hwnd, r.as_mut_ptr()) };
+    (ok != 0 && r[2] > 0 && r[3] > 0).then_some([r[2], r[3]])
+}
+
 /// `hwnd`'s client area on the screen: left, top, right, bottom. None when it has none (minimised).
 pub fn client_on_screen(hwnd: Hwnd) -> Option<[i32; 4]> {
     let (rect, c2s) = (GET_CLIENT_RECT.get(), CLIENT_TO_SCREEN.get());

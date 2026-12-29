@@ -102,7 +102,7 @@ index	name	label	category	context	purpose	source	control
 0x069	DIVE	Dive	move	any	Dives under water while swimming.	ini	mapped
 0x06a	DROP_WEAPON	Drop weapon	combat	any			mapped
 0x06b	DROP_AMMO	Drop ammo	action	any			mapped
-0x06c	WEAPON_SUB_ACTION	Weapon submarine action	combat	any			mapped
+0x06c	WEAPON_SUB_ACTION	Weapon secondary action	combat	any			mapped
 0x06d	QUICK_THROW	Quick throw	combat	any	Throws the equipped throwable.	ini	unmapped
 0x06e	QUICK_THROW_AIM	Quick throw aim	combat	any	Aims a quick throw (RB).	ini	mapped
 0x06f	THROW_CANCEL	Throw cancel	combat	any			mapped
