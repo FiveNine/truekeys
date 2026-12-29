@@ -2577,7 +2577,8 @@ mod game {
             });
         }
         k.phone_browsed = phone_here;
-        // The wheel scrolls the page when the open app reads a right stick (phone_scroll.rs).
+        let phone_menu = phone_here.then(|| k.cfg.chain("menu", false));
+        // A selectable inbox also reads the page axis (phone_scroll.rs).
         let phone_scrolls = if phone_here {
             k.phone_scroll.step(now, hooks::learn::read_within)
         } else {
@@ -2585,11 +2586,21 @@ mod game {
             false
         };
         if phone_scrolls != k.phone_scrolling {
+            // One held notch must not both scroll the old page and step the new
+            // selection. Leave unrelated custom shortcuts alone.
+            if phone_was && wheel_pending && k.cfg.mouse.phone_scroll_strength > 0.0
+                && phone_menu.as_deref().is_some_and(|menu| {
+                    [config::WHEEL_UP, config::WHEEL_DOWN].into_iter().any(|code|
+                        held.contains(&code) && crate::phone_scroll::direction(&k.cfg, menu, code).is_some())
+                })
+            {
+                crate::discard_old_wheel(wheel, &mut held, &mut k.wheel_queue, &mut k.wheel_until, &mut k.wheel_next);
+            }
             k.phone_scrolling = phone_scrolls;
             let l = if phone_scrolls {
                 alloc::format!("PHONE the page scrolls with {}: the wheel scrolls it", k.phone_scroll.line(now))
             } else {
-                String::from("PHONE no page scroll read: the wheel steps up / down")
+                String::from("PHONE wheel uses menu bindings")
             };
             k.log.line(&l);
         }
@@ -2702,7 +2713,6 @@ mod game {
                 0x01 | 0x02 | 0x0D | 0x20 | 0x25..=0x28 | 0xA2 | config::WHEEL_UP | config::WHEEL_DOWN));
             k.phone_navigation.update(now, dx, dy, phone_sensitivity, !phone_was || other_input)
         });
-        let phone_menu = phone_here.then(|| k.cfg.chain("menu", false));
         // Reuse only the phone menu's mouse controls. Their gameplay bindings would fire
         // or change weapons behind the phone.
         let phone_mouse = |code| matches!(code, 0x01 | 0x02 | config::WHEEL_UP | config::WHEEL_DOWN);
