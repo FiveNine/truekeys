@@ -50,6 +50,7 @@ pub(super) fn text(en: &str) -> &str {
         "Added to your app menu. Restart truekeys to see its icon in the taskbar." => "Adicionado ao menu de aplicativos. Reinicie o truekeys para ver o ícone na barra de tarefas.",
         "Adds a second file and switches PengVIn's own keyboard and mouse mode off in its config.toml." => "Adiciona um segundo arquivo e desativa o teclado e o mouse do PengVIn no config.toml.",
         "Aim" => "Mirar",
+        "Tool aim" => "Mira de ferramentas",
         "Aim layer" => "Camada de mira",
         "Aiming" => "Mirando",
         "Aims down the sight (L3 while aiming)." => "Usa a mira da arma (L3 ao mirar).",
@@ -181,6 +182,7 @@ pub(super) fn text(en: &str) -> &str {
         "Groups" => "Grupos",
         "Handbrake." => "Aciona o freio de mão.",
         "Held longer than this counts as a hold." => "Tempo para reconhecer um toque longo.",
+        "Hold together with aim to steer a scripted tool using look input. Use a free key or leave blank to disable." => "Ao mirar a pé, segure também esta tecla para apontar a ferramenta com o mouse. Escolha uma tecla livre ou deixe em branco para desativar.",
         "Held on foot, the Aiming keys come in front of the on-foot ones. Aiming itself is the game's AIM action (on right mouse by default)." => "A pé, segure para dar prioridade às teclas de mira. O jogo usa a ação AIM para mirar, por padrão com o botão direito do mouse.",
         "Helicopter" => "Helicóptero",
         "Hide" => "Ocultar",
@@ -724,6 +726,7 @@ pub(super) fn text(en: &str) -> &str {
 // Keep the English format arguments explicit. The UI can add a new diagnostic
 // before it has a translation, in which case it stays readable in English.
 macro_rules! pt_format {
+    ("Tool aim cannot use {key}. Choose a free keyboard key or mouse button.") => { "A mira de ferramentas não aceita {key}. Escolha uma tecla ou um botão do mouse livre." };
     ("Couldn't read the waiting bindings ({e}).") => { "Falha ao ler as atribuições pendentes ({e})." };
     ("Couldn't restore the previous bindings ({e}).") => { "Não foi possível restaurar as atribuições anteriores ({e})." };
     ("Couldn't save the waiting bindings ({e}).") => { "Falha ao salvar as atribuições pendentes ({e})." };

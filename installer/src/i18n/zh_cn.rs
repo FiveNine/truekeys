@@ -39,6 +39,7 @@ pub(super) fn text(en: &str) -> &str {
         "Add" => "添加",
         "Added to your app menu. Restart truekeys to see its icon in the taskbar." => "已添加至应用菜单。重启 truekeys 即可在任务栏看到新图标。",
         "Adds a second file and switches PengVIn's own keyboard and mouse mode off in its config.toml." => "添加第二个文件，并在 config.toml 中关闭 PengVIn 自带的键鼠模式。",
+        "Tool aim" => "工具瞄准",
         "Aim layer" => "瞄准键位层",
         "Aiming" => "瞄准",
         "Use the numpad" => "使用小键盘",
@@ -119,6 +120,7 @@ pub(super) fn text(en: &str) -> &str {
         "Go to Install" => "前往安装",
         "Groups" => "动作组",
         "Held longer than this counts as a hold." => "按键时长超过此值视为长按。",
+        "Hold together with aim to steer a scripted tool using look input. Use a free key or leave blank to disable." => "步行瞄准时同时按住此键，用鼠标调整工具方向。请选择空闲按键，留空可禁用。",
         "Held on foot, the Aiming keys come in front of the on-foot ones. Aiming itself is the game's AIM action (on right mouse by default)." => "步行时按住，优先启用瞄准键位。实际瞄准仍由游戏的 AIM 动作执行（默认鼠标右键）。",
         "Helicopter" => "直升机",
         "Hide" => "收起",
@@ -432,6 +434,7 @@ pub(super) fn text(en: &str) -> &str {
 
 // Format strings are literals, so rustc checks both languages with the same argument types.
 macro_rules! zh_format {
+    ("Tool aim cannot use {key}. Choose a free keyboard key or mouse button.") => { "“工具瞄准”无法使用 {key}。请选择空闲的键盘按键或鼠标按钮。" };
     ("Couldn't read the waiting bindings ({e}).") => { "无法读取待写入的键位（{e}）。" };
     ("Couldn't restore the previous bindings ({e}).") => { "无法还原之前的键位（{e}）。" };
     ("Couldn't save the waiting bindings ({e}).") => { "无法保存待写入的键位（{e}）。" };

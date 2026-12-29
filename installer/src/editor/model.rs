@@ -325,6 +325,21 @@ fn native_heading(text: &str) -> Option<&'static str> {
     (after.starts_with(',') || after.starts_with(" and")).then_some("menu")
 }
 
+/// Keep only the aliases and layers that can reserve a modifier. Groups
+/// see earlier definitions in file order, and the first definition wins.
+fn tool_references<'a>(words: &'a [String], groups: &BTreeMap<String, BTreeSet<&'a str>>, out: &mut BTreeSet<&'a str>) {
+    for word in words {
+        let w = strip_timing(word);
+        if let Some(g) = w.strip_prefix('@') {
+            if let Some(refs) = groups.get(&g.to_ascii_uppercase()) {
+                out.extend(refs);
+            }
+        } else if w.starts_with("key:") || word.strip_prefix("toggle:").unwrap_or(word).starts_with("layer:") {
+            out.insert(w);
+        }
+    }
+}
+
 impl Model {
     pub fn build(doc: &Doc) -> Model {
         let mut m = Model {
@@ -432,6 +447,11 @@ impl Model {
                 m.section_mut_or_new(&s.name, &s.parent, s.header).parent = s.parent.clone();
             }
         }
+        if let Some(o) = m.options.get("aim_look_key") {
+            if let Some(e) = m.tool_aim_error(doc, &o.value) {
+                m.issues.push((o.idx, tr_format!("line {}: {e} (the game skips this word)", o.idx + 1, e = e)));
+            }
+        }
         // a parent named explicitly must exist
         for s in &m.sections {
             if let Parent::Named(p) = &s.parent {
@@ -441,6 +461,43 @@ impl Model {
             }
         }
         m
+    }
+
+    /// Match the runtime's final key reservations, including hidden aliases.
+    pub(super) fn tool_aim_error(&self, doc: &Doc, value: &str) -> Option<String> {
+        use crate::ini::codes::{key_code, tool_key_free};
+        if value.is_empty() {
+            return None;
+        }
+        let error = || tr_format!("Tool aim cannot use {key}. Choose a free keyboard key or mouse button.", key = value);
+        let Some(key) = key_code(value) else { return Some(error()) };
+        let opts = [self.option("aim_key"), self.option("plane_look_key"), self.option("overlay_key"),
+            self.option("pressure_key").or(Some("LAlt")), self.mouse_option("arcade_fire_key").or(Some("Mouse1"))];
+        let legacy = self.options.get("keybind");
+        let native = self.native.iter().filter(|n| !n.words.is_empty() && legacy.is_none_or(|o| n.idx > o.idx))
+            .filter_map(|n| key_code(&n.key));
+        let old = legacy.into_iter().flat_map(|o| o.value.split_whitespace()).filter_map(|s| key_code(s.split_once(':')?.1));
+        let mut groups = BTreeMap::new();
+        for s in doc.sections().iter().filter(|s| s.name == "groups") {
+            for b in (s.start..s.end).filter_map(|i| doc.bind_at(i)) {
+                let mut refs = BTreeSet::new();
+                tool_references(&b.words, &groups, &mut refs);
+                groups.entry(b.key.trim_start_matches('@').to_ascii_uppercase()).or_insert(refs);
+            }
+        }
+        let mut words = BTreeSet::new();
+        for s in &self.sections {
+            let mut seen = BTreeSet::new();
+            for b in s.binds.iter().rev().filter(|b| seen.insert(&b.key)) {
+                tool_references(&b.words, &groups, &mut words);
+            }
+        }
+        let aliases = words.iter().filter_map(|w| key_code(w.strip_prefix("key:")?));
+        let reserved = opts.into_iter().flatten().filter_map(key_code).chain(native).chain(old).chain(aliases);
+        let bound = self.sections.iter().filter(|s| s.binds.iter().any(|b| key_code(&b.key) == Some(key))).map(|s| s.name.as_str());
+        let linked = |name: &str| self.sections.iter().any(|s| matches!(&s.parent, Parent::Named(n) if n == name))
+            || words.iter().any(|w| w.strip_prefix("layer:").is_some_and(|n| n.eq_ignore_ascii_case(name)));
+        (!tool_key_free(key, reserved, bound, linked)).then(error)
     }
 
     fn section_mut_or_new(&mut self, name: &str, parent: &Parent, header: usize) -> &mut Section {
@@ -533,13 +590,14 @@ pub enum Src {
 /// The [options] keys truekeys watches itself: (option, label, what it does, a state it counts in).
 pub static KEY_OPTIONS: &[(&str, &str, &str)] = &[
     ("aim_key", "Aim layer", "Held on foot, the Aiming keys come in front of the on-foot ones. Aiming itself is the game's AIM action (on right mouse by default)."),
+    ("aim_look_key", "Tool aim", "Hold together with aim to steer a scripted tool using look input. Use a free key or leave blank to disable."),
     ("pressure_key", "Pressure meter", "Tap it to open the trigger pressure meter, then move the mouse up / down (the throttle in vehicles, how hard minigame triggers press); tap again to close. Or hold it to adjust only while held."),
 ];
 
-/// Whether a key option counts in a state: the aim key on foot only, the meter everywhere but menus.
+/// Aim modifiers apply on foot, the pressure meter everywhere but menus.
 pub fn key_option_in(option: &str, state: &State) -> bool {
     match option {
-        "aim_key" => state.classes.contains(&"foot"),
+        "aim_key" | "aim_look_key" => state.classes.contains(&"foot"),
         _ => !state.classes.contains(&"menu"),
     }
 }

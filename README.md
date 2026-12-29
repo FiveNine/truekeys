@@ -318,6 +318,10 @@ both programs are from this build. Normal manual editing still works with older 
   Set `car_throttle_start` and `car_throttle_end` in percent, and `car_throttle_time` and
   `car_throttle_decay` in seconds. An empty decay uses the ramp time. This applies to
   held `*level` car accelerator actions with `host_pad = auto` or `ignore`.
+- **Pressure washer:** hold aim (right mouse by default) and **U** while moving the
+  mouse to steer the nozzle. Use the usual attack button to spray. Release U to go
+  back to the normal camera. To change U, choose **Tool aim** in the editor or
+  set `aim_look_key` in `[options]` to a free key. Leave it blank to disable.
 - **Unarmed:** hold **R** to grab someone and press **J** to let go. The v0.6.3 default used
   R for both. To change J, search for **Melee grapple release** in Bindings. Close the game
   before editing the key directly in `[native]`.

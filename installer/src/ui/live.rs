@@ -1,7 +1,5 @@
 //! Display the focused game's current layout and transient input.
-#[cfg_attr(not(test), allow(dead_code))]
-#[path = "../../../crates/controls/src/key_codes.rs"]
-mod codes;
+use crate::ini::codes;
 #[cfg(windows)]
 #[path = "live_windows.rs"]
 mod platform;

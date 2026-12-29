@@ -79,6 +79,18 @@ pub fn key_code(name: &str) -> Option<u16> {
     KEYS.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|&(_, c)| c)
 }
 
+/// A held tool modifier may reuse a menu-only key. A custom profile can also
+/// activate those sections during gameplay through a parent or a layer.
+pub fn tool_key_free<'a>(
+    key: u16,
+    mut reserved: impl Iterator<Item = u16>,
+    mut bound_in: impl Iterator<Item = &'a str>,
+    linked: impl Fn(&str) -> bool,
+) -> bool {
+    key < WHEEL_UP && !reserved.any(|k| k == key)
+        && !bound_in.any(|s| !matches!(s, "menu" | "map" | "photo") || linked(s))
+}
+
 /// The navigation key a numpad key doubles as with NumLock off (Num6 = Right, Num0 = Insert, ...).
 /// Some hosts put an arrow / navigation press in the game's keyboard table as this numpad key too.
 pub(crate) fn numpad_twin(numpad: u16) -> Option<u16> {
