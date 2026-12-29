@@ -183,6 +183,31 @@ mod numpad_tests {
     }
 }
 
+/// Hidden door and safe keypad mappings, in the same order as Config::keypad_keys.
+/// Match the binding before generic D-pad rules: in particular, left must never
+/// become the radio menu's key, even when the player has cleared walking left.
+fn keypad_direction(binding: u32) -> Option<usize> {
+    [0x201F6, 0x2010E, 0x2014A, 0x20269].iter().position(|&id| id == binding)
+}
+
+#[test]
+fn keypad_bindings_follow_the_resolved_layout() {
+    use config::{Config, key_code};
+    let ini = "[options]\nkeypad_up = Num8\nkeypad_up = AUTO\nkeypad_down = Num2\nkeypad_left = WheelUp\n\
+               [groups]\n@FORWARD = MOVE_UD*-1\n[common]\nD = MOVE_RIGHT_ONLY\n\
+               [foot]\nZ = @FORWARD\nS = MOVE_DOWN_ONLY\nQ = MOVE_LR*-1\n";
+    let (cfg, notes) = Config::parse(ini);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("keypad_left"));
+    let keys = cfg.keypad_keys();
+    for (id, key) in [(0x201F6, "Z"), (0x2010E, "Num2"), (0x2014A, "Q"), (0x20269, "D")] {
+        assert_eq!(keys[keypad_direction(id).unwrap()], key_code(key));
+    }
+    assert_eq!(keypad_direction(0x20103), None); // phone
+    let (cleared, _) = Config::parse("[common]\nA = MOVE_LEFT_ONLY\n[foot]\nA =\n");
+    assert_eq!(cleared.keypad_keys()[keypad_direction(0x2014A).unwrap()], None);
+}
+
 #[cfg(not(test))]
 pub use game::*;
 
@@ -1225,12 +1250,6 @@ mod game {
         (0x2005A, "SNIPER_ZOOM_OUT_SECONDARY"),
     ];
 
-    /// The door / safe keypad's buttons: hidden mappings on one D-pad direction each, made when a
-    /// keypad opens (binding ids as above). They go to W / S / A / D instead of the arrows: the
-    /// player can't walk while a keypad is open, and Space presses the digit. Its left (0x2014A)
-    /// would otherwise go with the other D-pad-left-only mappings to the radio menu's key (F15).
-    const KEYPAD_BY_BINDING: [(u32, u16); 4] = [(0x201F6, 0x57), (0x2010E, 0x53), (0x2014A, 0x41), (0x20269, 0x44)];
-
     /// Slow jobs, a few times a second: bindings file, field of view, log.
     /// The slow work (settings reload, caught mappings, scans, reports), a few times a second.
     /// `fov`: the gameplay camera's field of view (0 = unknown).
@@ -1253,6 +1272,7 @@ mod game {
             // and holds it with the left arrow (key:F15), without the arrow's indicator.
             let left_key = Some(0x7Eu16);
             if !caught.is_empty() {
+                let keypad_keys = k.cfg.keypad_keys();
                 let base = host::hooks::game_base();
                 for m in caught {
                     // SAFETY: a live mapping object the game's own walk just passed (0x60 bytes),
@@ -1294,11 +1314,11 @@ mod game {
                         // action it belongs with (when that action has one), before the
                         // by-source rules below.
                         let by_binding = HIDDEN_BY_BINDING.iter().find(|&&(b, _)| b == binding).and_then(|&(_, a)| key_of(a));
-                        let keypad = KEYPAD_BY_BINDING.iter().find(|&&(b, _)| b == binding).map(|&(_, vk)| vk);
+                        let keypad = super::keypad_direction(binding);
                         let (tag, key) = if by_binding.is_some() {
                             ("DPADMAP", by_binding)
-                        } else if keypad.is_some() {
-                            ("KEYPADMAP", keypad)
+                        } else if let Some(direction) = keypad {
+                            ("KEYPADMAP", keypad_keys[direction])
                         } else if only_lb {
                             ("WHEELMAP", wheel_key)
                         } else if focus {

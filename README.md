@@ -340,6 +340,10 @@ both programs are from this build. Normal manual editing still works with older 
   left, and holding `arcade_fire_key` (left click) shoots (Street Trash 3: Shift sprints, C uses
   the medkit, Space picks up). `arcade_aim_sensitivity` tunes the aim if it doesn't feel right
   (`vertical_sensitivity` scales its vertical axis).
+- **Door and safe keypads** use your walking keys to select a digit and Space by default to
+  press it. To change just one direction, set `keypad_up`, `keypad_down`, `keypad_left` or
+  `keypad_right` in `[options]` to a keyboard key name. Set it to `auto` to follow walking
+  again. Restart the game after changing these keys.
 - **The phone:** browsed, the clicks and the wheel are the phone's (`[menu]`), whatever
   `phone_navigation_sensitivity` is; on a page that scrolls the wheel scrolls it
   (`phone_scroll_strength`), elsewhere it steps up and down.
