@@ -53,9 +53,7 @@ pub unsafe fn sync_game_keyboard() {
                 continue;
             }
             if crate::os::async_key_down(i32::from(vk)) {
-                // Map VK_CLEAR (NumLock-off Numpad 5) to VK_NUMPAD5.
-                let slot = if vk == 0x0C { 0x65 } else { vk };
-                down[slot as usize] = 0x80;
+                down[vk as usize] = 0x80;
             }
         }
     }
