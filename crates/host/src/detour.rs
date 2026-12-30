@@ -201,6 +201,7 @@ mod tests {
             &[0xB8, 1, 0, 0, 0],                                         // mov eax, 1
             &[0x48, 0xB8, 1, 2, 3, 4, 5, 6, 7, 8],                       // mov rax, imm64
             &[0x66, 0xB8, 1, 2],                                         // mov ax, 0x201
+            &[0x8A, 0x81, 0x5C, 0x04, 0x00, 0x00],                       // mov al, [rcx+0x45c]
             &[0x8B, 0x84, 0x91, 0xA8, 4, 0, 0],                          // mov eax, [rcx+rdx*4+0x4a8]
             &[0x0F, 0xAB, 0x91, 0xA8, 4, 0, 0],                          // bts [rcx+0x4a8], edx
             &[0xC5, 0x78, 0x29, 0x44, 0x24, 0x40],                       // vmovaps [rsp+0x40], xmm8

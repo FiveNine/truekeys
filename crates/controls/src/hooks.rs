@@ -57,6 +57,11 @@ const WRITE_BUTTON: u32 = 0x0439_EEB0;
 const WRITE_TRIGGER: u32 = 0x0439_EEF0;
 const WRITE_LEFT_STICK: u32 = 0x001F_EC90;
 const WRITE_RIGHT_STICK: u32 = 0x020C_D2B0;
+/// The pad device's connection setter (`set_connected(device, connected)`). On HUSTLER2 native
+/// hosts in controller-only mode with no physical gamepad plugged in, the host calls this with
+/// `connected = 0` and then skips all four pad writers above; hooking it lets `pad:` bindings
+/// (such as motorbike/bicycle lean via `pad:LS_UP` / `pad:LS_DOWN`) still reach the game.
+const SET_CONNECTED: u32 = 0x01BC_F170;
 const BUTTON_CALLS: [u32; 14] = [
     0x007A_4339, 0x007A_4350, 0x007A_4364, 0x007A_4378, 0x007A_438C, 0x007A_43A0, 0x007A_43B4,
     0x007A_43CB, 0x007A_43E2, 0x007A_43F6, 0x007A_440A, 0x007A_4421, 0x007A_4438, 0x007A_444E,
@@ -691,10 +696,12 @@ fn f(a: &AtomicU32) -> f32 {
     f32::from_bits(a.load(Ordering::Relaxed))
 }
 
-/// The pad writers, and where each goes on as the game has it once its entry is hooked
-/// ([`detour_pad`]); 0: the entry is the game's.
-const WRITERS: [u32; 4] = [WRITE_BUTTON, WRITE_TRIGGER, WRITE_LEFT_STICK, WRITE_RIGHT_STICK];
-static MOVED: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
+/// The pad writers (plus `SET_CONNECTED`), and where each goes on as the game has it once its
+/// entry is hooked ([`detour_pad`]); 0: the entry is the game's.
+const WRITERS: [u32; 5] = [WRITE_BUTTON, WRITE_TRIGGER, WRITE_LEFT_STICK, WRITE_RIGHT_STICK, SET_CONNECTED];
+static MOVED: [AtomicUsize; 5] = [const { AtomicUsize::new(0) }; 5];
+/// Whether `set_connected` synthesized pad 0 input on the previous frame (so release recenters).
+static SYNTH_PAD: AtomicU32 = AtomicU32::new(0);
 
 /// Where to call the game's pad writer at `rva`.
 fn writer(base: usize, rva: u32) -> usize {
@@ -754,6 +761,57 @@ unsafe extern "system" fn write_left_stick(device: *mut u8, x: f32, y: f32) {
 /// Both triggers, by the writer's own number for them (0: left).
 unsafe extern "system" fn write_either_trigger(device: *mut u8, axis: u32, raw: f32, dz: f32, limit: f32) {
     trigger(device, axis, raw, dz, limit, f(if axis == 0 { &LT } else { &RT }));
+}
+
+/// On HUSTLER2 native hosts with no physical controller connected, the host calls
+/// `set_connected(device, 0)` and jumps past all pad writers. Keep pad 0 connected (like a
+/// stand-in pad) so the game never pops the "Controller Disconnected" overlay after a `pad:`
+/// binding is released, and drive the game's original writers directly (bypassing `host_pad_seen`)
+/// whenever TrueKeys has active `pad:` targets or is recentering on release.
+unsafe extern "system" fn set_connected(device: *mut u8, connected: u8) {
+    let base = BASE.load(Ordering::Relaxed);
+    let orig: unsafe extern "system" fn(*mut u8, u8) =
+        core::mem::transmute(writer(base, SET_CONNECTED));
+    let is_pad0 = !device.is_null() && (device.add(0x2C) as *const u32).read_unaligned() == 0;
+    if connected != 0 || !is_pad0 {
+        if is_pad0 {
+            // If a real controller is later unplugged mid-tilt, recenter on the first
+            // disconnected frame.
+            SYNTH_PAD.store(1, Ordering::Relaxed);
+        }
+        orig(device, connected);
+        return;
+    }
+    orig(device, 1);
+    let buttons = HELD.load(Ordering::Relaxed);
+    let lt = f(&LT);
+    let rt = f(&RT);
+    let has_ls = STICK.load(Ordering::Relaxed) != 0;
+    let has_rs = RSTICK.load(Ordering::Relaxed) != 0;
+    let active = buttons != 0 || lt > 0.0 || rt > 0.0 || has_ls || has_rs;
+    let was = SYNTH_PAD.swap(u32::from(active), Ordering::Relaxed) != 0;
+    if !active && !was {
+        return;
+    }
+    let w_btn: unsafe extern "system" fn(*mut u8, u32, u32) =
+        core::mem::transmute(writer(base, WRITE_BUTTON));
+    for i in 0..14u32 {
+        w_btn(device, i, u32::from(buttons & (1 << i) != 0));
+    }
+    // `limit` is the top deadzone (`1.0 - limit` clamps to 1.0), so pass `0.0` for both `dz` and
+    // `limit` — passing `1.0` would clamp `raw = 0.0` to `1.0` (stuck throttle/brake).
+    let w_trig: unsafe extern "system" fn(*mut u8, u32, f32, f32, f32) =
+        core::mem::transmute(writer(base, WRITE_TRIGGER));
+    w_trig(device, 0, lt, 0.0, 0.0);
+    w_trig(device, 1, rt, 0.0, 0.0);
+    let w_ls: unsafe extern "system" fn(*mut u8, f32, f32) =
+        core::mem::transmute(writer(base, WRITE_LEFT_STICK));
+    let (lx, ly) = if has_ls { (f(&LX), f(&LY)) } else { (0.0, 0.0) };
+    w_ls(device, lx, ly);
+    let w_rs: unsafe extern "system" fn(*mut u8, f32, f32) =
+        core::mem::transmute(writer(base, WRITE_RIGHT_STICK));
+    let (rx, ry) = if has_rs { (f(&RX), f(&RY)) } else { (0.0, 0.0) };
+    w_rs(device, rx, ry);
 }
 
 /// The mod's per-frame step. It runs right after the game's input update ([`input_update`]): once
@@ -956,6 +1014,7 @@ unsafe fn detour_pad(base: usize) -> Result<(), String> {
         write_either_trigger as *const () as usize,
         write_left_stick as *const () as usize,
         write_right_stick as *const () as usize,
+        set_connected as *const () as usize,
     ];
     let sites: alloc::vec::Vec<(u32, usize)> = WRITERS.into_iter().zip(ours).collect();
     // `moved` hears of each place before any entry leads to ours: a call in between goes on there.
