@@ -31,7 +31,9 @@ fn main() {
     } else {
         &[]
     };
-    if on("ASI") || on("CNF") {
+    if on("ASI") {
+        println!("cargo:rustc-cdylib-link-arg=/ENTRY:truekeys_asi_main");
+    } else if on("CNF") {
         println!("cargo:rustc-cdylib-link-arg=/ENTRY:truekeys_dll_main");
         println!("cargo:rustc-cdylib-link-arg=/EXPORT:truekeys_dll_main");
     } else if !exports.is_empty() {

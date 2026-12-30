@@ -6,7 +6,7 @@
 use alloc::format;
 use alloc::string::String;
 use core::ffi::c_void;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::win;
 
@@ -15,6 +15,19 @@ static BASE: AtomicUsize = AtomicUsize::new(0);
 /// Set once by the runtime's start.
 pub fn set_game_base(base: usize) -> bool {
     BASE.compare_exchange(0, base, Ordering::AcqRel, Ordering::Acquire).is_ok()
+}
+
+static OWN_PROGRAM: AtomicBool = AtomicBool::new(false);
+
+/// The game is the process's own program (HUSTLER2 native version): Windows bound its imports, and
+/// the host has functions of its own in place of the game's pad update. Set before [`win::init`].
+pub fn set_own_program() {
+    OWN_PROGRAM.store(true, Ordering::Relaxed);
+}
+
+/// See [`set_own_program`].
+pub fn own_program() -> bool {
+    OWN_PROGRAM.load(Ordering::Relaxed)
 }
 
 /// Where the game image is mapped (0 before start).

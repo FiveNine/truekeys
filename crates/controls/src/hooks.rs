@@ -691,6 +691,17 @@ fn f(a: &AtomicU32) -> f32 {
     f32::from_bits(a.load(Ordering::Relaxed))
 }
 
+/// The pad writers, and where each goes on as the game has it once its entry is hooked
+/// ([`detour_pad`]); 0: the entry is the game's.
+const WRITERS: [u32; 4] = [WRITE_BUTTON, WRITE_TRIGGER, WRITE_LEFT_STICK, WRITE_RIGHT_STICK];
+static MOVED: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
+
+/// Where to call the game's pad writer at `rva`.
+fn writer(base: usize, rva: u32) -> usize {
+    let moved = WRITERS.iter().position(|&w| w == rva).map_or(0, |i| MOVED[i].load(Ordering::Acquire));
+    if moved != 0 { moved } else { base + rva as usize }
+}
+
 unsafe extern "system" fn write_button(device: *mut u8, index: u32, raw: u32) {
     let base = BASE.load(Ordering::Relaxed);
     let held = index < 32 && HELD.load(Ordering::Relaxed) & (1 << index) != 0;
@@ -701,13 +712,13 @@ unsafe extern "system" fn write_button(device: *mut u8, index: u32, raw: u32) {
         host_pad_seen();
     }
     let raw = if suppressed || host_pad_dropped() { 0 } else { raw };
-    let w: unsafe extern "system" fn(*mut u8, u32, u32) = core::mem::transmute(base + WRITE_BUTTON as usize);
+    let w: unsafe extern "system" fn(*mut u8, u32, u32) = core::mem::transmute(writer(base, WRITE_BUTTON));
     w(device, index, if held { 1 } else { raw });
 }
 
 unsafe fn trigger(device: *mut u8, axis: u32, raw: f32, dz: f32, limit: f32, add: f32) {
     let base = BASE.load(Ordering::Relaxed);
-    let w: unsafe extern "system" fn(*mut u8, u32, f32, f32, f32) = core::mem::transmute(base + WRITE_TRIGGER as usize);
+    let w: unsafe extern "system" fn(*mut u8, u32, f32, f32, f32) = core::mem::transmute(writer(base, WRITE_TRIGGER));
     if raw > HOST_PAD_FAR {
         host_pad_seen();
     }
@@ -736,8 +747,13 @@ unsafe extern "system" fn write_left_stick(device: *mut u8, x: f32, y: f32) {
     } else {
         (x, y)
     };
-    let w: unsafe extern "system" fn(*mut u8, f32, f32) = core::mem::transmute(base + WRITE_LEFT_STICK as usize);
+    let w: unsafe extern "system" fn(*mut u8, f32, f32) = core::mem::transmute(writer(base, WRITE_LEFT_STICK));
     w(device, x, y);
+}
+
+/// Both triggers, by the writer's own number for them (0: left).
+unsafe extern "system" fn write_either_trigger(device: *mut u8, axis: u32, raw: f32, dz: f32, limit: f32) {
+    trigger(device, axis, raw, dz, limit, f(if axis == 0 { &LT } else { &RT }));
 }
 
 /// The mod's per-frame step. It runs right after the game's input update ([`input_update`]): once
@@ -762,6 +778,19 @@ pub fn set_frame_hook(f: Option<fn()>) {
 /// and takes the queued key events) and its one call, from the game's update.
 const INPUT_UPDATE: u32 = 0x041C_B8E0;
 const INPUT_UPDATE_CALL: u32 = 0x0223_303A;
+
+/// The game's keyboard poll (`read_keyboards`) and its single call site. On HUSTLER2 native hosts
+/// running in controller-only mode, the host's replacement clears `KEYBOARD_STATE`, so we sync the
+/// focused Win32 keyboard state back into `KEYBOARD_STATE` immediately after it returns.
+const READ_KEYBOARDS: u32 = 0x043A_1C30;
+const READ_KEYBOARDS_CALL: u32 = 0x00A1_C264;
+
+unsafe extern "system" fn read_keyboards() {
+    let base = BASE.load(Ordering::Relaxed);
+    let orig: unsafe extern "system" fn() = core::mem::transmute(base + READ_KEYBOARDS as usize);
+    orig();
+    host::keys::sync_game_keyboard();
+}
 
 /// When the input update last ran the step (µs).
 static INPUT_STEP_US: AtomicU64 = AtomicU64::new(0);
@@ -874,7 +903,7 @@ unsafe extern "system" fn write_right_stick(device: *mut u8, x: f32, y: f32) {
     } else {
         (x, y)
     };
-    let w: unsafe extern "system" fn(*mut u8, f32, f32) = core::mem::transmute(base + WRITE_RIGHT_STICK as usize);
+    let w: unsafe extern "system" fn(*mut u8, f32, f32) = core::mem::transmute(writer(base, WRITE_RIGHT_STICK));
     w(device, x, y);
 }
 
@@ -916,6 +945,21 @@ fn pad_sites() -> alloc::vec::Vec<CallSite> {
     v.push(CallSite { call_rva: LEFT_STICK_CALL, original_rva: WRITE_LEFT_STICK, replacement: write_left_stick as *const c_void });
     v.push(CallSite { call_rva: RIGHT_STICK_CALL, original_rva: WRITE_RIGHT_STICK, replacement: write_right_stick as *const c_void });
     v
+}
+
+/// The pad hooks where a host has its own pad update in place of the game's (HUSTLER2 native
+/// hosts): the calls of [`pad_sites`] never run there, and the host's update calls the game's
+/// writers itself. So the writers are hooked where they begin.
+unsafe fn detour_pad(base: usize) -> Result<(), String> {
+    let ours = [
+        write_button as *const () as usize,
+        write_either_trigger as *const () as usize,
+        write_left_stick as *const () as usize,
+        write_right_stick as *const () as usize,
+    ];
+    let sites: alloc::vec::Vec<(u32, usize)> = WRITERS.into_iter().zip(ours).collect();
+    // `moved` hears of each place before any entry leads to ours: a call in between goes on there.
+    host::detour::entries(base, &sites, |i, at| MOVED[i].store(at, Ordering::Release)).map_err(String::from)
 }
 
 /// What got installed.
@@ -1063,7 +1107,12 @@ pub fn install(base: usize, size: usize, notes: &mut alloc::vec::Vec<String>) ->
             Ok(()) => done.digital = true,
             Err(e) => notes.push(alloc::format!("pressed-bit hooks: {e}")),
         }
-        match status(redirect_with_tail_jumps(base, size, &pad_sites(), &[])) {
+        let pad = if host::hooks::own_program() {
+            detour_pad(base)
+        } else {
+            status(redirect_with_tail_jumps(base, size, &pad_sites(), &[]))
+        };
+        match pad {
             Ok(()) => done.pad = true,
             Err(e) => notes.push(alloc::format!("pad hooks (pad: targets, menu hold): {e}")),
         }
@@ -1076,6 +1125,12 @@ pub fn install(base: usize, size: usize, notes: &mut alloc::vec::Vec<String>) ->
         match status(redirect_with_tail_jumps(base, size, &input, &[])) {
             Ok(()) => done.input = true,
             Err(e) => notes.push(alloc::format!("input update hook (the per-frame step falls back to the pad update): {e}")),
+        }
+        if host::hooks::own_program() {
+            let kbd = [CallSite { call_rva: READ_KEYBOARDS_CALL, original_rva: READ_KEYBOARDS, replacement: read_keyboards as *const c_void }];
+            if let Err(e) = status(redirect_with_tail_jumps(base, size, &kbd, &[])) {
+                notes.push(alloc::format!("native keyboard sync hook: {e}"));
+            }
         }
     }
     done

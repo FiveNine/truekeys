@@ -15,11 +15,13 @@ extern crate alloc;
 #[path = "../../controls/src/config.rs"]
 #[allow(dead_code)]
 mod config;
+#[cfg(all(feature = "asi", not(test)))]
+mod asi;
 mod glyphs;
 mod icons;
 #[cfg(all(feature = "cnf", not(test)))]
 mod cnf;
-#[cfg(all(any(feature = "standin", feature = "pengvin", feature = "asi"), not(test)))]
+#[cfg(all(any(feature = "standin", feature = "pengvin"), not(test)))]
 mod standin;
 
 use truekeys_host::{fs, hook, hooks, lock, log, win};
@@ -72,8 +74,13 @@ pub extern "system" fn truekeys_start(image_base: usize) {
     fs::init();
     // SAFETY: the mapped supported image; every site's bytes are checked first.
     unsafe { glyphs::install(image_base) };
+    // Non-HUSTLER2 ASI hosts may load the plugin after the first UI file lookup.
+    // HUSTLER2 native hosts load mods\*.asi before the host patches the image or starts
+    // the game, so controls start from the glyph hooks on a game thread instead.
     #[cfg(feature = "asi")]
-    start_controls();
+    if !hooks::own_program() {
+        start_controls();
+    }
 }
 
 /// Whether PengVIn's own keyboard mode and its key prompts are in the game's code: it puts both in

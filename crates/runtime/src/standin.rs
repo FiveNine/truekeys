@@ -85,9 +85,6 @@ mod exports {
 /// Whether this copy is the one to start truekeys: the PengVIn build on PengVIn, the other one
 /// elsewhere (and on PengVIn when it is the only one there).
 unsafe fn ours_to_start() -> bool {
-    if cfg!(feature = "asi") {
-        return true;
-    }
     let native = truekeys_host::native::detect();
     if cfg!(feature = "pengvin") {
         return native;
@@ -119,12 +116,7 @@ unsafe fn supported(base: usize) -> bool {
     let nt = base + ((base + 0x3C) as *const u32).read_unaligned() as usize;
     let stamp = ((nt + 8) as *const u32).read_unaligned();
     let size = ((nt + 0x18 + 56) as *const u32).read_unaligned();
-    stamp == BUILD_TIME_STAMP
-        && if cfg!(feature = "asi") {
-            size >= BUILD_IMAGE_SIZE
-        } else {
-            size == BUILD_IMAGE_SIZE
-        }
+    stamp == BUILD_TIME_STAMP && size == BUILD_IMAGE_SIZE
 }
 
 /// Whether the image already carries truekeys (an exe the old patcher wrote: a `.tkeys` section).
@@ -147,22 +139,8 @@ pub extern "system" fn truekeys_dll_main(_module: *mut c_void, reason: u32, _res
         // SAFETY: the host's GetModuleHandleW(NULL) gives the game's image; its header is mapped.
         let base = unsafe { GetModuleHandleW(core::ptr::null()) } as usize;
         if base != 0 && unsafe { ours_to_start() && supported(base) && !patched(base) } {
-            let import_dir = if cfg!(feature = "asi") {
-                unsafe {
-                    let nt = base + ((base + 0x3C) as *const u32).read_unaligned() as usize;
-                    let size = ((nt + 0x18 + 56) as *const u32).read_unaligned();
-                    let header_imp_rva = ((nt + 0x18 + 0x70 + 8) as *const u32).read_unaligned();
-                    if size > BUILD_IMAGE_SIZE && header_imp_rva != 0 {
-                        [0, 0]
-                    } else {
-                        BUILD_IMPORT_DIR
-                    }
-                }
-            } else {
-                BUILD_IMPORT_DIR
-            };
             // SAFETY: written once, before truekeys_start reads it, on the loading thread.
-            unsafe { core::ptr::write_volatile(&raw mut TRUEKEYS_IMPORT_DIR, import_dir) };
+            unsafe { core::ptr::write_volatile(&raw mut TRUEKEYS_IMPORT_DIR, BUILD_IMPORT_DIR) };
             truekeys_start(base);
         }
     }
