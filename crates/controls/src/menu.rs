@@ -24,6 +24,7 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use crate::keymenu::Clicks;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
 use crate::peek::{obj, ptr, r16, r32, r64, r8, rel as h_rel};
@@ -170,6 +171,12 @@ pub fn on_control() -> bool {
     installed() && (ON_CONTROL.load(Ordering::Relaxed) || DRAG.load(Ordering::Relaxed) != DRAG_NONE)
 }
 
+/// A left click takes the row that has the focus: the pointer is on a row, or the hover isn't
+/// working this menu.
+pub fn click_on_row() -> bool {
+    !installed() || !ACTIVE.load(Ordering::Relaxed) || ON_ROW.load(Ordering::Relaxed)
+}
+
 /// Left / right steps the Settings controls asked for (negative: left). The step presses the native
 /// Left / Right keys for them, one at a time.
 pub fn take_lr() -> i32 {
@@ -186,6 +193,7 @@ pub fn click_allowed() -> bool {
 pub fn wheel_moved() {
     // The selection was picked on purpose: a click takes it wherever the pointer is.
     ON_ITEM.store(true, Ordering::Relaxed);
+    ON_ROW.store(true, Ordering::Relaxed);
     LOCK_X.store(PX.load(Ordering::Relaxed), Ordering::Relaxed);
     LOCK_Y.store(PY.load(Ordering::Relaxed), Ordering::Relaxed);
     LOCKED.store(true, Ordering::Release);
@@ -253,6 +261,13 @@ fn frame(base: usize) {
     }
     let now = host::sys::now_ms();
     let (px, py) = (f32::from_bits(PX.load(Ordering::Relaxed)), f32::from_bits(PY.load(Ordering::Relaxed)));
+    #[cfg(not(test))]
+    if MENU_ON.load(Ordering::Relaxed) {
+        if let Some(texts) = crate::keymenu::buttons() {
+            alert(base, texts, px, py);
+            return;
+        }
+    }
     let mut any = false;
     let mut settings = false;
     // In Progress > Stats the parent carousel and the category column
@@ -307,6 +322,70 @@ fn frame(base: usize) {
     }
     PREV_BUTTON.store(BUTTON.load(Ordering::Relaxed), Ordering::Relaxed);
     ACTIVE.store(any, Ordering::Relaxed);
+}
+
+/// The key page's question is on screen: the mouse is for its two buttons, not for the rows behind.
+#[cfg(not(test))]
+fn alert(base: usize, texts: [u32; 2], nx: f32, ny: f32) {
+    ON_CONTROL.store(false, Ordering::Relaxed);
+    DRAG.store(DRAG_NONE, Ordering::Relaxed);
+    ON_ITEM.store(false, Ordering::Relaxed);
+    ON_ROW.store(false, Ordering::Relaxed);
+    ACTIVE.store(true, Ordering::Relaxed);
+    let down = BUTTON.load(Ordering::Relaxed);
+    if !down || PREV_BUTTON.swap(down, Ordering::Relaxed) {
+        PREV_BUTTON.store(down, Ordering::Relaxed);
+        return;
+    }
+    let mut seen = 0;
+    for slot in &SYSTEMS {
+        let ui = slot.load(Ordering::Relaxed);
+        if !ptr(ui) || r64(ui) != base + UI_VTABLE {
+            continue;
+        }
+        for (n, screens) in stack(ui) {
+            for s in 0..n {
+                let wrapper = r64(screens + 8 * s);
+                let o = if ptr(wrapper) { r64(wrapper) } else { 0 };
+                if !obj(base, o) {
+                    continue;
+                }
+                let Some(root) = widget_of(r64(o + 0x30)).filter(|&w| obj(base, w)) else { continue };
+                let top = top_root(root);
+                let Some([rx, ry, rw, rh]) = bounds(base, top) else { continue };
+                let (px, py) = (rx + nx * rw, ry + ny * rh);
+                let mut found = [None; 2];
+                // SAFETY: widgets of screens that are up, on the thread that draws them.
+                unsafe { labelled(base, top, texts, 0, &mut 4096, &mut found) };
+                let at = found.map(|w| w.and_then(|w| bounds(base, w)));
+                seen += at.iter().flatten().count() as u32;
+                if let Some(yes) = crate::keymenu::button_at(at, rw, px, py) {
+                    return crate::keymenu::answer(yes);
+                }
+            }
+        }
+    }
+    ALERT_SEEN.store(seen, Ordering::Relaxed);
+}
+/// How many buttons of the alert the last click found (the step logs it when there were none).
+pub static ALERT_SEEN: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// The text widgets under `w` that show `texts`.
+#[cfg(not(test))]
+unsafe fn labelled(base: usize, w: usize, texts: [u32; 2], depth: usize, left: &mut usize, found: &mut [Option<usize>; 2]) {
+    if depth > 24 || *left == 0 || !obj(base, w) || r32(w + 0x148) & 0x400 != 0 {
+        return;
+    }
+    *left -= 1;
+    if crate::keymenu::TEXTS.contains(&r64(w).wrapping_sub(base)) {
+        if let Some(i) = texts.iter().position(|&t| t == r32(w + crate::keymenu::LABEL)) {
+            found[i] = Some(w);
+        }
+        return;
+    }
+    for k in crate::keymenu::kids(w) {
+        labelled(base, k, texts, depth + 1, left, found);
+    }
 }
 
 fn widget_of(holder: usize) -> Option<usize> {
@@ -921,6 +1000,8 @@ static BUTTON: AtomicBool = AtomicBool::new(false);
 static PREV_BUTTON: AtomicBool = AtomicBool::new(false);
 /// The pointer is over a Settings control (the left button goes to it).
 static ON_CONTROL: AtomicBool = AtomicBool::new(false);
+/// The pointer is on a row of the Settings list (not on a tab or beside it).
+static ON_ROW: AtomicBool = AtomicBool::new(false);
 /// The pointer position the last hit test ran for.
 static CONTROL_PTR: AtomicU64 = AtomicU64::new(u64::MAX);
 /// Left / right steps for the step to press (negative: left).
@@ -1129,6 +1210,7 @@ fn settings_controls(base: usize, list: Option<SettingsList>, now: u64, nx: f32,
     let key = (u64::from(nx.to_bits()) << 32) | u64::from(ny.to_bits());
     let moved = CONTROL_PTR.swap(key, Ordering::Relaxed) != key;
     let mut hit: Option<(Hit, i32)> = None;
+    let mut on_row = false;
     if !on_track && (moved || pressed) && DRAG.load(Ordering::Relaxed) == DRAG_NONE {
         let clip = bounds(base, list.root);
         for (row, id) in settings_rows(base, list.inner) {
@@ -1136,12 +1218,20 @@ fn settings_controls(base: usize, list: Option<SettingsList>, now: u64, nx: f32,
             if !visible_in_clip(r, clip, px, py) || contains(r, px, py).is_none() {
                 continue;
             }
-            hit = row_hit(base, row, px, py, 0).map(|h| (h, id));
+            on_row = true;
+            // On the key page a click is accept where there is nothing to slide.
+            let slides = |h: &Hit| match crate::keymenu::clicks() {
+                Clicks::Game => true,
+                Clicks::Row => matches!(h, Hit::Arrow(_)),
+                Clicks::All => false,
+            };
+            hit = row_hit(base, row, px, py, 0).filter(slides).map(|h| (h, id));
             break;
         }
     }
     if DRAG.load(Ordering::Relaxed) == DRAG_NONE && (moved || pressed) {
         ON_CONTROL.store(on_track || hit.is_some(), Ordering::Relaxed);
+        ON_ROW.store(on_row, Ordering::Relaxed);
     }
     if pressed {
         if on_track {

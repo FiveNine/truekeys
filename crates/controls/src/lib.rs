@@ -54,6 +54,12 @@ mod fishing;
 #[cfg_attr(test, allow(dead_code))]
 mod pool;
 #[cfg_attr(test, allow(dead_code))]
+mod rekey;
+#[cfg_attr(test, allow(dead_code))]
+mod keymenu;
+#[cfg_attr(test, allow(dead_code))]
+mod rebind;
+#[cfg_attr(test, allow(dead_code))]
 mod scope;
 #[cfg_attr(test, allow(dead_code))]
 mod grate;
@@ -117,6 +123,27 @@ fn a_click_before_focus_loss_cannot_take_the_game_back_from_the_controller() {
     os::note_press(5);
     assert!(device.sample(1040, true, os::take_presses() != 0, (0, false), true));
     assert!(!device.pad);
+}
+
+/// A busy key page gets another frame to read its notch. Leave the whole
+/// sample in place so focus loss can still discard it, along with any clicks.
+fn sample_wheel(wheel: &core::sync::atomic::AtomicU64, busy: bool, capturing: bool) -> u64 {
+    if busy && capturing { 0 } else { wheel.swap(0, core::sync::atomic::Ordering::Relaxed) }
+}
+
+#[test]
+fn a_busy_key_page_defers_its_wheel_only_during_capture() {
+    use core::sync::atomic::{AtomicU64, Ordering};
+    let notch = ((-120i64 as u64) << 32) | u64::from(u32::MAX);
+    let wheel = AtomicU64::new(notch);
+    for _ in 0..3 {
+        assert_eq!(sample_wheel(&wheel, true, true), 0);
+    }
+    assert_eq!(sample_wheel(&wheel, false, true), notch);
+    assert_eq!(sample_wheel(&wheel, false, false), 0);
+    wheel.store(notch, Ordering::Relaxed);
+    assert_eq!(sample_wheel(&wheel, true, false), notch);
+    assert_eq!(sample_wheel(&wheel, false, true), 0);
 }
 
 /// Drop a previous page's wheel keys and release them for one frame.
@@ -225,7 +252,7 @@ mod game {
     use alloc::string::String;
     use alloc::vec::Vec;
     use core::fmt::Write as _;
-    use core::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
+    use core::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 
     /// A Settings left / right step: the native key held this long, then this long up before the next.
     const LR_HOLD_MS: u64 = 90;
@@ -246,6 +273,7 @@ mod game {
     const GAMEPLAY_PAD_OF_PED: usize = 0x0507_18B0;
     const KEY_DOWN: u8 = 0x80;
     const INI: &str = "truekeys.ini";
+    const INI_LIMIT: usize = 1 << 20;
     static DEFAULT_INI: &str = include_str!("../../../config/truekeys.ini");
 
     /// The run log, `truekeys-run<N>.log`. Written only with `log = on` in truekeys.ini: until the
@@ -418,9 +446,27 @@ mod game {
         at: usize,
         keys: Vec<[u32; 3]>,
         pads: Vec<[u32; 3]>,
+        /// The action whose [native] key a hidden mapping's list goes with.
+        tied: Option<&'static str>,
     }
 
     impl OwnList {
+        /// Puts the list on other keys, in place: `sources[0]` in the first entry, the last of them
+        /// in every entry from its place on. The entries keep their third field and their number,
+        /// so the mapping's own state still fits. Returns whether anything changed.
+        /// SAFETY: as [`OwnList::write`].
+        unsafe fn rekey(&mut self, sources: &[u16], pad: bool) -> bool {
+            let keys = crate::rekey::rekeyed(&self.keys, sources);
+            if keys == self.keys {
+                return false;
+            }
+            self.keys = keys;
+            if !pad {
+                self.write(false);
+            }
+            true
+        }
+
         /// Writes one form into the list. SAFETY: `at` is a list the mod allocated (never freed),
         /// with room for exactly `keys.len()` entries.
         unsafe fn write(&self, pad: bool) {
@@ -443,7 +489,7 @@ mod game {
             Some(l) => l.pads.clone(),
             None => read(entries),
         };
-        let l = OwnList { at: list, keys, pads };
+        let l = OwnList { at: list, keys, pads, tied: None };
         if pad {
             l.write(true);
         }
@@ -651,6 +697,9 @@ mod game {
         cfg_check_at: u64,
         keys: Vec<u16>,
         overlay: crate::overlay::Switch,
+        /// The key page (keymenu.rs), and whether accept went to the game in the last step.
+        key_page: crate::keymenu::Driver,
+        accept_down: bool,
         map_pan_keys: [Option<u16>; 4],
         /// The shop's previous-tab key and the ATM amount keys (Config::shop_prev_tab_key,
         /// Config::atm_amount_keys).
@@ -845,6 +894,9 @@ mod game {
 
     // Keep raw scroll units and legacy wheel-key steps in the same sample.
     static WHEEL: AtomicU64 = AtomicU64::new(0);
+    // Real focus can come and go between steps while the key page already has the camera asleep.
+    static PAGE_FOCUS_LOST: AtomicBool = AtomicBool::new(false);
+    static PAGE_TAP: crate::keymenu::Tap = crate::keymenu::Tap::new();
     /// How long the game's reads are kept before they tell whether the safe drill is on.
     const DRILL_WATCH_MS: u64 = 120;
     /// The same for the pool table's modes (pool.rs).
@@ -875,6 +927,8 @@ mod game {
         }
         if msg == host::os::WM_KILLFOCUS || (msg == host::os::WM_ACTIVATE && wparam & 0xFFFF == 0) {
             camera::set_focused(false);
+            PAGE_FOCUS_LOST.store(true, Ordering::Release);
+            PAGE_TAP.listen(false);
             crate::discard_window_input(&WHEEL);
             *MAP_BUTTONS.lock() = MapButtons::Off;
         } else if msg == host::os::WM_SETFOCUS || msg == host::os::WM_ACTIVATE {
@@ -883,9 +937,11 @@ mod game {
         // The raw-input thread sleeps during overlay mode. Only the original foreground
         // game window may latch an exit tap, never an unrelated window of this process.
         let overlay = crate::overlay::on();
-        if overlay && matches!(msg, 0x0100 | 0x0104 | 0x0201..=0x020D)
-            && HOOKED_HWND.load(Ordering::Acquire) == hwnd as isize && host::os::in_front(hwnd)
-        {
+        let in_front = || HOOKED_HWND.load(Ordering::Acquire) == hwnd as isize && host::os::in_front(hwnd);
+        if overlay && matches!(msg, 0x0100 | 0x0104 | 0x0201..=0x020D) && in_front() {
+            if !crate::overlay::external() {
+                PAGE_TAP.message(msg, wparam, lparam);
+            }
             crate::confine::overlay_message(msg, wparam, lparam);
         }
         // A short drag can finish before the first map sample with Mouse1 down.
@@ -907,7 +963,10 @@ mod game {
         if msg == WM_SYSCOMMAND && wparam & 0xFFF0 == SC_KEYMENU && PRESSURE_ALT.load(Ordering::Relaxed) {
             return 0;
         }
-        if msg == host::os::WM_MOUSEWHEEL && !overlay && camera::window_focused() {
+        // The key page hears the wheel while it waits for a key (the step keeps it from the game).
+        if msg == host::os::WM_MOUSEWHEEL && crate::overlay::accepts_wheel(
+            crate::overlay::external(), crate::keymenu::capturing(), camera::window_focused(), in_front,
+        ) {
             add_wheel(i32::from(((wparam >> 16) as u16) as i16));
         }
         let r = host::os::call_window_proc(OLD_WNDPROC.load(Ordering::Acquire), hwnd, msg, wparam, lparam);
@@ -943,6 +1002,7 @@ mod game {
         }
         pointer::poll();
         if pointer::take_focus_loss() {
+            PAGE_FOCUS_LOST.store(true, Ordering::Release);
             camera::set_focused(false);
         }
         let (dx, dy) = pointer::take_motion();
@@ -1024,6 +1084,9 @@ mod game {
         WidePath::join(&[&sys::exe_dir()], INI)
     }
 
+    /// The player's file as it was before "Restore all" on the key page.
+    const BEFORE_RESTORE: &str = "truekeys.ini.before-restore";
+
     use crate::runfiles::{STATUS_EVERY_MS, STATUS_FILE};
 
     impl Controls {
@@ -1043,8 +1106,8 @@ mod game {
         /// Reads the bindings file if it changed (or `force`).
         fn load_config(&mut self, force: bool) {
             let path = ini_path();
-            if sys::file_attributes(&path).is_none() {
-                let ok = sys::write_file_atomic(&path, DEFAULT_INI.as_bytes());
+            if self.cfg_stamp.is_none() && sys::file_attributes(&path).is_none() {
+                let ok = sys::write_file_checked(&path, None, DEFAULT_INI.as_bytes());
                 let l = alloc::format!("CONFIG {INI} not found: wrote the default ({})", if ok { "ok" } else { "FAILED" });
                 self.log.line(&l);
             }
@@ -1052,8 +1115,8 @@ mod game {
             if !force && stamp == self.cfg_stamp {
                 return;
             }
-            let text = match sys::read_file(&path, 1 << 20) {
-                Some(b) => String::from_utf8_lossy(&b).into_owned(),
+            let text = match sys::read_file(&path, INI_LIMIT) {
+                Some(b) => crate::keymenu::file_text(b),
                 None => {
                     self.log.line("CONFIG could not read the file; keeping the bindings in use");
                     return;
@@ -1114,7 +1177,105 @@ mod game {
             crate::phone_surface::appearance(cfg.mouse.phone_dot);
             self.boost = crate::vehicle_boost::Route::new(&cfg);
             self.car_throttle = crate::car_throttle::CarThrottle::new(&cfg);
+            if self.status_loads > 1 && crate::rekey::prompts_change(&self.cfg, &cfg) {
+                runtime::note_keys_changed();
+            }
             self.cfg = cfg;
+            self.key_page.loaded(&text, &self.cfg.mouse, crate::rebind::letters(host::os::letter_keys()));
+            self.key_page_show();
+        }
+
+        /// The keys and settings in use, on the key page.
+        fn key_page_show(&self) {
+            crate::keymenu::shown(&self.key_page.labels(&|c| crate::keymenu::page_label(&self.cfg, c, host::os::key_sign)));
+        }
+
+        /// One frame of the key page (keymenu.rs): the key it waits for, and what goes into the file.
+        /// Return the same wheel sample for the game when the page is not listening.
+        fn key_page_step(&mut self, now: u64, down: &dyn Fn(Option<u16>) -> Option<u16>) -> u64 {
+            let letters = || crate::rebind::letters(host::os::letter_keys());
+            let name = |c: u16| crate::keymenu::page_label(&self.cfg, c, host::os::key_sign);
+            let ui = crate::keymenu::UI.try_lock();
+            let wheel = crate::sample_wheel(&WHEEL, ui.is_none(), crate::keymenu::capturing());
+            let Some(mut ui) = ui else { return wheel };
+            if PAGE_FOCUS_LOST.load(Ordering::Acquire) && PAGE_FOCUS_LOST.swap(false, Ordering::AcqRel) {
+                ui.lost_focus();
+            }
+            let accept = self.accept_down;
+            let tap = self.key_page.listens_for_taps(&ui, now).then(|| PAGE_TAP.first()).flatten();
+            // A tap can start a choice. Only the live sample can keep it down.
+            let sample = |key: Option<u16>| if key.is_none() { tap.or_else(|| down(key)) } else { down(key) };
+            let change = self.key_page.step(&mut ui, now, accept, &sample, wheel as i32, &letters, &name);
+            PAGE_TAP.listen(self.key_page.listens_for_taps(&ui, now));
+            let notes = core::mem::take(&mut ui.notes);
+            drop(ui);
+            for l in notes {
+                self.log.line(&l);
+            }
+            if crate::menu::ALERT_SEEN.swap(u32::MAX, Ordering::Relaxed) == 0 {
+                self.log.line("KEYMENU a click found no button of the alert");
+            }
+            crate::keymenu::set_capturing(self.key_page.capturing(now));
+            if let Some(change) = change.filter(|c| self.can_go_live(c)) {
+                let ok = self.write_ini(&change);
+                self.log.line(&alloc::format!("KEYMENU {}: {}", change.what, if ok { "written" } else { "the file could not be written" }));
+                self.key_page.written(&mut crate::keymenu::UI.lock(), &change, ok);
+                if ok {
+                    self.load_config(true);
+                }
+            }
+            if self.key_page.take_new() {
+                self.key_page_show();
+            }
+            wheel
+        }
+
+        /// Whether the game can take the key page's change while it runs. If not, the page says so
+        /// and the whole change is dropped before anything is written.
+        fn can_go_live(&mut self, change: &crate::keymenu::Change) -> bool {
+            let after = Config::parse_for_host(&change.text, host::native::on()).0;
+            let base = host::hooks::game_base();
+            let ok = crate::rekey::live(&self.cfg, &after, listeners_known(base));
+            if !ok {
+                self.log.line(&alloc::format!("KEYMENU {}: not while the game runs (other [native] actions, or no listener registry); nothing written", change.what));
+                self.key_page.refused(&mut crate::keymenu::UI.lock());
+            } else if self.cfg.keybind != after.keybind && full_rebind_pending(base) {
+                self.log.line(&alloc::format!("KEYMENU {}: full rebind pending; nothing written", change.what));
+                self.key_page.rebuilding(&mut crate::keymenu::UI.lock());
+                return false;
+            }
+            ok
+        }
+
+        /// Writes the key page's change, unless the file changed since it was read.
+        fn write_ini(&mut self, change: &crate::keymenu::Change) -> bool {
+            let path = ini_path();
+            let Some(old) = sys::read_file(&path, INI_LIMIT) else { return false };
+            if self.cfg_stamp.is_none() || sys::file_stamp(&path) != self.cfg_stamp || !self.key_page.matches_file(&old) {
+                self.load_config(true);
+                return false;
+            }
+            let data = change.text.as_bytes();
+            if data.len() > INI_LIMIT || data.is_empty() || data.contains(&0) {
+                return false;
+            }
+            if data == old {
+                return true;
+            }
+            if change.keep_old {
+                // Never overwrite the first restore point or the installer's numbered backups.
+                let mut backup = WidePath::join(&[&sys::exe_dir()], BEFORE_RESTORE);
+                for n in 1..=999 {
+                    if sys::file_attributes(&backup).is_none() {
+                        break;
+                    }
+                    backup = path.with_suffix(&alloc::format!(".before-{n}"));
+                }
+                if !sys::write_file_checked(&backup, None, &old) {
+                    return false;
+                }
+            }
+            sys::write_file_checked(&path, Some(&old), data)
         }
 
         fn name(&self, id: usize) -> String {
@@ -1336,7 +1497,8 @@ mod game {
                         // A hidden mapping known by its binding goes to the native key of the
                         // action it belongs with (when that action has one), before the
                         // by-source rules below.
-                        let by_binding = HIDDEN_BY_BINDING.iter().find(|&&(b, _)| b == binding).and_then(|&(_, a)| key_of(a));
+                        let tied_to = HIDDEN_BY_BINDING.iter().find(|&&(b, _)| b == binding).map(|&(_, a)| a);
+                        let by_binding = tied_to.and_then(key_of);
                         let keypad = super::keypad_direction(binding);
                         let (tag, key) = if by_binding.is_some() {
                             ("DPADMAP", by_binding)
@@ -1357,6 +1519,12 @@ mod game {
                         } else {
                             ("LOOKUP", None)
                         };
+                        let tied = match tag {
+                            "DPADMAP" if by_binding.is_some() => tied_to,
+                            "WHEELMAP" => Some("OPEN_WHEEL_MENU"),
+                            "FOCUSMAP" => Some("SPECIAL_ABILITY"),
+                            _ => None,
+                        };
                         let mut what = String::from("left alone");
                         if let (Some(key), true) = (key, count <= 4 && srcs.len() == count) {
                             let alloc_fn: unsafe extern "system" fn(usize, usize) -> usize = core::mem::transmute(base + 0x04D9_C140);
@@ -1370,6 +1538,9 @@ mod game {
                                     ((list + 0x10 + 12 * i) as *mut [u32; 3]).write_unaligned([u32::from(key), 0xF000, third]);
                                 }
                                 adopt(&mut k.own_lists, k.lists_pad, list, cur, entries, count);
+                                if let Some(l) = k.own_lists.last_mut() {
+                                    l.tied = tied;
+                                }
                                 ((m + 0x10) as *mut usize).write_unaligned(list);
                                 match k.lbmaps.iter().position(|&(mm, _, _)| mm == m) {
                                     Some(i) => k.lbmaps[i] = (m, list, k.lbmaps[i].2),
@@ -1518,7 +1689,6 @@ mod game {
             const GET_DEVICE_ID: usize = 0x0545_79F0;
             const ATTACH_DEVICE: usize = 0x041C_9310;
             const MARK_ROUTING_DIRTY: usize = 0x01BA_5250;
-            const MAPPER: usize = 0x0AB7_7B90;
             const ALLOC: usize = 0x04D9_C140;
             let mut want: BTreeMap<usize, u16> = BTreeMap::new();
             let mut want_combo: BTreeMap<usize, u16> = BTreeMap::new();
@@ -1564,8 +1734,7 @@ mod game {
                 want.insert(cut, crate::grate::SOURCE);
             }
             // Not while the game has a full rebind pending (it would replace the mappings).
-            // SAFETY: a flag byte in the mapped image.
-            let rebind_pending = unsafe { ((base_now + MAPPER + 0x2788) as *const u8).read_volatile() } != 0;
+            let rebind_pending = full_rebind_pending(base_now);
             let atm_screen = crate::menu::atm_screen(base_now);
             let mut remap_atm = |(id, original, replacement)| {
                 if want.get(&id) != Some(&original) || want_combo.contains_key(&id) {
@@ -1649,11 +1818,66 @@ mod game {
                         k.log.line(&l);
                     }
                 }
-                // Undo actions no longer wanted, or whose key changed.
+                // An action on another key now (the file was saved in mid-game): the mod's own lists
+                // change in place, as for the device in use, and the game files its input listeners
+                // again. The ATM's own swap below stays as it is.
+                let atm = atm_amount_targets(k.atm_amount_keys).map(|t| t.0);
+                let mut rekeyed: Vec<String> = Vec::new();
+                if !rebind_pending {
+                    for (&id, bound) in &mut k.keybound {
+                        let Some(&key) = want.get(&id) else { continue };
+                        let second = want_combo.get(&id).copied();
+                        if atm.contains(&id) || bound.1.is_empty() || (key == bound.0 && second.as_ref() == k.keycombo.get(&id)) {
+                            continue;
+                        }
+                        let sources = [key, second.unwrap_or(key)];
+                        for l in k.own_lists.iter_mut().filter(|l| bound.1.iter().any(|&(mine, _)| mine == l.at)) {
+                            l.rekey(&sources, k.lists_pad);
+                        }
+                        rekeyed.push(alloc::format!("{} {} -> {}", table_name(id), config::key_name(bound.0), config::key_name(key)));
+                        bound.0 = key;
+                        match second {
+                            Some(c) => k.keycombo.insert(id, c),
+                            None => k.keycombo.remove(&id),
+                        };
+                    }
+                    for (id, bound) in &mut k.axisbound {
+                        let Some(halves) = want_axis.get(id) else { continue };
+                        // The same halves in the same order: each entry only gets its other key.
+                        if bound.0 == *halves || bound.1.is_empty() || !bound.0.iter().map(|h| h.1).eq(halves.iter().map(|h| h.1)) {
+                            continue;
+                        }
+                        let sources: Vec<u16> = halves.iter().map(|h| h.0).collect();
+                        for l in k.own_lists.iter_mut().filter(|l| bound.1.iter().any(|&(mine, _)| mine == l.at)) {
+                            l.rekey(&sources, k.lists_pad);
+                        }
+                        rekeyed.push(alloc::format!("{} (axis)", table_name(*id)));
+                        bound.0 = halves.clone();
+                    }
+                    // The hidden mappings that go with an action follow its key.
+                    for l in &mut k.own_lists {
+                        let Some(name) = l.tied else { continue };
+                        let Some(&(_, key)) = k.cfg.keybind.iter().find(|(a, _)| a == name) else { continue };
+                        if l.rekey(&[key], k.lists_pad) {
+                            rekeyed.push(alloc::format!("{name}'s hidden mapping"));
+                        }
+                    }
+                }
+                if !rekeyed.is_empty() {
+                    changed = true;
+                    ((base_now + LISTENERS_STALE) as *mut u8).write(1);
+                    k.relisten = RELISTEN_FRAMES;
+                    let l = alloc::format!("KEYBIND changed in place: {}", rekeyed.join(", "));
+                    k.log.line(&l);
+                }
+                // Undo actions no longer wanted, or whose key changed. While the game has a rebind
+                // pending, an action that only changed keys waits: it is rekeyed in place after it.
+                let waits = |id: &usize, wanted: bool| rebind_pending && wanted && !atm.contains(id);
                 let stale: Vec<usize> = k
                     .keybound
                     .iter()
                     .filter(|(id, b)| want.get(id) != Some(&b.0) || want_combo.get(id) != k.keycombo.get(id))
+                    .filter(|(id, _)| !waits(id, want.contains_key(id)))
                     .map(|(id, _)| *id)
                     .collect();
                 for id in stale {
@@ -1721,7 +1945,12 @@ mod game {
                 // Axis halves: one list per mapping with an entry per half, the entry's flag byte
                 // (low byte of the third field) 1 = negative half, 0 = positive half, as the game's
                 // own stick entries (GAME_MENU_STICK_UP: 0x3011 / 1; _DOWN: 0x3011 / 0).
-                let stale_axis: Vec<usize> = k.axisbound.iter().filter(|(id, b)| want_axis.get(id) != Some(&b.0)).map(|(id, _)| *id).collect();
+                let stale_axis: Vec<usize> = k
+                    .axisbound
+                    .iter()
+                    .filter(|(id, b)| want_axis.get(id) != Some(&b.0) && !waits(id, want_axis.contains_key(id)))
+                    .map(|(id, _)| *id)
+                    .collect();
                 for id in stale_axis {
                     let (_, lists) = k.axisbound.remove(&id).unwrap();
                     changed |= restore_lists(base_now, id, &lists);
@@ -2030,8 +2259,18 @@ mod game {
     const LISTENERS_STALE: usize = 0x0AB7_B151;
     /// The registry's read of that byte (cmp byte [rip+..], 1): `host_pad = auto` needs it there.
     const LISTENERS_STALE_READ: (usize, [u8; 7]) = (0x0097_C37C, [0x80, 0x3D, 0xCE, 0xED, 0x1F, 0x0A, 0x01]);
+    /// Whether the registry reads that byte where the supported build does.
+    fn listeners_known(base: usize) -> bool {
+        // SAFETY: the game image is mapped at `base`; seven bytes of its code.
+        base != 0 && unsafe { core::slice::from_raw_parts((base + LISTENERS_STALE_READ.0) as *const u8, 7) } == LISTENERS_STALE_READ.1
+    }
+    const MAPPER: usize = 0x0AB7_7B90;
+    fn full_rebind_pending(base: usize) -> bool {
+        // SAFETY: the same flag byte in the mapped game image guards both saving and applying keys.
+        base == 0 || unsafe { ((base + MAPPER + 0x2788) as *const u8).read_volatile() } != 0
+    }
     /// The mapper's routing-dirty byte (MARK_ROUTING_DIRTY sets it, the rebuild clears it).
-    const ROUTING_DIRTY: usize = 0x0AB7_7B90 + 0x2787;
+    const ROUTING_DIRTY: usize = MAPPER + 0x2787;
     /// Frames the byte is set for after a change of sources, at most.
     const RELISTEN_FRAMES: u8 = 30;
 
@@ -2059,8 +2298,9 @@ mod game {
         let exit_tap = was_overlay && crate::confine::take_overlay_tap(k.cfg.overlay_key);
         let presses = host::os::take_presses();
         let mut table = host::keys::read_game_keyboard();
+        let overlay_key = k.cfg.overlay_key;
         let overlay_down = |code| {
-            if exit_tap && Some(code) == k.cfg.overlay_key {
+            if exit_tap && Some(code) == overlay_key {
                 return true;
             }
             if config::is_mouse_button(code) {
@@ -2070,7 +2310,9 @@ mod game {
                     || host::os::async_key_down(i32::from(code)))
             }
         };
-        if let Some(on) = k.overlay.step(k.cfg.overlay_key, switch_focus, overlay_down) {
+        // A key pressed for the key page is no overlay switch, even the switch's own.
+        let switching = switch_focus && !crate::keymenu::capturing();
+        if let Some(on) = k.overlay.step(k.cfg.overlay_key, switching, overlay_down) {
             k.overlay.publish();
             k.log.line(if on { "OVERLAY mode on: the cursor is free, the game gets no keys or clicks" } else { "OVERLAY mode off" });
             if on {
@@ -2081,6 +2323,21 @@ mod game {
                 }
             }
         }
+        // One sample for both paths. A notch arriving after this swap belongs to the next step.
+        let wheel_sample = {
+            let page_focus = switch_focus && !crate::overlay::external();
+            if !page_focus {
+                PAGE_FOCUS_LOST.store(true, Ordering::Release);
+            }
+            let down = |key: Option<u16>| {
+                let is = |c: &u16| page_focus && overlay_down(*c);
+                match key {
+                    Some(c) => Some(c).filter(is),
+                    None => crate::keymenu::candidates().find(is),
+                }
+            };
+            k.key_page_step(now, &down)
+        };
         let overlay = crate::overlay::on();
         if was_overlay || overlay {
             let key = k.overlay.exit_key(k.cfg.overlay_key).filter(|_| switch_focus && !host::native::on());
@@ -2103,7 +2360,6 @@ mod game {
         // Scroll notches become key presses one at a time: each press lasts wheel_ms, then the key
         // stays up for a gap before the next, and at most 2 notches wait (a fast spin is 1-2
         // steps, not a jump through the whole list).
-        let wheel_sample = WHEEL.swap(0, Ordering::Relaxed);
         let wheel_sample = if was_overlay || focus.is_none() { 0 } else { wheel_sample };
         let wheel_delta = (wheel_sample >> 32) as i32;
         let wheel = wheel_sample as i32;
@@ -2187,14 +2443,15 @@ mod game {
 
         let spare = |c: usize| (0x7C..=0x87).contains(&c);
         let keys_down = wheel != 0
+            // A key asked for by the key page: what the host makes of it is no controller.
+            || crate::keymenu::capturing()
             || held.iter().any(|&c| !spare(usize::from(c)))
             || table.0.iter().enumerate().any(|(c, &d)| d & KEY_DOWN != 0 && !spare(c));
         let auto = k.cfg.host_pad == config::HostPad::Auto;
-        // SAFETY: the game image is mapped at `base`; seven bytes of its code.
         let auto_ok = k.installed.pad
             && k.installed.input
             && auto
-            && unsafe { core::slice::from_raw_parts((base + LISTENERS_STALE_READ.0) as *const u8, 7) } == LISTENERS_STALE_READ.1;
+            && listeners_known(base);
         if auto && !auto_ok && !k.auto_warned {
             k.auto_warned = true;
             k.log.line("DEVICE host_pad = auto needs the pad hooks, the input update hook and the supported build's listener registry, which are not all there: the host's pad is ignored");
@@ -3483,6 +3740,10 @@ mod game {
         if k.door.route(now, door_press, &held, &mut virt) {
             values.entry(crate::door::HOLD).or_insert(1.0);
         }
+        // Accept in a menu, for the key page: its key, or a click on a row of the list.
+        let accept = crate::keymenu::accept_key(&k.cfg.keybind);
+        k.accept_down = state == "menu" && accept.is_some_and(|a| held.contains(&a) || virt.contains(&a))
+            && (!held.contains(&0x01) || crate::menu::click_on_row());
         virt.sort_unstable();
         virt.dedup();
         if k.kb_dev < 32 {
@@ -4577,6 +4838,10 @@ mod game {
                 let l = alloc::format!("HOOKS {n}");
                 log.line(&l);
             }
+            log.line(&match crate::keymenu::install(base, host::hooks::game_size()) {
+                Ok(how) => alloc::format!("KEYMENU the key page: {how}"),
+                Err(e) => alloc::format!("KEYMENU no key page: {e}"),
+            });
             match hooks::install_lookup(base, host::hooks::game_size()) {
                 Ok(()) => {
                     log.line("WHEELMAP hidden mappings (the wheel's LB, focus mode's L3+R3, the radio menu's D-pad left) are caught as the game walks them and rebound natively");
@@ -4718,6 +4983,8 @@ mod game {
                 grate: Default::default(),
                 virt_down: Vec::new(),
                 overlay: crate::overlay::Switch::default(),
+                key_page: Default::default(),
+                accept_down: false,
                 door: Default::default(),
                 talk_shut: Vec::new(),
                 picker_open: false,
@@ -5092,6 +5359,18 @@ mod game {
         pub fn atm_hints() -> [bool; 2] {
             let hints = ATM_HINTS.load(Ordering::Relaxed);
             [hints & 1 != 0, hints & 2 != 0]
+        }
+
+        static KEYS_CHANGED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+        /// truekeys.ini was read again with other keys: the prompts on screen still show the old ones.
+        pub(crate) fn note_keys_changed() {
+            KEYS_CHANGED.fetch_add(1, Ordering::Release);
+        }
+
+        /// How many times that happened.
+        pub fn keys_changed() -> u32 {
+            KEYS_CHANGED.load(Ordering::Acquire)
         }
 
         static WHEEL_OPEN: AtomicBool = AtomicBool::new(false);

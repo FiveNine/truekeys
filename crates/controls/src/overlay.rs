@@ -10,7 +10,28 @@ static ON: AtomicBool = AtomicBool::new(false);
 
 #[inline]
 pub fn on() -> bool {
+    external() || capturing()
+}
+
+/// The mod overlay alone. It takes priority over the pause page.
+pub fn external() -> bool {
     ON.load(Relaxed)
+}
+
+/// During key capture the camera is deliberately unfocused. Only the original game
+/// window in front can supply a notch then. Leave ordinary camera input alone.
+pub fn accepts_wheel(external: bool, capture: bool, raw_focus: bool, in_front: impl FnOnce() -> bool) -> bool {
+    !external && if capture { in_front() } else { raw_focus }
+}
+
+/// The key page waits for a key (keymenu.rs): the game gets none, as in the mode.
+#[cfg(not(test))]
+fn capturing() -> bool {
+    crate::keymenu::capturing()
+}
+#[cfg(test)]
+fn capturing() -> bool {
+    false
 }
 
 /// Own the complete toggle press, including a hold that crosses a settings reload.
@@ -62,6 +83,17 @@ impl Switch {
 mod tests {
     use super::*;
     use crate::config::key_code;
+
+    #[test]
+    fn only_the_foreground_key_page_can_hear_a_wheel_while_the_camera_sleeps() {
+        assert!(accepts_wheel(false, true, false, || true));
+        assert!(!accepts_wheel(false, true, true, || false));
+        assert!(!accepts_wheel(true, true, false, || panic!()));
+        assert!(!accepts_wheel(true, false, true, || panic!()));
+        for focused in [true, false] {
+            assert_eq!(accepts_wheel(false, false, focused, || panic!()), focused);
+        }
+    }
 
     #[test]
     fn one_change_per_press() {

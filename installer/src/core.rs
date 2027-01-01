@@ -105,7 +105,8 @@ impl Status {
     }
 }
 
-/// A file only truekeys makes: `truekeys.ini` (and its `.before-<n>` backups), `truekeys.log`,
+/// A file only truekeys makes: `truekeys.ini` (and its `.before-<n>` backups, and the in-game key
+/// page's `.before-restore`), `truekeys.log`,
 /// `truekeys-run<n>.log`, the dev tools' `truekeys-*.txt` / `.tsv` dumps, the icon library, and
 /// the temporary files of the installer (`*.truekeys-tmp`) and the runtime (`*.tmp` of those).
 fn truekeys_file(name: &str) -> bool {
@@ -130,7 +131,7 @@ fn truekeys_file(name: &str) -> bool {
         return true;
     }
     let n = n.strip_suffix(".tmp").unwrap_or(&n);
-    matches!(n, INI | "truekeys.log" | "truekeys-status.txt" | "truekeys-bindings-dump.tsv")
+    matches!(n, INI | "truekeys.ini.before-restore" | "truekeys.log" | "truekeys-status.txt" | "truekeys-bindings-dump.tsv")
         || numbered(n, "truekeys-run", ".log")
         || ["truekeys-dump-", "truekeys-names-", "truekeys-timeline-", "truekeys-menu-tree-"]
             .iter()
@@ -1018,6 +1019,7 @@ mod tests {
             INI,
             "truekeys.ini.before-1",
             "truekeys.ini.before-2",
+            "truekeys.ini.before-restore",
             "truekeys.log",
             "truekeys-run1.log",
             "truekeys-run12.log",
