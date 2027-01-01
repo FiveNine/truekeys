@@ -131,6 +131,19 @@ two files look alike but mean different things, and VODKA stops with an error su
 
 Without the option, `truekeys-run<N>.log` says when VODKA's mode is on.
 
+### CNF
+
+CNF uses the FidelityFX loader in its own `bin` folder and never loads the game folder's, so after
+installing truekeys in the game folder, put it there by hand, with CNF closed:
+
+1. In CNF's `bin` folder, rename `amd_fidelityfx_loader_dx12.dll` to
+   `amd_fidelityfx_loader_xbox_original.dll`.
+2. Copy `amd_fidelityfx_loader_xbox.dll` from the game folder to CNF's `bin` folder and name the
+   copy `amd_fidelityfx_loader_dx12.dll`.
+
+Copy it again after updating truekeys, without repeating step 1. **Uninstall** doesn't touch CNF's
+folder: to take truekeys out, delete the copy and give CNF's own file its name back.
+
 ### Antivirus warnings
 
 The installer isn't code-signed yet, and a plug-in that stands in for a game DLL, patches the game's
