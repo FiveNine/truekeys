@@ -779,6 +779,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn loaded_settings_can_opt_out_before_the_phone_ui_is_installed() {
+        assert!(Config::parse(DEFAULT_INI).0.mouse.phone_pointer());
+        for option in ["phone_touch = off", "phone_navigation_sensitivity = 0.25", "camera = off"] {
+            let (cfg, notes) = Config::parse(&alloc::format!("[mouse]\n{option}\n"));
+            assert!(notes.is_empty(), "{notes:?}");
+            assert!(!cfg.mouse.phone_pointer(), "{option}");
+        }
+    }
+
     fn pointer() -> Finger {
         let mut f = Finger::default();
         f.step(sample(0, false, (300, 300)), 1., 80);

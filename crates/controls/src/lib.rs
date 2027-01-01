@@ -2610,8 +2610,7 @@ mod game {
             crate::phone_surface::pressed(now);
         }
         if open_press || k.phone_call.tracking_press() {
-            k.phone_call.key(now, track_open && crate::phone_surface::available() && k.cfg.mouse.phone_touch
-                && k.cfg.mouse.camera != CameraMode::Off && phone_sensitivity <= 0.,
+            k.phone_call.key(now, track_open && crate::phone_surface::available() && k.cfg.mouse.phone_pointer(),
                 open_press, held.iter().any(|&vk| k.cfg.native_is("PHONE",vk)));
         }
         let phone_was = k.phone_browsed;
@@ -2753,9 +2752,9 @@ mod game {
         let list_open = k.picker_open || car_list;
         let keyboard_live = focus.is_some() && world && !pad_mode;
         let phone_click = held.contains(&0x01);
-        let touch_allowed = crate::phone_surface::available() && phone_here && !phone_mode.motion_nav && keyboard_live && !photo && !on_map
+        let touch_allowed = crate::phone_surface::available() && phone_here && keyboard_live && !photo && !on_map
             && !was_overlay && !interrupted && !switched
-            && state != "menu" && k.cfg.mouse.phone_touch && k.cam_ok && k.cfg.mouse.camera != CameraMode::Off
+            && state != "menu" && k.cam_ok && k.cfg.mouse.phone_pointer()
             && phone_menu.as_deref().is_some_and(|m|crate::phone_touch::menu_tap(&k.cfg,m));
         let touch_view = crate::phone_surface::sample_page(touch_allowed, now, phone_scrolls);
         let touch_now = touch_view.is_some();
@@ -4859,18 +4858,6 @@ mod game {
             let raw = camera::resolve_raw_input();
             let checked = camera::check(base);
             state.cam_ok = checked && !raw.contains("not found");
-            crate::phone_surface::appearance(state.cfg.mouse.phone_dot);
-            if state.menu_ok && state.cam_ok && state.cfg.mouse.phone_touch
-                && state.cfg.mouse.phone_navigation_sensitivity == 0.
-                && state.cfg.mouse.camera != CameraMode::Off
-            {
-                let linked = crate::phone_surface::install(base, host::hooks::game_size());
-                state.log.line(if linked {
-                    "PHONE pointer ready on the supported phone UI"
-                } else {
-                    "PHONE no matching UI, keeping the keyboard and menu controls"
-                });
-            }
             let l = alloc::format!(
                 "MOUSE raw input: {raw}; camera functions {}",
                 if checked { "match the supported build" } else { "DIFFERENT (direct camera off)" }
@@ -4886,6 +4873,16 @@ mod game {
                 wheel_y: [id(&state, "HUD_QUICK_SELECT_RIGHT_AXIS_Y"), id(&state, "RADIAL_MENU_NAV_UD")],
             };
             state.load_config(true);
+            // The initial Config::default() has the pointer enabled. Read
+            // the player's settings before installing any phone UI sites.
+            if state.menu_ok && state.cam_ok && state.cfg.mouse.phone_pointer() {
+                let linked = crate::phone_surface::install(base, host::hooks::game_size());
+                state.log.line(if linked {
+                    "PHONE pointer ready on the supported phone UI"
+                } else {
+                    "PHONE no matching UI, keeping the keyboard and menu controls"
+                });
+            }
             state.cfg_check_at = sys::now_ms() + 1000;
             // VODKA's own keyboard mode (vodka.rs): once, from the file VODKA's launcher passed.
             let (found, l) = crate::vodka::check(state.cfg.vodka);

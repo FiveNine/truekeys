@@ -217,6 +217,13 @@ pub struct Mouse {
     pub plane_sensitivity: f32,
 }
 
+impl Mouse {
+    /// Use the same policy at startup and after a settings reload.
+    pub(crate) fn phone_pointer(&self) -> bool {
+        self.phone_touch && self.phone_navigation_sensitivity == 0. && self.camera != CameraMode::Off
+    }
+}
+
 impl Default for Mouse {
     fn default() -> Self {
         Mouse {
