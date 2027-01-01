@@ -269,6 +269,31 @@ unsafe extern "system" fn raw_wndproc(hwnd: host::os::Hwnd, msg: u32, wparam: us
     host::os::def_window_proc(hwnd, msg, wparam, lparam)
 }
 
+/// CNF's raw-input window class, "GameInputDevices": its menu takes clicks and the wheel there.
+const CNF_INPUT_CLASS: [u16; 17] = [
+    b'G' as u16, b'a' as u16, b'm' as u16, b'e' as u16, b'I' as u16, b'n' as u16, b'p' as u16, b'u' as u16, b't' as u16,
+    b'D' as u16, b'e' as u16, b'v' as u16, b'i' as u16, b'c' as u16, b'e' as u16, b's' as u16, 0,
+];
+
+/// A process has one raw mouse registration, and ours took CNF's. Overlay mode gives it back, so
+/// CNF's own menu gets clicks; leaving the mode takes it again. Other hosts are left alone.
+/// Returns whether the registration changed hands.
+pub fn lend_mouse(overlay: bool) -> bool {
+    let exe = host::sys::process_exe();
+    let name = b"\\cnf.exe";
+    let is_cnf = exe.len() >= name.len()
+        && exe[exe.len() - name.len()..].iter().zip(name).all(|(&a, &b)| a < 0x80 && (a as u8).eq_ignore_ascii_case(&b));
+    if !is_cnf || RAW_THREAD_STATE.load(Ordering::Acquire) != 2 {
+        return false;
+    }
+    let to = if overlay {
+        host::os::own_message_window(&CNF_INPUT_CLASS)
+    } else {
+        RAW_THREAD_HWND.load(Ordering::Acquire) as host::os::Hwnd
+    };
+    host::os::register_raw_mouse_input(to, host::os::RIDEV_INPUTSINK)
+}
+
 /// Static NUL-terminated UTF-16 class name: "TruekeysRawMouseInput".
 const RAW_CLASS_NAME: [u16; 22] = [
     b'T' as u16, b'r' as u16, b'u' as u16, b'e' as u16, b'k' as u16, b'e' as u16, b'y' as u16, b's' as u16,

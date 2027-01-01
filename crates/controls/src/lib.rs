@@ -2073,6 +2073,9 @@ mod game {
         if let Some(on) = k.overlay.step(k.cfg.overlay_key, switch_focus, overlay_down) {
             k.overlay.publish();
             k.log.line(if on { "OVERLAY mode on: the cursor is free, the game gets no keys or clicks" } else { "OVERLAY mode off" });
+            if camera::lend_mouse(on) {
+                k.log.line(if on { "MOUSE raw input given to CNF's menu" } else { "MOUSE raw input taken back from CNF" });
+            }
             if on {
                 let key = k.cfg.prompt_label(k.cfg.overlay_key).unwrap_or_default();
                 // SAFETY: the supported image is mapped at `base`; this is the per-frame step.
