@@ -17,6 +17,8 @@ extern crate alloc;
 mod config;
 mod glyphs;
 mod icons;
+#[cfg(all(feature = "cnf", not(test)))]
+mod cnf;
 #[cfg(all(any(feature = "standin", feature = "pengvin", feature = "asi"), not(test)))]
 mod standin;
 
