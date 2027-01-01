@@ -27,6 +27,7 @@ jobs:
           cargo build --release
           cargo build --release -p truekeys-runtime --features standin --target-dir target/standin
           cargo build --release -p truekeys-runtime --features pengvin --target-dir target/pengvin
+          cargo build --release -p truekeys-runtime --features cnf --target-dir target/cnf
       - name: Icon library
         run: python3 tools/build_icon_library.py
       - name: Installer (Linux)
@@ -58,6 +59,11 @@ jobs:
           path: |
             target/standin/x86_64-pc-windows-msvc/release/truekeys_runtime.dll
             out/input_icons_truekeys.gfx
+      # The CNF host's bin\avrt.dll, published beside the installers.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cnf
+          path: target/cnf/x86_64-pc-windows-msvc/release/truekeys_runtime.dll
 
   installer-windows:
     needs: build
@@ -104,12 +110,19 @@ jobs:
         with:
           name: installers
           path: artifacts
+      - uses: actions/download-artifact@v4
+        with:
+          name: cnf
+          path: artifacts
+      - name: Name the CNF build avrt.dll
+        run: mv artifacts/truekeys_runtime.dll artifacts/avrt.dll
       - name: Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
             artifacts/truekeys-*-windows.zip
             artifacts/truekeys
+            artifacts/avrt.dll
             artifacts/LICENSE.txt
             artifacts/THIRD-PARTY.txt
           fail_on_unmatched_files: true

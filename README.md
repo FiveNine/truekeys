@@ -117,11 +117,13 @@ CNF (`cnf.exe`, build `cnf-ee424ca0e9`) answers the game's FidelityFX loader its
 call goes on to Windows' own, it waits until CNF has mapped the game, then starts truekeys at the
 game's entry point.
 
+Take `avrt.dll` from the release and copy it to `<CNF>\bin\avrt.dll`. To build it yourself:
+
 ```sh
 cargo build --release -p truekeys-runtime --features cnf --target-dir target/cnf
 ```
 
-Copy `target\cnf\x86_64-pc-windows-msvc\release\truekeys_runtime.dll` to `<CNF>\bin\avrt.dll`.
+Then copy `target\cnf\x86_64-pc-windows-msvc\release\truekeys_runtime.dll` to `<CNF>\bin\avrt.dll`.
 It writes its own start log to `bin\truekeys-cnf.log` and stays off when `CNF_NO_TRUEKEYS=1` is
 set; delete `bin\avrt.dll` to remove it. truekeys itself stays installed in the game folder as
 usual.
