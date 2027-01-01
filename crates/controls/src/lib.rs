@@ -3837,9 +3837,10 @@ mod game {
                 let mut cfg_mouse = k.cfg.mouse;
                 cfg_mouse.camera = camera_mode;
                 if menu_blocks_look {
-                    // The barber reads LOOK in the preview. Leave explicit
+                    // The barber and the car shop read LOOK in the preview. Leave explicit
                     // look bindings alone and drain motion in other in-world lists.
-                    cfg_mouse.camera = if shop_preview && !wheel_now
+                    cfg_mouse.camera = if (shop_preview || car_shop && !k.picker_open)
+                        && cfg_mouse.camera != CameraMode::Off && !wheel_now
                         && [k.ids.look_lr, k.ids.look_ud].iter().all(|id| id.is_some_and(|i| !values.contains_key(&i)))
                     {
                         CameraMode::Look
