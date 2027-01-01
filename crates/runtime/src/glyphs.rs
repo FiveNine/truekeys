@@ -539,16 +539,30 @@ fn key_now(st: &State, action: &str) -> Option<u16> {
     icons::key_for_action(&st.cfg, st.state, action).or_else(|| icons::key_for_action_anywhere(&st.cfg, action))
 }
 
-/// Axes whose prompt shows both keys side by side (negative, then positive): the stash's
-/// horizontal axis, the claw arm and the grate cutter.
-fn stash_axis_icons(st: &State, action: &str) -> Option<[u32; 2]> {
+/// Close Surveillance names both flight axes. Don't replace a combined
+/// instruction or a generic left-stick picture with a pair of flight keys.
+fn drone_axis_token(token: &str) -> Option<&'static str> {
+    match token.trim_matches('~').split('|').next()? {
+        "INPUT_VEH_FLY_PITCH_UD" | "INPUTHC_0xe67e1e57" => Some("VEH_FLY_PITCH_UD"),
+        "INPUT_VEH_FLY_ROLL_LR" | "INPUTHC_0x3c8ab570" => Some("VEH_FLY_ROLL_LR"),
+        _ => None,
+    }
+}
+
+/// Both keys for a signed axis, in negative then positive order.
+fn axis_icons(st: &State, action: &str, token: &str, drone: bool) -> Option<[u32; 2]> {
+    let flight = drone && st.state == "heli" && drone_axis_token(token) == Some(action);
     if st.state == "foot" && action == "MOVE_LR" {
         truekeys_controls::runtime::note_grate_prompt(action);
-    } else if !icons::is_paired_axis(action) {
+    } else if !flight && !icons::is_paired_axis(action) {
         return None;
     }
     let [left, right] = icons::axis_keys(&st.cfg, st.state, action)?;
-    Some([st.keycap(left)?, st.keycap(right)?])
+    let pair = [st.keycap(left)?, st.keycap(right)?];
+    if flight {
+        log_once(&alloc::format!("drone {action} {pair:?}"), format_args!("keycaps: drone {action} -> {pair:?}"));
+    }
+    Some(pair)
 }
 
 /// A picture for a token naming several actions (`INPUTHC_0x..,INPUTHC_0x..`) pressed together,
@@ -778,7 +792,7 @@ unsafe fn icon_resolve_keys(this: usize, token: *const u8, list: *mut u32) -> u8
             return r;
         }
         refresh(st);
-        if let Some([left, right]) = stash_axis_icons(st, &action) {
+        if let Some([left, right]) = axis_icons(st, &action, &text, truekeys_controls::runtime::drone_active()) {
             list.write(left);
             list.add(1).write(right);
             count_at.write(2);
@@ -1033,7 +1047,7 @@ unsafe fn icon_source_keys(this: usize, name: *const u8, len: usize, list: *mut 
             return n;
         }
         refresh(st);
-        if let Some([left, right]) = stash_axis_icons(st, &action) {
+        if let Some([left, right]) = axis_icons(st, &action, &text, truekeys_controls::runtime::drone_active()) {
             list.write(left);
             list.add(1).write(right);
             list.cast::<u8>().add(0x18).cast::<u32>().write(2);
@@ -1089,6 +1103,13 @@ fn refresh_confirmation_hint(widget: usize, token: &str, fingerprint: u64, now: 
     } else if matches!(name, "INPUT_VEH_ACCELERATE" | "INPUTHC_0x5b9fd4e2"
         | "INPUT_VEH_CAR_ACCELERATE" | "INPUTHC_0xb9f544b0") {
         truekeys_controls::runtime::shop_throttle_key().map(u32::from)
+    } else if truekeys_controls::runtime::drone_active() && drone_axis_token(token).is_some() {
+        // A hint can already have the walking picture before the first
+        // flight reads. Rebuild on entry, settings reload and exit.
+        let Some(mut guard) = STATE.try_lock() else { return false };
+        let Some(st) = guard.as_mut() else { return false };
+        refresh(st);
+        (st.state == "heli" && st.url.is_some()).then_some((st.ini_stamp ^ (st.ini_stamp >> 32)) as u32)
     } else if name == LEFT_RIGHT_GROUP {
         atm_amount_icons().map(|[left, right]| left | (right << 16))
     } else {
@@ -1159,6 +1180,7 @@ unsafe extern "system" fn hint_pre_update(w: usize, b: usize) -> u64 {
     let last = CONFIRM_HINTS_LAST_ACTIVE.load(Ordering::Relaxed);
     let atm = truekeys_controls::runtime::atm_hints();
     let check_confirm = atm != [false; 2]
+        || truekeys_controls::runtime::drone_active()
         || truekeys_controls::runtime::shop_hints().0
         || truekeys_controls::runtime::shop_throttle_key().is_some()
         || (last != 0 && now.saturating_sub(last) < 1_000);
@@ -1270,7 +1292,7 @@ mod tests {
             cfg, state: "foot", on_map: false, keycaps: keycap_codes(), ini_stamp: 0,
             url: None, map: Vec::new(), logged_states: Vec::new(), caps: Default::default(), logged_tokens: Vec::new(),
         };
-        assert_eq!(stash_axis_icons(&st, "GAME_MENU_LEFT_AXIS_X"), Some([1025, 1024]));
+        assert_eq!(axis_icons(&st, "GAME_MENU_LEFT_AXIS_X", "", false), Some([1025, 1024]));
         assert_eq!(st.cfg.walk_keys()[0], Some(0x59));
         for (state, map, up) in [("foot", false, 0x5A), ("menu", false, 0x59), ("menu", true, 0x5A)] {
             st.state = state;
@@ -1352,6 +1374,53 @@ mod tests {
             assert_eq!(h, hash(&alloc::format!("INPUT_{name}")));
             assert_eq!(action_by_hash(h).as_deref(), Some(name));
         }
+    }
+
+    #[test]
+    fn drone_axis_hints_follow_the_active_layout_and_release_on_exit() {
+        let stock = include_str!("../../../config/truekeys.ini");
+        let (cfg, notes) = Config::parse(stock);
+        assert!(notes.is_empty(), "{notes:?}");
+        let mut st = State {
+            cfg, state: "heli", on_map: false, keycaps: keycap_codes(), ini_stamp: 0,
+            url: None, map: Vec::new(), logged_states: Vec::new(), caps: Default::default(), logged_tokens: Vec::new(),
+        };
+        let labels = |st: &State, token: &str, active| {
+            let action = token_action(token)?;
+            let caps = axis_icons(st, &action, token, active)?;
+            Some(caps.map(|id| st.keycaps[(id - icons::KEYCAP_BASE) as usize]))
+        };
+        let keys = |pair: [&str; 2]| Some(pair.map(|name| crate::config::key_code(name).unwrap()));
+        let (pitch, roll) = ("INPUTHC_0xe67e1e57", "INPUTHC_0x3c8ab570");
+        for (token, defaults) in [(pitch, ["Num8", "Num5"]), (roll, ["Num4", "Num6"])] {
+            assert_eq!(token_action(token).as_deref(), drone_axis_token(token));
+            assert_eq!(labels(&st, token, false), None);
+            assert_eq!(labels(&st, token, true), keys(defaults));
+            assert_eq!(labels(&st, token, false), None);
+        }
+        for state in ["foot", "plane", "car", "passenger", "menu"] {
+            st.state = state;
+            assert_eq!(labels(&st, pitch, true), None);
+            assert_eq!(labels(&st, roll, true), None);
+        }
+        st.state = "heli";
+        for token in ["INPUT_LOOK_LR", "INPUT_VEH_FLY_THROTTLE_UP", "INPUT_VEH_FLY_THROTTLE_DOWN",
+                      "INPUT_VEH_FLY_PITCH_UD,INPUT_LOOK_LR", "INPUT_VEH_PLANE_PITCH_UD"] {
+            assert_eq!(labels(&st, token, true), None);
+        }
+        let custom = stock.replacen("Num8 = @PITCH_DOWN", "I = @PITCH_DOWN", 1)
+            .replacen("Num5 = @PITCH_UP", "K = @PITCH_UP", 1)
+            .replacen("Num4 = @ROLL_LEFT", "J = @ROLL_LEFT", 1)
+            .replacen("Num6 = @ROLL_RIGHT", "L = @ROLL_RIGHT", 1);
+        let (cfg, notes) = Config::parse(&custom);
+        assert!(notes.is_empty(), "{notes:?}");
+        st.replace_settings(1, cfg);
+        assert_eq!(labels(&st, "~INPUT_VEH_FLY_PITCH_UD|hint~", true), keys(["I", "K"]));
+        assert_eq!(labels(&st, "INPUT_VEH_FLY_ROLL_LR", true), keys(["J", "L"]));
+        st.replace_settings(2, Config::parse(&custom.replacen("I = @PITCH_DOWN", "I =", 1)).0);
+        assert_eq!(labels(&st, pitch, true), None);
+        st.keycaps.clear();
+        assert_eq!(labels(&st, roll, true), None);
     }
 
     #[test]
