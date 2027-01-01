@@ -348,9 +348,15 @@ both programs are from this build. Normal manual editing still works with older 
   press it. To change just one direction, set `keypad_up`, `keypad_down`, `keypad_left` or
   `keypad_right` in `[options]` to a keyboard key name. Set it to `auto` to follow walking
   again. Restart the game after changing these keys.
-- **The phone:** browsed, the clicks and the wheel are the phone's (`[menu]`), whatever
-  `phone_navigation_sensitivity` is; on a page that scrolls the wheel scrolls it
-  (`phone_scroll_strength`), elsewhere it steps up and down.
+- **Phone.** Open the phone (N by default), point and left-click to pick an item.
+  The wheel scrolls the page and leaves the selection alone. Stop a fast scroll by
+  clicking the visible row. Use the arrow keys and your menu accept key to navigate
+  with the keyboard. In a call, the mouse still controls the camera.
+  The pointer needs a supported phone UI and mouse camera input. To turn it off,
+  set `phone_touch = off` in `[mouse]` and restart. A positive
+  `phone_navigation_sensitivity` keeps the existing motion-to-focus mode.
+  `phone_scroll_strength` controls scrolling speed. Set it to 0 to use your
+  `[menu]` wheel bindings directly. Custom wheel shortcuts keep their bindings.
 - **Photo Studio:** pan with your walking keys. The I/J/K/L light controls and the
   secondary tab keys for zoom stay available. A binding or an empty entry in `[photo]` takes
   precedence over an inherited direction.

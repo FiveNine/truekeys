@@ -32,3 +32,28 @@ The numpad keycaps (`Num0`–`Num9`, `NumAdd`, `NumSub`, `NumMul`, `NumDiv`, `Nu
 stick pictures in `assets/keycaps/sticks/` (built from the keycaps above) are part of this
 project (GPL v3.0). The numpad labels are set in Noto Sans (SIL Open Font License 1.1); the font itself
 is not included.
+
+## Phone pointer and scrolling
+
+The phone UI work in `crates/controls/src/phone_surface.rs`,
+`phone_layout.rs` and `phone_groups.rs` adapts observations and portions of the widget layout,
+selection and drawing logic from [JF PC Native Controls by jfmmm](https://git.gtahub.st/jfmmm/jf-pc-native-controls),
+v1.6.0, commit `1824b3ae1c2df5e485fe5dcaf537b3fb462b8972`,
+`crates/larp-hle/src/mouselook/phone.rs`. That code is licensed under the
+GNU General Public License version 3 or later and is used here under version
+3 (see `LICENSE`). Modified by Mousse on 2026-12-31. This implementation uses
+the TrueKeys host's checked event sites, a bounded request and acknowledgement
+between jobs, and native navigation and selection actions. It does not load
+the JF module or its input backend.
+
+The native phone wheel in phone_roll.rs and phone_scroll.rs also adapts
+jfmmm's scroll-range, viewport movement, decay and long-list recycling
+logic from that same source (GPL-3.0-or-later). Mousse uses the existing
+TrueKeys phone update, validates each page owner and cancels inertia on
+contact. Selection of list items is reserved for clicks and keys. The wheel
+runs in the phone update and leaves the game's animation fields untouched.
+
+The names used to identify the money controls in phone_amount.rs are
+from [AcaroMan's BuckMe work](https://git.gtahub.st/jfmmm/jf-pc-native-controls/pulls/148)
+in JF's release/1.7.0 (5bea1f048adbf71b75eb354d613526657160fdcf).
+They let the scroller leave amount entry alone.

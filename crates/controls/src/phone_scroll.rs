@@ -1,13 +1,7 @@
-//! The phone wheel moves the selection in a list and scrolls a reading page.
-//!
-//! Browsed, the phone is a menu: the wheel steps its focus up and down through `[menu]`
-//! WheelUp / WheelDown. The inbox and reply picker also poll GAME_MENU_RIGHT_AXIS_Y
-//! continuously. Feeding that axis only pans the viewport: Accept still opens the old
-//! row, even offscreen. Prefer menu navigation when the page also polls Accept and both
-//! vertical directions. Keep independent document and frontend scroll actions available.
-//!
-//! Wait for [`STEADY_MS`] of continuous axis reads before scrolling. Opening or closing
-//! an app briefly polls nearly every action (phone_call.rs).
+//! Scroll phone content, with no wheel-to-focus shortcut. Prefer the visible
+//! viewport. A verified list can also consume its page action immediately.
+//! Keep the reader checks for dragging and fallback axes: newly opened apps
+//! briefly poll almost every action, even when the page does not scroll.
 
 const MENU_Y: usize = 0x1C2;
 /// GAME_MENU_ACCEPT, GAME_MENU_UP and GAME_MENU_DOWN. A reader can poll the two
@@ -44,6 +38,29 @@ pub fn direction(cfg: &crate::config::Config, menu: &[usize], code: u16) -> Opti
     })
 }
 
+/// Deliver all wheel units in one sample to a verified scroll surface. The
+/// action binding defines the sign even when the player's wheel is reversed.
+/// A high-resolution wheel can deliver fractions of a Windows notch.
+pub fn page_motion(
+    cfg: &crate::config::Config, menu: &[usize], units: i32,
+) -> Option<f32> {
+    use crate::config::{WHEEL_DOWN, WHEEL_UP};
+    if units == 0 { return None; }
+    let up = direction(cfg, menu, if units > 0 { WHEEL_UP } else { WHEEL_DOWN })?;
+    let ticks = (units.unsigned_abs() as f32 / 120.).min(10.);
+    let delta = ticks * 128. * cfg.mouse.phone_scroll_strength;
+    Some(if up { -delta } else { delta })
+}
+
+/// Only a standard menu direction belongs to the scroll surface.
+/// A user-assigned macro still owns both its duration and next notch.
+pub fn nav_only(cfg: &crate::config::Config, menu: &[usize], held: &[u16], queued: i32) -> bool {
+    use crate::config::{WHEEL_DOWN, WHEEL_UP};
+    [(WHEEL_UP, 1), (WHEEL_DOWN, -1)].into_iter().all(|(code, sign)| {
+        (!held.contains(&code) && queued.signum() != sign) || direction(cfg, menu, code).is_some()
+    })
+}
+
 /// What the wheel feeds for one notch: (action, value).
 pub type Feed = (usize, f32);
 
@@ -52,6 +69,9 @@ pub struct PhoneScroll {
     /// Since when each candidate (FULL, then HALVES) has been read without a gap.
     since: [Option<u64>; COUNT],
     rows: bool,
+    // Pages exposing only an action, no addressable widget: one continuous
+    // push at a time (page, signed strength, deadline).
+    axis: Option<(usize, f32, u64)>,
 }
 
 impl PhoneScroll {
@@ -83,8 +103,63 @@ impl PhoneScroll {
         (0..COUNT).any(|i| self.steady(now, i))
     }
 
+    /// Native document pages without a scroll widget still get continuous
+    /// movement, no keyboard repeat gap and no axis output on top of a widget.
+    pub fn axis_fallback(
+        &mut self, now: u64, view: Option<crate::phone_touch::Display>,
+        out: &crate::phone_touch::Output, strength: f32,
+    ) -> alloc::vec::Vec<Feed> {
+        let old = self.axis.take();
+        let Some(d) = view.filter(|d| d.id != 0 && !d.direct_scroll && !d.grid && !d.amount
+            && !d.launcher && !d.banner && strength > 0. && !out.interrupts_wheel()) else {
+            return alloc::vec::Vec::new();
+        };
+        let active = old.filter(|&(id, _, end)| id == d.id && end > now);
+        let (value, end) = if let Some((_, delta)) = out.axis_motion.filter(|&(id, v)| id == d.id && v != 0.) {
+            let ticks = delta.abs() / (128. * strength);
+            // The action is bounded by the game's own speed. A short flick
+            // reverses immediately. Never leave a large backlog after a spin.
+            let tail = active.filter(|&(_, v, _)| v * delta > 0.).map_or(now, |a| a.2);
+            let ms = (ticks * 96.).clamp(16., 190.) as u64;
+            let level = strength * (ticks * 6.).min(1.);
+            (level.copysign(delta), tail.saturating_add(ms).min(now.saturating_add(190)))
+        } else if let Some((_, v, end)) = active {
+            (v, end)
+        } else {
+            return alloc::vec::Vec::new();
+        };
+        let values = self.viewport(now, Some(d), value < 0., value.abs());
+        if !values.is_empty() {
+            self.axis = Some((d.id, value, end));
+            if out.axis_motion.is_some() { crate::phone_surface::roll::axis_used(); }
+        }
+        values
+    }
+
+    /// A visible pointer allows the user to pick a row independently of the
+    /// viewport. Only the native phone page axis is safe to use immediately.
+    /// Other axes still need a stable read. A burst cannot activate them.
+    /// No dial, arrow or other selection fallback on pages without a scrollbar.
+    pub fn viewport(
+        &self, now: u64, view: Option<crate::phone_touch::Display>, up: bool, strength: f32,
+    ) -> alloc::vec::Vec<Feed> {
+        let Some(d) = view else { return alloc::vec::Vec::new() };
+        if d.grid || d.launcher || d.banner || d.amount || strength <= 0. {
+            return alloc::vec::Vec::new();
+        }
+        // A reader may have its own DOCUMENT_SCROLL action. Do not mask it
+        // with a transient menu poll. A selectable inbox takes only MENU_Y.
+        if (d.document || !self.rows) && self.scrolls(now) {
+            return self.feed(now, up, strength);
+        }
+        if FULL.iter().zip(self.since).any(|(&id, since)| id == MENU_Y && since.is_some()) {
+            return alloc::vec![(MENU_Y, if up { -strength } else { strength })];
+        }
+        self.feed(now, up, strength)
+    }
+
     /// What a held notch feeds this frame: `up` for WheelUp, `strength` the push (0..1). Empty
-    /// when no axis is the page's scroll (the arrows step instead).
+    /// when no axis is the page's scroll.
     pub fn feed(&self, now: u64, up: bool, strength: f32) -> alloc::vec::Vec<Feed> {
         let mut out = alloc::vec::Vec::new();
         for (i, &id) in FULL.iter().enumerate() {
@@ -152,6 +227,53 @@ mod tests {
     }
 
     #[test]
+    fn phone_contact_can_only_interrupt_standard_menu_directions() {
+        use crate::config::{Config, WHEEL_DOWN, WHEEL_UP};
+        let cfg = Config::parse("[native]\nI = GAME_MENU_UP\nK = GAME_MENU_DOWN\n[menu : -]\nWheelUp = key:I\nWheelDown = key:F20\n").0;
+        let menu = cfg.chain("menu", false);
+        assert!(nav_only(&cfg, &menu, &[1, WHEEL_UP], 1));
+        assert!(nav_only(&cfg, &menu, &[1], 0));
+        assert!(!nav_only(&cfg, &menu, &[WHEEL_UP], -1));
+        assert!(!nav_only(&cfg, &menu, &[WHEEL_DOWN], 0));
+        assert!(!nav_only(&cfg, &menu, &[WHEEL_DOWN], 1));
+    }
+
+    #[test]
+    fn raw_scroll_keeps_fast_and_fractional_reports_and_follows_the_menu() {
+        use crate::config::Config;
+        let cfg = Config::parse(include_str!("../../../config/truekeys.ini")).0;
+        let menu = cfg.chain("menu", false);
+        assert_eq!(page_motion(&cfg, &menu, 0), None);
+        assert_eq!(page_motion(&cfg, &menu, -8 * 120), Some(1024.));
+        assert_eq!(page_motion(&cfg, &menu, 30), Some(-32.));
+        assert_eq!(page_motion(&cfg, &menu, -30), Some(32.));
+        let custom = "[native]\nI = GAME_MENU_UP\nK = GAME_MENU_DOWN\n[menu : -]\nWheelUp = key:K\nWheelDown = key:F20\n";
+        let cfg = Config::parse(custom).0;
+        let menu = cfg.chain("menu", false);
+        assert_eq!(page_motion(&cfg, &menu, 120), Some(128.));
+        assert_eq!(page_motion(&cfg, &menu, -120), None);
+    }
+
+    #[test]
+    fn fallback_reverses_now_and_loses_its_tail_on_contact_page_change_or_widget() {
+        use crate::phone_touch::{Display, Output};
+        let view = Display { id: 4, ..Default::default() };
+        let wheel = |delta| Output { axis_motion: Some((4, delta)), ..Default::default() };
+        for (d, stop) in [
+            (Display { id: 8, ..view }, Output::default()),
+            (Display { direct_scroll: true, ..view }, Output::default()),
+            (view, Output { accept: true, ..Default::default() }),
+        ] {
+            let mut p = PhoneScroll::default();
+            p.step(0, reads(&[MENU_Y, 0x1A9, 0x1AD, 0x1AE]));
+            assert_eq!(p.axis_fallback(0, Some(view), &wheel(768.), 1.), alloc::vec![(MENU_Y, 1.)]);
+            assert_eq!(p.axis_fallback(5, Some(view), &wheel(-32.), 1.), alloc::vec![(MENU_Y, -1.)]);
+            assert!(p.axis_fallback(10, Some(d), &stop, 1.).is_empty());
+            assert!(p.axis_fallback(11, Some(view), &Output::default(), 1.).is_empty());
+        }
+    }
+
+    #[test]
     fn a_steady_read_scrolls_a_burst_does_not() {
         let mut p = PhoneScroll::default();
         // An app opens: everything read for half a second, then nothing: no scroll.
@@ -174,18 +296,51 @@ mod tests {
     }
 
     #[test]
-    fn inbox_and_reply_rows_keep_focus_steps_after_the_scroll_threshold() {
+    fn inbox_drag_does_not_inherit_a_reader_axis() {
         // HF1 inbox and reply picker read all four. The scrollbar still moves
         // with the axis, but Enter opens the unchanged (possibly offscreen) row.
         for ids in [&[0x1C2, 0x1A9, 0x1AD, 0x1AE][..],
                     &[0x1C2, 0x1A9, 0x1AD, 0x1AE, 0x1B1, 0x1B2][..]] {
             let mut p = PhoneScroll::default();
             for t in (0..4000).step_by(17) {
-                assert!(!p.step(t, |id, _| ids.contains(&id)), "lost focus at {t}");
+                assert!(!p.step(t, |id, _| ids.contains(&id)), "unexpected reader at {t}");
                 assert!(p.feed(t, false, 1.0).is_empty());
                 assert!(p.feed(t, true, 1.0).is_empty());
             }
         }
+    }
+
+    #[test]
+    fn pointer_lists_scroll_on_first_read_without_mutating_keyboard_or_drag_policy() {
+        use crate::phone_touch::Display;
+        let mut p = PhoneScroll::default();
+        let view = Display { id: 5, ..Default::default() };
+        let rows = reads(&[MENU_Y, 0x1A9, 0x1AD, 0x1AE]);
+        assert!(p.viewport(0, Some(view), true, 0.5).is_empty());
+        for now in [12, 222, 1012, 1550] {
+            assert!(!p.step(now, &rows));
+            assert_eq!(p.viewport(now, Some(view), false, 0.55), alloc::vec![(MENU_Y, 0.55)]);
+            assert_eq!(p.viewport(now, Some(view), true, 0.5), alloc::vec![(MENU_Y, -0.5)]);
+            assert!(p.feed(now, true, 1.).is_empty());
+            assert!(p.viewport(now, None, true, 1.).is_empty());
+            assert!(p.viewport(now, Some(view), false, 0.).is_empty());
+            for d in [Display { grid: true, ..view }, Display { launcher: true, ..view },
+                      Display { banner: true, ..view }, Display { amount: true, ..view }] {
+                assert!(p.viewport(now, Some(d), false, 1.).is_empty());
+            }
+        }
+        p.step(1600, reads(&[]));
+        assert!(p.viewport(1600, Some(view), false, 1.).is_empty());
+    }
+
+    #[test]
+    fn pointer_keeps_document_scroll_across_brief_menu_polls() {
+        let mut p = PhoneScroll::default();
+        let view = Some(crate::phone_touch::Display { document: true, id: 6, ..Default::default() });
+        p.step(50, reads(&[0x1CF]));
+        assert!(p.viewport(50, view, false, 1.).is_empty());
+        p.step(1100, reads(&[0x1CF, MENU_Y, 0x189]));
+        assert_eq!(p.viewport(1100, view, true, 0.25), alloc::vec![(0x1CF, -0.25)]);
     }
 
     #[test]

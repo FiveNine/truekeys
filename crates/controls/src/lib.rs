@@ -71,10 +71,18 @@ mod interaction;
 mod prompt_widgets;
 mod door;
 mod native_host;
+#[cfg_attr(test, allow(dead_code))]
+mod phone_absolute;
 mod phone_call;
 #[cfg(not(test))]
 mod phone_hud;
 mod phone_navigation;
+#[cfg_attr(test, allow(dead_code))]
+mod phone_touch;
+#[cfg_attr(test, allow(dead_code))]
+mod phone_layout;
+#[cfg_attr(test, allow(dead_code))]
+mod phone_surface;
 mod viewfinder;
 #[cfg_attr(test, allow(dead_code))]
 mod phone_scroll;
@@ -762,10 +770,11 @@ mod game {
         phone_call: crate::phone_call::PhoneCall,
         phone_call_on: bool,
         /// Mouse buttons (left, right) still down from browsing the phone.
-        phone_buttons: [bool; 2],
+        phone_buttons: crate::phone_touch::OwnedButtons,
+        phone_finger: crate::phone_touch::Finger,
+        phone_glass: crate::phone_absolute::Glass,
+        phone_menu_click: crate::phone_touch::MenuClick,
         phone_scan_at: u64,
-        phone_click_down: bool,
-        phone_accept_until: u64,
         phone_navigation: crate::phone_navigation::PhoneNavigation,
         /// When the weapon wheel's key was last held; a blocked wheel step was logged.
         wheel_key_ms: u64,
@@ -1102,6 +1111,7 @@ mod game {
             self.atm_amount_keys = cfg.atm_amount_keys();
             PRESSURE_ALT.store(matches!(cfg.pressure_key, Some(0x12 | 0xA4 | 0xA5)), Ordering::Relaxed);
             crate::confine::CONFINE.store(cfg.mouse.confine_cursor, Ordering::Relaxed);
+            crate::phone_surface::appearance(cfg.mouse.phone_dot);
             self.boost = crate::vehicle_boost::Route::new(&cfg);
             self.car_throttle = crate::car_throttle::CarThrottle::new(&cfg);
             self.cfg = cfg;
@@ -2237,6 +2247,12 @@ mod game {
         // SAFETY: the supported image is mapped at `base`; plain reads of the game's player data.
         let (own_pad, in_vehicle, driver, kind) = unsafe { play_state(base) };
         let state = state_name(&k.cfg, own_pad, in_vehicle, driver, kind);
+        // Menus and the map consume clicks before the phone HUD is checked.
+        // Never let that consumption masquerade as a physical release.
+        let phone_buttons_readable = !interrupted && !switched && !pad_mode && !was_overlay;
+        if !own_pad {
+            k.phone_buttons.filter(false, phone_buttons_readable, &mut held);
+        }
         let watch_interactions = state == "foot" && !pad_mode && focus.is_some();
         runtime::WATCH_INTERACTIONS.store(watch_interactions, Ordering::Relaxed);
         if !watch_interactions {
@@ -2585,27 +2601,39 @@ mod game {
             k.lr_queue -= k.lr_queue.signum();
         }
         let phone_sensitivity = k.cfg.mouse.phone_navigation_sensitivity;
+        let track_open = world && own_pad && state != "menu" && !pad_mode && !switched
+            && !interrupted && !overlay && !was_overlay && !minigame && !arcade;
+        let open_press = track_open && !k.phone_on && held.iter().any(|&vk| {
+            !k.down.get(&vk).copied().unwrap_or(false) && k.cfg.native_is("PHONE",vk)
+        });
+        if open_press {
+            crate::phone_surface::pressed(now);
+        }
+        if open_press || k.phone_call.tracking_press() {
+            k.phone_call.key(now, track_open && crate::phone_surface::available() && k.cfg.mouse.phone_pointer(),
+                open_press, held.iter().any(|&vk| k.cfg.native_is("PHONE",vk)));
+        }
         let phone_was = k.phone_browsed;
         if focus.is_none() || !own_pad || minigame || pad_mode || arcade {
             k.phone_on = false;
             k.phone_scan_at = 0;
-        } else if now >= k.phone_scan_at {
+        } else if k.phone_call.scan_due(now, k.phone_scan_at) {
             k.phone_on = crate::phone_hud::visible(base);
             k.phone_scan_at = now + 50;
         }
         // In a call the phone only shows: the mouse stays the camera's.
         hooks::learn::set_tracking(hooks::learn::PHONE_READS, k.phone_on);
         let call = k.phone_call.step(now, k.phone_on, hooks::learn::read_within);
+        if k.phone_on { crate::phone_surface::trace_context(now,call,hooks::learn::read_within(0x1A9,1)); }
         if call != k.phone_call_on {
             k.phone_call_on = call;
             k.log.line(if call { "PHONE in a call: the mouse is the camera's" } else { "PHONE call over" });
         }
         let phone_mode = crate::phone_navigation::PhoneMode::from_state(k.phone_on, call, phone_sensitivity);
         let phone_here = phone_mode.browsed;
-        let phone_nav = phone_mode.motion_nav;
         if phone_here != k.phone_browsed {
             k.log.line(if phone_here {
-                "PHONE open: clicks and wheel use [menu]"
+                "PHONE open: browsing"
             } else {
                 "PHONE closed"
             });
@@ -2619,34 +2647,29 @@ mod game {
             k.phone_scroll = Default::default();
             false
         };
+        // The phone takes over without a change of player state. A weapon
+        // notch, including a queued one, must not move the new selection.
+        if phone_here && !phone_was && wheel_pending {
+            crate::discard_old_wheel(wheel, &mut held, &mut k.wheel_queue, &mut k.wheel_until, &mut k.wheel_next);
+        }
         if phone_scrolls != k.phone_scrolling {
-            // One held notch must not both scroll the old page and step the new
-            // selection. Leave unrelated custom shortcuts alone.
-            if phone_was && wheel_pending && k.cfg.mouse.phone_scroll_strength > 0.0
-                && phone_menu.as_deref().is_some_and(|menu| {
-                    [config::WHEEL_UP, config::WHEEL_DOWN].into_iter().any(|code|
-                        held.contains(&code) && crate::phone_scroll::direction(&k.cfg, menu, code).is_some())
-                })
-            {
-                crate::discard_old_wheel(wheel, &mut held, &mut k.wheel_queue, &mut k.wheel_until, &mut k.wheel_next);
-            }
             k.phone_scrolling = phone_scrolls;
             let l = if phone_scrolls {
                 alloc::format!("PHONE the page scrolls with {}: the wheel scrolls it", k.phone_scroll.line(now))
             } else {
-                String::from("PHONE wheel uses menu bindings")
+                String::from("PHONE reading axis inactive")
             };
             k.log.line(&l);
         }
         // A click that started the call (or put the phone away) is no attack: its button counts
         // again once let go. Leftover scroll notches from browsing the phone don't switch weapons.
-        for (down, code) in k.phone_buttons.iter_mut().zip([0x01, 0x02]) {
-            *down = held.contains(&code) && (phone_here || *down);
-            if *down && !phone_here {
-                held.retain(|&c| c != code);
-            }
+        if own_pad {
+            k.phone_buttons.filter(phone_here, phone_buttons_readable, &mut held);
         }
         if phone_was && !phone_here {
+            if crate::phone_surface::available() {
+                k.log.line(&crate::phone_surface::status());
+            }
             held.retain(|&code| !matches!(code, config::WHEEL_UP | config::WHEEL_DOWN));
             k.wheel_queue = 0;
             k.wheel_until = [0; 2];
@@ -2727,16 +2750,35 @@ mod game {
         let car_list = world && state == "car" && !pad_mode && shop_accept;
         let car_list_was = core::mem::replace(&mut k.car_list, car_list);
         let list_open = k.picker_open || car_list;
+        let keyboard_live = focus.is_some() && world && !pad_mode;
         let phone_click = held.contains(&0x01);
-        if !phone_here {
-            k.phone_accept_until = 0;
-        } else if phone_was && phone_click && !k.phone_click_down {
-            k.phone_accept_until = now + k.cfg.tap_ms;
-        }
-        k.phone_click_down = phone_click;
+        let touch_allowed = crate::phone_surface::available() && phone_here && keyboard_live && !photo && !on_map
+            && !was_overlay && !interrupted && !switched
+            && state != "menu" && k.cam_ok && k.cfg.mouse.phone_pointer()
+            && phone_menu.as_deref().is_some_and(|m|crate::phone_touch::menu_tap(&k.cfg,m));
+        let touch_view = crate::phone_surface::sample_page(touch_allowed, now, phone_scrolls);
+        let touch_now = touch_view.is_some();
+        // Don't turn the camera between the phone HUD becoming visible
+        // and the first layout pass. Unsolicited calls retain free look.
+        let phone_nav = phone_mode.motion_nav || touch_now || touch_allowed && k.phone_call.opening(now);
+        let opening_visual = !touch_now && touch_allowed && k.phone_call.opening(now)
+            && crate::phone_surface::available();
+        let fallback_click = k.phone_menu_click.step(now, phone_click, phone_here
+            && !opening_visual && !touch_now && !interrupted && !switched && !overlay && !was_overlay,
+            k.cfg.tap_ms);
+        // A zero strength explicitly requests the player's own menu
+        // bindings. Otherwise a wheel report can only move content.
+        let pointer_wheel = (touch_now || opening_visual) && k.cfg.mouse.phone_scroll_strength > 0.;
+        let mut touch_motion = crate::phone_absolute::Sample::default();
         let phone_motion = if phone_nav {
+            // The phone is the sole consumer until the camera takes over again.
             camera::NATIVE_ON.store(false, Ordering::Release);
-            Some(camera::take())
+            Some(if let Some(d) = touch_view {
+                let (delta, sample) = crate::phone_absolute::take(d.id, camera::take, ||
+                    focus.and_then(host::os::message_client_size));
+                touch_motion = sample;
+                delta
+            } else { camera::take() })
         } else {
             if k.phone_nav_was {
                 k.phone_navigation = Default::default();
@@ -2745,7 +2787,57 @@ mod game {
             None
         };
         k.phone_nav_was = phone_nav;
-        let phone_nav_key = phone_motion.and_then(|(dx, dy)| {
+        if !touch_now {
+            crate::phone_absolute::stop();
+            if touch_allowed {
+                let free = opening_visual && !phone_click && wheel==0 && !wheel_pending
+                    && !held.contains(&0x02) && !crate::phone_touch::navigating(&k.cfg, &held);
+                crate::phone_surface::raising(now,free,phone_motion.unwrap_or_default(),
+                    crate::phone_touch::speed(k.cfg.mouse.phone_touch_speed,false));
+            }
+        }
+        // Take the unfurled Windows delta before the generic wheel's held-key
+        // and gap can throttle it. A user macro must keep its own timing.
+        let raw_page = phone_menu.as_deref().filter(|menu| pointer_wheel && touch_now && wheel_delta != 0
+            && crate::phone_scroll::nav_only(&k.cfg, menu, &held, k.wheel_queue))
+            .and_then(|menu| crate::phone_scroll::page_motion(&k.cfg, menu, wheel_delta));
+        if raw_page.is_some() {
+            crate::discard_old_wheel(0, &mut held, &mut k.wheel_queue, &mut k.wheel_until, &mut k.wheel_next);
+        }
+        let absolute = phone_motion == Some((0,0)) && touch_motion.delta != (0,0);
+        let touch_output = if touch_allowed {
+            let gain = |positioned| crate::phone_touch::speed(k.cfg.mouse.phone_touch_speed, positioned);
+            k.phone_glass.observe(now, touch_now);
+            let location = if phone_click && k.cfg.mouse.phone_absolute && touch_now {
+                k.phone_glass.down(touch_motion, focus, touch_view.is_some_and(|d| d.launcher))
+            } else { Default::default() };
+            let click_first = raw_page.is_some() && k.phone_finger.fresh_press(phone_click);
+            let wheeling = !click_first && (raw_page.is_some() || wheel != 0 || wheel_pending
+                || held.iter().any(|&vk| matches!(vk,config::WHEEL_UP|config::WHEEL_DOWN)));
+            let page_scroll = pointer_wheel && wheeling && phone_menu.as_deref().is_some_and(|menu|
+                crate::phone_scroll::nav_only(&k.cfg, menu, &held, k.wheel_queue));
+            let mut out = k.phone_finger.step(crate::phone_touch::Frame {
+                now, display:touch_view.unwrap_or_default(), delta:touch_motion.delta,
+                edges:touch_motion.edges, during_press:touch_motion.during_press, left:phone_click,
+                contact: location.at,
+                reader:(phone_scrolls || touch_view.is_some_and(|d|d.document)) && k.cfg.mouse.phone_scroll_strength>0.,
+                page_scroll,
+                cancel: location.outside || held.contains(&0x02) || (wheeling && !page_scroll)
+                    || crate::phone_touch::navigating(&k.cfg, &held),
+            },gain(absolute),k.cfg.tap_ms);
+            if let Some(d) = touch_view.filter(|_| pointer_wheel) {
+                out.scroll_input(d, page_scroll, phone_click, raw_page);
+            }
+            // A paint can see a different device than the last poll.
+            if out.preview_speed.is_some() { out.preview_speed=Some([gain(false),gain(true)]); }
+            out
+        } else {
+            k.phone_glass = Default::default();
+            k.phone_finger.cancel(phone_click);
+            crate::phone_touch::Output::default()
+        };
+        crate::phone_surface::publish(now, &touch_output);
+        let phone_nav_key = phone_motion.filter(|_|phone_mode.motion_nav).and_then(|(dx, dy)| {
             let other_input = held.iter().any(|&code| matches!(code,
                 0x01 | 0x02 | 0x0D | 0x20 | 0x25..=0x28 | 0xA2 | config::WHEEL_UP | config::WHEEL_DOWN));
             k.phone_navigation.update(now, dx, dy, phone_sensitivity, !phone_was || other_input)
@@ -2806,7 +2898,6 @@ mod game {
         let binding_state = if photo { "menu" } else if car_shop { "foot" } else { state };
         // The viewfinder closes the phone HUD but still polls the flash binding.
         // The physical key reaches the host directly, independently of the alias.
-        let keyboard_live = focus.is_some() && world && !pad_mode;
         let camera_keys = keyboard_live && own_pad && !in_vehicle
             && binding_state == "foot" && !phone_here && !minigame && !arcade;
         // SAFETY: as for play_state. The hooks only compare these addresses.
@@ -3017,13 +3108,37 @@ mod game {
         }
         if let Some(menu) = phone_menu.as_deref() {
             let strength = k.cfg.mouse.phone_scroll_strength;
+            let axis_view = touch_view.filter(|_| pointer_wheel);
+            for (id, v) in k.phone_scroll.axis_fallback(now, axis_view, &touch_output, strength) {
+                *values.entry(id).or_insert(0.0) += v;
+            }
+            if touch_output.back {
+                // A verified in-app back arrow uses the player's own native binding.
+                virt.extend(k.cfg.keybind.iter().find(|(name,_)|name=="GAME_MENU_CANCEL").map(|entry|entry.1));
+            }
+            if let Some(way)=touch_output.direction {
+                if let Some(up)=way.vertical().filter(|_| phone_scrolls && strength>0.) {
+                    let amount=strength*touch_output.read_strength.unwrap_or(1.);
+                    for (id,v) in k.phone_scroll.feed(now,up,amount) {
+                        *values.entry(id).or_insert(0.0)+=v;
+                    }
+                } else if touch_output.read_strength.is_none() {
+                    // A known page may still be waiting for a stable document axis.
+                    virt.extend(way.key(&k.cfg));
+                }
+            }
             for code in [0x01, 0x02, config::WHEEL_UP, config::WHEEL_DOWN] {
-                let active = if code == 0x01 { now < k.phone_accept_until } else { phone_was && held.contains(&code) };
+                let active = if code == 0x01 { touch_output.accept || fallback_click } else { held.contains(&code) };
                 let wheel = matches!(code, config::WHEEL_UP | config::WHEEL_DOWN);
-                if active && wheel && phone_scrolls && strength > 0.0 {
+                if active && wheel && strength > 0.0 {
                     if let Some(up) = crate::phone_scroll::direction(&k.cfg, menu, code) {
-                        for (id, v) in k.phone_scroll.feed(now, up, strength) {
-                            *values.entry(id).or_insert(0.0) += v;
+                        // Pointer pages consumed the raw report above. Without a
+                        // surface, only a stable document axis may take the pulse.
+                        // Never turn an exhausted scroll into a selection change.
+                        if !pointer_wheel && phone_scrolls {
+                            for (id, v) in k.phone_scroll.feed(now, up, strength) {
+                                *values.entry(id).or_insert(0.0) += v;
+                            }
                         }
                         continue;
                     }
@@ -4728,10 +4843,11 @@ mod game {
                 phone_nav_was: false,
                 phone_call: Default::default(),
                 phone_call_on: false,
-                phone_buttons: [false; 2],
+                phone_buttons: Default::default(),
+                phone_finger: Default::default(),
+                phone_glass: Default::default(),
+                phone_menu_click: Default::default(),
                 phone_scan_at: 0,
-                phone_click_down: false,
-                phone_accept_until: 0,
                 phone_navigation: Default::default(),
                 wheel_key_ms: 0,
                 viewfinder: Default::default(),
@@ -4757,6 +4873,16 @@ mod game {
                 wheel_y: [id(&state, "HUD_QUICK_SELECT_RIGHT_AXIS_Y"), id(&state, "RADIAL_MENU_NAV_UD")],
             };
             state.load_config(true);
+            // The initial Config::default() has the pointer enabled. Read
+            // the player's settings before installing any phone UI sites.
+            if state.menu_ok && state.cam_ok && state.cfg.mouse.phone_pointer() {
+                let linked = crate::phone_surface::install(base, host::hooks::game_size());
+                state.log.line(if linked {
+                    "PHONE pointer ready on the supported phone UI"
+                } else {
+                    "PHONE no matching UI, keeping the keyboard and menu controls"
+                });
+            }
             state.cfg_check_at = sys::now_ms() + 1000;
             // VODKA's own keyboard mode (vodka.rs): once, from the file VODKA's launcher passed.
             let (found, l) = crate::vodka::check(state.cfg.vodka);

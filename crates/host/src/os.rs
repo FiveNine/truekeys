@@ -262,6 +262,25 @@ pub fn client_on_screen(hwnd: Hwnd) -> Option<[i32; 4]> {
     (ok && r[2] > 0 && r[3] > 0).then_some([p[0], p[1], p[0] + r[2], p[1] + r[3]])
 }
 
+/// Desktop bounds used for an absolute phone contact in physical pixels.
+pub fn mouse_desktop(virtual_desktop: bool) -> Option<[i32; 4]> {
+    static METRICS: Lazy = Lazy::new("user32.dll", "GetSystemMetrics");
+    let query = METRICS.get();
+    if query == 0 || crate::native::on() {
+        return None;
+    }
+    // SAFETY: GetSystemMetrics' documented signature, only the display dimensions.
+    let metric = unsafe { core::mem::transmute::<usize, extern "system" fn(i32) -> i32>(query) };
+    let [x, y, w, h] = in_pixels(|| {
+        if virtual_desktop {
+            [metric(76), metric(77), metric(78), metric(79)]
+        } else {
+            [0, 0, metric(0), metric(1)]
+        }
+    });
+    (w > 0 && h > 0).then_some([x, y, x.checked_add(w)?, y.checked_add(h)?])
+}
+
 /// Whether `hwnd` is the foreground window, and not minimised.
 pub fn in_front(hwnd: Hwnd) -> bool {
     let (fg, iconic) = (GET_FOREGROUND_WINDOW.get(), IS_ICONIC.get());
