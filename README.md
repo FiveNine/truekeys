@@ -109,6 +109,23 @@ On a German QWERTZ keyboard, if pressing Y triggers the binding for Z and vice v
 letters PengVIn reports. This changes only the in-game key labels for this preset on PengVIn.
 For example, a radar bound to Z will show Y. The option is off by default.
 
+### CNF
+
+CNF (`cnf.exe`, build `cnf-ee424ca0e9`) answers the game's FidelityFX loader itself and never maps
+`amd_fidelityfx_loader_xbox.dll`, so the stand-in in the game folder is never loaded. It does load
+`avrt.dll` from its own `bin\` folder first. A build made for it takes that place: every `avrt`
+call goes on to Windows' own, it waits until CNF has mapped the game, then starts truekeys at the
+game's entry point.
+
+```sh
+cargo build --release -p truekeys-runtime --features cnf --target-dir target/cnf
+```
+
+Copy `target\cnf\x86_64-pc-windows-msvc\release\truekeys_runtime.dll` to `<CNF>\bin\avrt.dll`.
+It writes its own start log to `bin\truekeys-cnf.log` and stays off when `CNF_NO_TRUEKEYS=1` is
+set; delete `bin\avrt.dll` to remove it. truekeys itself stays installed in the game folder as
+usual.
+
 ### VODKA
 
 [VODKA](https://github.com/skuza-oss/vodka) has a keyboard and mouse mode of its own (a pretend
@@ -198,6 +215,7 @@ from Linux [cargo-xwin](https://github.com/rust-cross/cargo-xwin).
 cargo build --release -p truekeys-runtime --features asi --target-dir target/asi           # optional ASI, rename truekeys_runtime.dll to truekeys.asi
 cargo build --release -p truekeys-runtime --features standin --target-dir target/standin   # the DLL the installer puts in
 cargo build --release -p truekeys-runtime --features pengvin --target-dir target/pengvin   # the one for PengVIn (Linux installer)
+cargo build --release -p truekeys-runtime --features cnf --target-dir target/cnf           # the CNF host's bin\avrt.dll
 python3 tools/build_icon_library.py                                                        # out/input_icons_truekeys.gfx
 cd installer
 cargo build --release --target x86_64-unknown-linux-gnu                                    # the Linux installer

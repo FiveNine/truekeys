@@ -10,7 +10,7 @@ fn main() {
     println!("cargo:rustc-cdylib-link-arg=/DYNAMICBASE");
     let on = |feature: &str| std::env::var_os(format!("CARGO_FEATURE_{feature}")).is_some();
     // The original DLL's exports, each a jump to the original (standin.rs).
-    let mode_count = on("STANDIN") as u8 + on("PENGVIN") as u8 + on("ASI") as u8;
+    let mode_count = on("STANDIN") as u8 + on("PENGVIN") as u8 + on("ASI") as u8 + on("CNF") as u8;
     if mode_count > 1 {
         panic!("one entry mode per build: standin, pengvin, or asi");
     }
@@ -31,7 +31,7 @@ fn main() {
     } else {
         &[]
     };
-    if on("ASI") {
+    if on("ASI") || on("CNF") {
         println!("cargo:rustc-cdylib-link-arg=/ENTRY:truekeys_dll_main");
         println!("cargo:rustc-cdylib-link-arg=/EXPORT:truekeys_dll_main");
     } else if !exports.is_empty() {

@@ -23,6 +23,9 @@ force-stubs = ["truekeys-host/force-stubs"]
 # Build the runtime as a standalone .asi plugin (loaded by ViceHook / ASI loader in mods\,
 # e.g. for larp-more-better v0.9.0 native larp.exe where amd_fidelityfx_loader_xbox.dll is not imported).
 asi = ["truekeys-host/larp-game-dir"]
+# Build the runtime as `avrt.dll` for the CNF host (`cnf.exe`): loaded from CNF's bin\, it waits
+# for CNF to map the game and starts truekeys at the game's entry point.
+cnf = []
 
 [dependencies]
 truekeys-host = { path = "../host" }
