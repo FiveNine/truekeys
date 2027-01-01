@@ -14,6 +14,8 @@
 
 use core::ffi::c_void;
 
+use truekeys_host::{sys, win::Lazy};
+
 use crate::{truekeys_start, TRUEKEYS_IMPORT_DIR};
 
 /// The supported build, checked in the mapped header before anything is touched: its link time
@@ -21,6 +23,11 @@ use crate::{truekeys_start, TRUEKEYS_IMPORT_DIR};
 const BUILD_TIME_STAMP: u32 = 0x6AF7_83D4;
 const BUILD_IMAGE_SIZE: u32 = 0x0B06_D000;
 const BUILD_IMPORT_DIR: [u32; 2] = [0x0679_1AB4, 0x564];
+/// The image base in the supported build's header.
+const BUILD_IMAGE_BASE: usize = 0x1_4000_0000;
+
+/// Looked up here: `win`'s own is only found once truekeys starts.
+static VIRTUAL_QUERY: Lazy = Lazy::new("kernel32.dll", "VirtualQuery");
 
 #[cfg(feature = "standin")]
 #[link(name = "amd_fidelityfx_loader_xbox_original", kind = "raw-dylib")]
@@ -127,6 +134,30 @@ unsafe fn supported(base: usize) -> bool {
         }
 }
 
+/// The base of the supported game image, 0 for none. Most hosts make it the process's main module.
+/// CNF stays the main module itself and maps the game at the base its header asks for.
+unsafe fn game_image() -> usize {
+    let main = GetModuleHandleW(core::ptr::null()) as usize;
+    if main != 0 && supported(main) {
+        return main;
+    }
+    if header_readable(BUILD_IMAGE_BASE) && supported(BUILD_IMAGE_BASE) {
+        return BUILD_IMAGE_BASE;
+    }
+    0
+}
+
+/// Whether the header fields [`supported`] reads can be read at `base`, where anything or nothing
+/// may be mapped.
+unsafe fn header_readable(base: usize) -> bool {
+    let Some(region) = sys::query_with(VIRTUAL_QUERY.get(), base) else { return false };
+    if !region.readable() || region.base != base || region.size < 0x40 {
+        return false;
+    }
+    let nt = ((base + 0x3C) as *const u32).read_unaligned() as usize;
+    nt + 0x18 + 60 <= region.size
+}
+
 /// Whether the image already carries truekeys (an exe the old patcher wrote: a `.tkeys` section).
 /// Then that copy runs and this one only forwards; two would hook the same code.
 unsafe fn patched(base: usize) -> bool {
@@ -144,9 +175,9 @@ unsafe fn patched(base: usize) -> bool {
 pub extern "system" fn truekeys_dll_main(_module: *mut c_void, reason: u32, _reserved: *mut c_void) -> i32 {
     const DLL_PROCESS_ATTACH: u32 = 1;
     if reason == DLL_PROCESS_ATTACH {
-        // SAFETY: the host's GetModuleHandleW(NULL) gives the game's image; its header is mapped.
-        let base = unsafe { GetModuleHandleW(core::ptr::null()) } as usize;
-        if base != 0 && unsafe { ours_to_start() && supported(base) && !patched(base) } {
+        // SAFETY: the main module's header is mapped; elsewhere it is checked to be readable first.
+        let base = unsafe { if ours_to_start() { game_image() } else { 0 } };
+        if base != 0 && unsafe { !patched(base) } {
             let import_dir = if cfg!(feature = "asi") {
                 unsafe {
                     let nt = base + ((base + 0x3C) as *const u32).read_unaligned() as usize;

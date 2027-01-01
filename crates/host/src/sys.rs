@@ -624,7 +624,11 @@ impl Region {
 
 /// The region holding `addr`.
 pub fn query(addr: usize) -> Option<Region> {
-    let f = win::VIRTUAL_QUERY.get();
+    query_with(win::VIRTUAL_QUERY.get(), addr)
+}
+
+/// [`query`] through the `VirtualQuery` at `f` (0 = none), for use before [`win::init`].
+pub fn query_with(f: usize, addr: usize) -> Option<Region> {
     if f == 0 {
         return None;
     }
