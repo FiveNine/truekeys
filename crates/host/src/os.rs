@@ -112,6 +112,7 @@ fn sony_pad_in_windows_list() -> bool {
 fn is_sony_pad(info: &[u32; 8]) -> bool {
     info[1] == 2 && info[2] == 0x054C && info[5] & 0xFFFF == 1 && matches!(info[5] >> 16, 4 | 5)
 }
+static FIND_WINDOW_EX_W: Lazy = Lazy::new("user32.dll", "FindWindowExW");
 static DISPATCH_MESSAGE_W: Lazy = Lazy::new("user32.dll", "DispatchMessageW");
 static POST_MESSAGE_W: Lazy = Lazy::new("user32.dll", "PostMessageW");
 static GET_CURRENT_PROCESS_ID: Lazy = Lazy::new("kernel32.dll", "GetCurrentProcessId");
@@ -674,6 +675,31 @@ pub unsafe fn def_window_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize
         return 0;
     }
     core::mem::transmute::<usize, extern "system" fn(Hwnd, u32, usize, isize) -> isize>(f)(hwnd, msg, wparam, lparam)
+}
+
+/// This process's message-only window of class `class` (UTF-16, NUL-terminated); null for none.
+pub fn own_message_window(class: &[u16]) -> Hwnd {
+    let (find, tpid, pid) = (FIND_WINDOW_EX_W.get(), GET_WINDOW_THREAD_PROCESS_ID.get(), GET_CURRENT_PROCESS_ID.get());
+    if find == 0 || tpid == 0 || pid == 0 || class.last() != Some(&0) {
+        return core::ptr::null_mut();
+    }
+    let mut after: Hwnd = core::ptr::null_mut();
+    // Bounded: other programs can have windows of the same class.
+    for _ in 0..64 {
+        // SAFETY: the documented signatures; `class` is NUL-terminated.
+        unsafe {
+            after = core::mem::transmute::<usize, extern "system" fn(Hwnd, Hwnd, *const u16, *const u16) -> Hwnd>(find)(HWND_MESSAGE, after, class.as_ptr(), core::ptr::null());
+            if after.is_null() {
+                return after;
+            }
+            let mut owner = 0u32;
+            core::mem::transmute::<usize, extern "system" fn(Hwnd, *mut u32) -> u32>(tpid)(after, &mut owner);
+            if owner == core::mem::transmute::<usize, extern "system" fn() -> u32>(pid)() {
+                return after;
+            }
+        }
+    }
+    core::ptr::null_mut()
 }
 
 /// `PostMessageW`.
