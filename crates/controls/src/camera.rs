@@ -243,6 +243,7 @@ pub fn window_focused() -> bool {
 
 /// Discard both pending look movement and the counts used to wake the keyboard.
 pub fn discard_motion() {
+    crate::phone_absolute::stop();
     RAW_DELTA.clear();
     MOVED.store(0, Ordering::Relaxed);
 }
@@ -419,12 +420,18 @@ pub fn on_raw_input(lparam: isize) {
                 host::os::note_press(vk);
             }
         }
+        let (dx, dy) = (b.add(36).cast::<i32>().read_unaligned(), b.add(40).cast::<i32>().read_unaligned());
+        if flags & MOUSE_MOVE_ABSOLUTE == 0 {
+            add_counts(dx, dy);
+        }
+        if flags & MOUSE_MOVE_ABSOLUTE != 0 || buttons & 3 != 0 {
+            let device = b.add(8).cast::<usize>().read_unaligned();
+            crate::phone_absolute::note(device, flags, buttons, [dx, dy], || RAW_DELTA.peek());
+        }
         if flags & MOUSE_MOVE_ABSOLUTE != 0 {
             ABSOLUTE.fetch_add(1, Ordering::Relaxed);
             return;
         }
-        let (dx, dy) = (b.add(36).cast::<i32>().read_unaligned(), b.add(40).cast::<i32>().read_unaligned());
-        add_counts(dx, dy);
     }
     RAW_EVENTS.fetch_add(1, Ordering::Relaxed);
 }
@@ -453,6 +460,18 @@ pub fn take_moved() -> (u32, bool) {
 /// Mouse counts since the last call.
 pub fn take() -> (i32, i32) {
     RAW_DELTA.take()
+}
+
+/// A paint-time look at the phone owner's still-unconsumed motion.
+/// The input step remains the only consumer, including when paint runs more
+/// than once. Never reuse movement from a camera or an unfocused window.
+#[cfg(not(test))]
+pub(crate) fn pending_phone_motion(page: usize) -> ((i32, i32), bool) {
+    if window_focused() && !NATIVE_ON.load(Ordering::Acquire) {
+        crate::phone_absolute::preview(page, RAW_DELTA.peek())
+    } else {
+        ((0, 0), false)
+    }
 }
 
 pub fn raw_events() -> i32 {

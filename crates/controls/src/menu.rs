@@ -327,6 +327,35 @@ pub fn system_paused(base: usize) -> bool {
     r8(base + SYSTEM_PAUSE) == 1
 }
 
+/// Only pass screen controller handles to the current UI job. The caller
+/// must still check the exact sender, widget tree and screen membership.
+#[cfg(not(test))]
+pub(crate) fn input_roots(base: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    for system in &SYSTEMS {
+        let ui = system.load(Ordering::Acquire);
+        if !ptr(ui) || r64(ui) != base + UI_VTABLE {
+            continue;
+        }
+        for (count, entries) in stack(ui) {
+            for i in 0..count {
+                let wrapper = r64(entries + i * 8);
+                if !ptr(wrapper) || r8(wrapper + 8) != 0 {
+                    continue;
+                }
+                let root = r64(wrapper);
+                if obj(base, root) && focus_active(root) && !out.contains(&root) {
+                    out.push(root);
+                    if out.len() >= 64 {
+                        return out;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 // Food, drinks and workout weights share a picker. Its list flags and the
 // number of rows are item data and can change as new items come into view.
 pub fn item_picker_open(base: usize) -> bool {
@@ -473,7 +502,7 @@ fn bounds_safe(base: usize, w: usize) -> bool {
 #[repr(C, align(16))]
 struct Rect([f32; 4]);
 
-fn bounds(base: usize, w: usize) -> Option<[f32; 4]> {
+pub(crate) fn bounds(base: usize, w: usize) -> Option<[f32; 4]> {
     if !bounds_safe(base, w) {
         return None;
     }

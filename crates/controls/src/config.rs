@@ -137,6 +137,20 @@ impl CameraMode {
     }
 }
 
+/// Visual settings are independent of travel and hit testing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PhoneDot {
+    pub rgb: Option<u32>,
+    pub opacity: f32,
+    pub size: f32,
+}
+impl PhoneDot {
+    pub const DEFAULT: Self = Self { rgb: None, opacity: 1., size: 1. };
+}
+impl Default for PhoneDot {
+    fn default() -> Self { Self::DEFAULT }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Mouse {
     pub camera: CameraMode,
@@ -163,10 +177,15 @@ pub struct Mouse {
     /// The plug-in's own menu pointer (when the host hides the cursor): share of the window per
     /// mouse count, x 1920.
     pub menu_pointer_speed: f32,
-    /// Relative phone navigation. 0 keeps keyboard/wheel navigation only (clicks and wheel still use `[menu]`).
+    /// Relative focus steps. At 0 the phone can use the mouse as a pointer.
     pub phone_navigation_sensitivity: f32,
-    /// The phone's wheel: how hard a notch pushes a page's scroll (phone_scroll.rs); 0 always
-    /// steps up / down instead.
+    /// Pointer on a supported phone, unless focus-step motion was requested.
+    pub phone_touch: bool,
+    pub phone_touch_speed: Option<f32>,
+    pub phone_dot: PhoneDot,
+    /// Direct taps on known 16:9 phone poses. Other devices use relative travel.
+    pub phone_absolute: bool,
+    /// The phone's wheel: viewport speed. At 0 leave the player's menu bindings alone.
     pub phone_scroll_strength: f32,
     /// The arcade shooting games' aim (arcade.rs), on top of `wheel_sensitivity`.
     pub arcade_aim_sensitivity: f32,
@@ -216,6 +235,10 @@ impl Default for Mouse {
             confine_cursor: true,
             menu_pointer_speed: 1.0,
             phone_navigation_sensitivity: 0.0,
+            phone_touch: true,
+            phone_touch_speed: None,
+            phone_dot: PhoneDot::DEFAULT,
+            phone_absolute: false,
             phone_scroll_strength: 1.0,
             arcade_aim_sensitivity: 1.0,
             arcade_aim_position: true,
@@ -915,6 +938,21 @@ impl Config {
             "confine_cursor" => m.confine_cursor = flag()?,
             "menu_pointer_speed" => m.menu_pointer_speed = num(0.05, 10.0)?,
             "phone_navigation_sensitivity" => m.phone_navigation_sensitivity = num(0.0, 4.0)?,
+            "phone_touch" => m.phone_touch = flag()?,
+            "phone_absolute" => m.phone_absolute = flag()?,
+            "phone_touch_speed" => m.phone_touch_speed = Some(num(0.05, 10.0)?),
+            "phone_touch_size" => m.phone_dot.size = num(0.5, 2.5)?,
+            "phone_touch_opacity" => m.phone_dot.opacity = num(0.1, 1.)?,
+            "phone_touch_colour" | "phone_touch_color" => {
+                let rgb = value.strip_prefix("0x").or_else(|| value.strip_prefix("0X")).unwrap_or(value);
+                m.phone_dot.rgb = if value.eq_ignore_ascii_case("auto") {
+                    None
+                } else if rgb.len() == 6 && rgb.bytes().all(|x|x.is_ascii_hexdigit()) {
+                    u32::from_str_radix(rgb, 16).ok()
+                } else {
+                    return Err(alloc::format!("{key}: expected 6 hex digits (RRGGBB) or auto"));
+                };
+            }
             "phone_scroll_strength" => m.phone_scroll_strength = num(0.0, 1.0)?,
             "arcade_aim_sensitivity" => m.arcade_aim_sensitivity = num(0.05, 10.0)?,
             "arcade_aim_mode" => {
@@ -1115,6 +1153,10 @@ impl Config {
     pub fn map_pan_keys(&self) -> [Option<u16>; 4] {
         let map = self.index("map");
         self.walk_keys_where(|key| map.is_some_and(|i| self.lookup(&[i], key).is_some_and(|targets| !targets.is_empty())))
+    }
+
+    pub(crate) fn native_is(&self, action: &str, vk: u16) -> bool {
+        self.keybind.iter().find(|(a, _)| a == action).is_some_and(|&(_, k)| k == vk)
     }
 
     /// The on-foot walk keys (up, down, left, right), from the resolved [foot] layout.
