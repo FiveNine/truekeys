@@ -100,6 +100,39 @@ impl Device {
     }
 }
 
+/// Registry check for the supported build (cmp byte [rip+..], 1).
+pub const LISTENERS_STALE_READ: [u8; 7] = [0x80, 0x3D, 0xCE, 0xED, 0x1F, 0x0A, 0x01];
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ListenerUpdate {
+    Unavailable,
+    Idle,
+    Notify,
+}
+
+/// The registry check gates both the first notification and every follow-up.
+/// Never consult the routing flag when the host or the image is unsuitable.
+/// A new batch of source changes starts a fresh window, even during the grace frames.
+pub fn listener_update(
+    left: &mut u8,
+    check: Option<[u8; 7]>,
+    sources_changed: bool,
+    routing_dirty: impl FnOnce() -> bool,
+) -> ListenerUpdate {
+    if check != Some(LISTENERS_STALE_READ) {
+        *left = 0;
+        return ListenerUpdate::Unavailable;
+    }
+    if sources_changed {
+        *left = 30;
+    } else if *left != 0 {
+        *left = relisten_left(*left, routing_dirty());
+    } else {
+        return ListenerUpdate::Idle;
+    }
+    ListenerUpdate::Notify
+}
+
 /// After the binding lists changed their sources, the game is told to file its input listeners
 /// again (the controls' `LISTENERS_STALE`): frames left to tell it in. While the routing is still
 /// to be rebuilt the count only runs down (the listeners must be filed after it), then two more.
@@ -110,6 +143,60 @@ pub fn relisten_left(left: u8, routing_dirty: bool) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_remaps_rearm_listeners_without_a_pad_change() {
+        use ListenerUpdate::*;
+        let ok = Some(LISTENERS_STALE_READ);
+        let mut left = 0;
+        assert_eq!(listener_update(&mut left, ok, false, || unreachable!()), Idle);
+        assert_eq!(listener_update(&mut left, ok, true, || unreachable!()), Notify);
+        assert_eq!(listener_update(&mut left, ok, false, || false), Notify);
+        assert_eq!(left, 1);
+        // A second remap during the grace frame must get its own window.
+        assert_eq!(listener_update(&mut left, ok, true, || unreachable!()), Notify);
+        assert_eq!(left, 30);
+        for dirty in [true, true, false, false] {
+            assert_eq!(listener_update(&mut left, ok, false, || dirty), Notify);
+        }
+        assert_eq!(left, 0);
+        assert_eq!(listener_update(&mut left, ok, false, || unreachable!()), Idle);
+    }
+
+    #[test]
+    fn losing_the_registry_cancels_new_and_pending_requests() {
+        use ListenerUpdate::*;
+        let ok = Some(LISTENERS_STALE_READ);
+        let mismatches = (0..LISTENERS_STALE_READ.len()).map(|i| {
+            let mut check = LISTENERS_STALE_READ;
+            check[i] ^= 1;
+            Some(check)
+        });
+        // None includes a missing input update or an image too small to check.
+        for bad in mismatches.chain([None]) {
+            for changed in [false, true] {
+                let mut left = 0;
+                assert_eq!(listener_update(&mut left, ok, true, || unreachable!()), Notify);
+                assert_eq!(listener_update(&mut left, bad, changed, || unreachable!()), Unavailable);
+                assert_eq!(left, 0);
+                assert_eq!(listener_update(&mut left, ok, false, || unreachable!()), Idle);
+            }
+        }
+    }
+
+    #[test]
+    fn polling_the_same_sources_cannot_restart_an_expired_refresh() {
+        use ListenerUpdate::*;
+        let ok = Some(LISTENERS_STALE_READ);
+        let mut left = 0;
+        assert_eq!(listener_update(&mut left, ok, true, || unreachable!()), Notify);
+        for _ in 0..30 {
+            assert_eq!(listener_update(&mut left, ok, false, || true), Notify);
+        }
+        for _ in 0..120 {
+            assert_eq!(listener_update(&mut left, ok, false, || unreachable!()), Idle);
+        }
+    }
 
     #[test]
     fn the_listeners_are_filed_again_until_the_routing_is_rebuilt() {
