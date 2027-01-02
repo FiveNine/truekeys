@@ -603,6 +603,7 @@ mod game {
         /// Held keys that don't open [talk] until they are let go: a mouse button it binds was already
         /// held for the game when they went down.
         talk_shut: Vec<u16>,
+        talk_buttons: config::ReplyButtons,
         picker_open: bool,
         picker_scan_at: u64,
         car_list: bool,
@@ -3238,9 +3239,8 @@ mod game {
         for n in &layers {
             chain = k.cfg.with_layer(chain, n);
         }
-        // E doesn't open [talk] while the game already has a mouse button that it binds: that would
-        // let go of the button. In a taxi, the right mouse button held shows the driver's options and
-        // E held with it skips the ride (#43).
+        // Don't open [talk] if it would let go of an already-held mouse button. Older and
+        // custom profiles may still share the lock-on and taxi skip key (#43).
         k.talk_shut.retain(|c| held.contains(c));
         for &c in &held {
             if k.down.get(&c).copied().unwrap_or(false) || k.talk_shut.contains(&c) {
@@ -3253,11 +3253,16 @@ mod game {
         }
         // Held keys' layers, looked up with the toggled ones in front (a layer's key can name
         // another layer, e.g. [radio] Mouse2 = layer:radio_tabs).
-        let layer_keys: Vec<u16> = held.iter().copied()
-            .filter(|&c| !k.arcade_buttons.owns(c) && !(phone_here && phone_mouse(c)) && !k.talk_shut.contains(&c)).collect();
+        let air_passenger = state == "passenger" && matches!(k.cfg.kind_section(kind), Some("heli" | "plane"));
+        let layer_keys: Vec<u16> = held.iter().copied().filter(|&c| {
+            !k.arcade_buttons.owns(c) && !(phone_here && phone_mouse(c)) && !k.talk_shut.contains(&c)
+                && !(air_passenger && k.cfg.inherited_reply(&chain, c))
+        }).collect();
         let (with_held, held_layers) = k.cfg.with_held_layers(chain, &layers, &layer_keys);
         chain = with_held;
         layers.extend(held_layers);
+        let replying = !phone_here && layers.iter().any(|n| n == "talk");
+        k.talk_buttons.filter(&k.cfg, &chain, replying, &mut held);
         // The radio menu's episode list has a section of its own (radiomenu.rs).
         let radio = layers.iter().any(|n| n == "radio");
         hooks::learn::set_tracking(hooks::learn::RADIO_READS, radio);
@@ -4987,6 +4992,7 @@ mod game {
                 accept_down: false,
                 door: Default::default(),
                 talk_shut: Vec::new(),
+                talk_buttons: Default::default(),
                 picker_open: false,
                 picker_scan_at: 0,
                 car_list: false,

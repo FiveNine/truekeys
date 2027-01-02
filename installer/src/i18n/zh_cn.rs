@@ -360,7 +360,7 @@ pub(super) fn text(en: &str) -> &str {
         "What it did" => "操作记录",
         "Wheel down" => "滚轮向下",
         "Wheel up" => "滚轮向上",
-        "While E is held in a vehicle next to someone: greet or taunt them." => "驾车靠近他人时按住 E，可向对方问候或嘲讽。",
+        "Hold the vehicle lock-on key to greet or taunt someone." => "在车内按住锁定人物的按键，即可向对方问候或嘲讽。",
         "While the aim key (right mouse) is held on foot. Keys not set here act as on foot." => "步行时按住瞄准键（鼠标右键）生效。未设置的按键沿用步行操作。",
         "While the vehicle / radio menu is open; keys not set here keep driving." => "打开载具／电台菜单时生效。未设置的按键仍可驾驶。",
         "While the weapon wheel key is held." => "按住武器轮盘键时生效。",

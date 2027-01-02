@@ -1997,6 +1997,21 @@ mod tests {
     }
 
     #[test]
+    fn moving_vehicle_lock_on_only_changes_the_native_binding() {
+        let doc = move_word(&def(), "E", "F6", "INTERACT_LOCKON_VEH").unwrap().0;
+        let d = Doc::parse(&doc.text());
+        assert!(native_line(&d, "F6", "INTERACT_LOCKON_VEH").is_some());
+        assert!(native_line(&d, "E", "INTERACT_LOCKON_VEH").is_none());
+        assert!(native_line(&d, "E", "VEH_FLY_VERTICAL_FLIGHT_MODE").is_some());
+        // The game derives the reply key on load. Keep the stored pair for
+        // the live configuration while the native remap waits for restart.
+        assert_eq!(route(&d, "passenger", "E"), ["key:F22", "layer:talk"]);
+        let (live, _) = crate::editor::swap::with_native_from(&d.text(), &def().text());
+        assert!(crate::editor::swap::same_native(&live, &def().text()));
+        assert_eq!(route(&Doc::parse(&live), "car", "E"), ["key:F22", "layer:talk"]);
+    }
+
+    #[test]
     fn moving_a_section_line_renames_it() {
         let d = def();
         let fwd = control(&d, "foot", "W", "Move forward");
