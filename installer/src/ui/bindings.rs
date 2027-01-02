@@ -1939,6 +1939,7 @@ fn section_label(section: &str) -> String {
 #[allow(clippy::type_complexity)]
 const OPTION_ROWS: &[(&str, &str, &str, &str, f64, f64, bool)] = &[
     ("mouse", "sensitivity", "Mouse sensitivity", "1 is the default; higher turns faster (0.05 to 10).", 0.05, 10.0, false),
+    ("mouse", "scoped_sensitivity", "Scoped sensitivity", "For scopes and binoculars; lower turns slower.", 0.05, 10.0, false),
     ("options", "tap_ms", "Tap time (ms)", "How long a tap action is held.", 10.0, 5000.0, true),
     ("options", "hold_ms", "Hold time (ms)", "Held longer than this counts as a hold.", 10.0, 5000.0, true),
 ];

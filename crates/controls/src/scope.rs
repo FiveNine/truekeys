@@ -38,6 +38,24 @@ pub fn binocular_keys(cfg: &crate::config::Config, chain: &[usize], read: impl F
     cfg.binocular_keys(chain)
 }
 
+/// The gameplay camera's vertical field of view: about 50 degrees normally, 32 and up with a plain
+/// aim, 25 through a scope at rest and lower zoomed in. The scope's share comes in between these.
+const SCOPE_START: f32 = 32.0;
+const SCOPE_FULL: f32 = 26.0;
+const SCOPE_REST: f32 = 25.0;
+
+/// The look scale at `fov`, where the game's own zoom factor is `title`: `scoped` on top through a
+/// scope, slower with its magnification (unless the game's factor is already lower than that).
+pub fn scope_scale(title: f32, fov: f32, scoped: f32) -> f32 {
+    if scoped == 1.0 || !(1.0..SCOPE_START).contains(&fov) {
+        return title;
+    }
+    let weight = ((SCOPE_START - fov) / (SCOPE_START - SCOPE_FULL)).min(1.0);
+    // tan(fov / 2) / tan(25 / 2 degrees) is within 1 % of fov / 25 here.
+    let through = title.min((fov / SCOPE_REST).min(1.0)) * scoped;
+    title + (through - title) * weight
+}
+
 /// Which way the zoom runs, and until when (ms).
 #[derive(Clone, Copy, Default)]
 pub struct Zoom {
@@ -112,6 +130,28 @@ mod tests {
         }
         // Existing physical modifier bindings work immediately, including tools and NPCs.
         assert!(aiming(&cfg, true,  false, false, || panic!("physical shortcut")));
+    }
+
+    #[test]
+    fn only_a_scope_takes_the_scoped_sensitivity() {
+        // Hip, plain aim, and no field of view known: as without it.
+        for fov in [0.0, 32.0, 35.0, 50.0, 70.0] {
+            assert_eq!(scope_scale(1.0, fov, 0.5), 1.0);
+        }
+        // The resting scope takes it whole; zoomed in is slower still, evenly.
+        assert!((scope_scale(1.0, 25.0, 0.5) - 0.5).abs() < 1e-5);
+        assert!((scope_scale(1.0, 12.5, 0.5) - 0.25).abs() < 1e-5);
+        // The game's own slowdown is not counted twice.
+        assert!((scope_scale(0.4, 12.5, 0.5) - 0.2).abs() < 1e-5);
+        // No jump on the way into the scope.
+        let mut last = 1.0;
+        for i in 0..=80 {
+            let s = scope_scale(1.0, 33.0 - i as f32 * 0.1, 0.5);
+            assert!(s <= last + 1e-6 && last - s < 0.02, "{i}: {last} {s}");
+            last = s;
+        }
+        // 1 = off, at any zoom.
+        assert_eq!(scope_scale(1.0, 8.0, 1.0), 1.0);
     }
 
     #[test]

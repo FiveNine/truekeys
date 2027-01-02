@@ -175,6 +175,8 @@ pub(super) fn text(en: &str) -> &str {
         "Mouse 5" => "侧键 5",
         "Mouse and timing" => "鼠标与按键时序",
         "Mouse sensitivity" => "鼠标灵敏度",
+        "Scoped sensitivity" => "瞄准镜灵敏度",
+        "For scopes and binoculars; lower turns slower." => "用于瞄准镜和望远镜，数值越小转向越慢。",
         "Mouse" => "鼠标",
         "Move backward" => "向后移动",
         "Move down" => "下移",
