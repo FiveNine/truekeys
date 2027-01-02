@@ -145,7 +145,12 @@ pub extern "system" fn truekeys_dll_main(_module: *mut c_void, reason: u32, _res
     const DLL_PROCESS_ATTACH: u32 = 1;
     if reason == DLL_PROCESS_ATTACH {
         // SAFETY: the host's GetModuleHandleW(NULL) gives the game's image; its header is mapped.
-        let base = unsafe { GetModuleHandleW(core::ptr::null()) } as usize;
+        let mut base = unsafe { GetModuleHandleW(core::ptr::null()) } as usize;
+        // macOS: the game can be mapped as a DLL. GetModuleHandleW(NULL) is then another exe.
+        if cfg!(feature = "asi") && base != 0 && !unsafe { supported(base) } {
+            // SAFETY: the loader's own list; each entry's header is mapped.
+            base = unsafe { truekeys_host::win::find_module(|b| supported(b)) };
+        }
         if base != 0 && unsafe { ours_to_start() && supported(base) && !patched(base) } {
             let import_dir = if cfg!(feature = "asi") {
                 unsafe {
