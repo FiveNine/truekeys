@@ -19,6 +19,7 @@ use host::hooks::{redirect_with_tail_jumps, CallSite};
 use host::lock::Lock;
 
 use super::REGISTRATION;
+use crate::lang::{self, Language};
 use super::{ends, help_of, label_of, pages, pause, setting_of, Alerts, Ask, Do, Item, Kind, Labels, Page, Ui, CHOICES, ITEMS, SETTINGS, STEP};
 use crate::peek::{r32, r64, r8};
 use crate::rebind::table::ROWS;
@@ -166,20 +167,34 @@ fn now() -> u64 {
 
 // --- texts -----------------------------------------------------------------------------------------
 
-/// Our texts: number `TEXTS_FROM + n` is the n-th. They are never freed, the game keeps pointers.
+/// Our texts, in English: number `TEXTS_FROM + n` is the n-th. They are never freed, the game keeps
+/// pointers.
 const TEXTS_FROM: u32 = 0x544B_0000;
 /// In a list row the n-th text is the number `WORDS + n` (the game asks for a number's word).
 const WORDS: u32 = 0x0070_0000;
-static TEXTS: Lock<Vec<&'static [u8]>> = Lock::new(Vec::new());
+static TEXTS: Lock<Vec<Text>> = Lock::new(Vec::new());
+
+struct Text {
+    words: Box<str>,
+    /// As each language shows it (ends with a 0), once the game has asked for it.
+    shown: [Option<&'static [u8]>; Language::COUNT],
+}
+impl Text {
+    fn shown(&mut self, language: Language) -> &'static [u8] {
+        *self.shown[language as usize].get_or_insert_with(|| {
+            let mut b: Vec<u8> = language.text(&self.words).bytes().filter(|&c| c != 0).collect();
+            b.push(0);
+            Box::leak(b.into_boxed_slice())
+        })
+    }
+}
 
 /// The text's place (the same words, the same place).
 fn place(words: &str) -> u32 {
     let mut texts = TEXTS.lock();
-    let known = texts.iter().position(|t| &t[..t.len() - 1] == words.as_bytes());
+    let known = texts.iter().position(|t| &*t.words == words);
     let at = known.unwrap_or_else(|| {
-        let mut b: Vec<u8> = words.bytes().filter(|&c| c != 0).collect();
-        b.push(0);
-        texts.push(Box::leak(b.into_boxed_slice()));
+        texts.push(Text { words: words.into(), shown: [None; Language::COUNT] });
         texts.len() - 1
     });
     at as u32
@@ -191,8 +206,8 @@ pub(super) fn text(words: &str) -> u32 {
 
 unsafe extern "system" fn on_text(table: *mut c_void, hash: u32, exact: u8, r9: usize) -> *const u8 {
     if REGISTRATION.page() && hash & 0xFFFF_0000 == TEXTS_FROM {
-        if let Some(t) = TEXTS.lock().get((hash & 0xFFFF) as usize) {
-            return t.as_ptr();
+        if let Some(t) = TEXTS.lock().get_mut((hash & 0xFFFF) as usize) {
+            return t.shown(lang::current()).as_ptr();
         }
     }
     let stock: unsafe extern "system" fn(*mut c_void, u32, u8, usize) -> *const u8 = f(TEXT as usize);

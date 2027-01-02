@@ -13,6 +13,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU8, AtomicU16, Ordering::{Acquire, Release}};
 
 use crate::config::{key_code, key_name, Config, Mouse, WHEEL_DOWN, WHEEL_UP};
+use crate::lang::{self, fill, text, Language};
 use crate::rebind::{self, spare, table::ROWS, table::TABS, Plan};
 
 #[cfg(not(test))]
@@ -555,7 +556,7 @@ impl Ui {
         } else {
             (About::AllKeys, "Restore every key?", "Every key of every tab goes back to its default, for the keyboard you use. Your mouse settings stay as they are.", "Restore")
         };
-        self.ask(Ask { about, title, body: body.to_string(), yes, no: "Cancel" });
+        self.ask(Ask { about, title, body: text(body).into_owned(), yes, no: "Cancel" });
     }
 }
 
@@ -763,7 +764,7 @@ impl Driver {
             Plan::Taken(by) => ui.ask(Ask {
                 about: About::Taken(row),
                 title: "This key can't be used here",
-                body: format!("{} is used by {by}. Do you want to choose another key for \"{}\"?", name(key), full_name(row, None)),
+                body: fill("{0} is used by {1}. Do you want to choose another key for \"{2}\"?", &[&text(&name(key)), &text(&by), &shown_name(row, None)]),
                 yes: "Choose Another Key",
                 no: "Cancel",
             }),
@@ -774,14 +775,14 @@ impl Driver {
             Plan::Move(m) => {
                 let old = self.keys[row];
                 let on = |k: u16| {
-                    let names: Vec<String> = m.iter().filter(|x| x.1 == k).map(|x| full_name(x.0, Some(row))).collect();
+                    let names: Vec<String> = m.iter().filter(|x| x.1 == k).map(|x| shown_name(x.0, Some(row))).collect();
                     list(&names)
                 };
                 let back = m.iter().find(|x| x.1 != key).map(|x| x.1).or(old).unwrap_or(key);
                 ui.ask(Ask {
                     about: About::Swap(m.clone()),
                     title: "Swap the two keys?",
-                    body: format!("{0} is already used. If you swap: {0} is for {1}, and {2} is for {3}.", name(key), on(key), name(back), on(back)),
+                    body: fill("{0} is already used. If you swap: {0} is for {1}, and {2} is for {3}.", &[&text(&name(key)), &on(key), &text(&name(back)), &on(back)]),
                     yes: "Swap",
                     no: "Cancel",
                 });
@@ -821,7 +822,7 @@ impl Driver {
             ui.ask(Ask {
                 about: About::Told,
                 title: "Bindings changed",
-                body: "Another program changed truekeys.ini. Review the new bindings and try your change again.".to_string(),
+                body: text("Another program changed truekeys.ini. Review the new bindings and try your change again.").into_owned(),
                 yes: "OK",
                 no: "",
             });
@@ -923,13 +924,13 @@ impl Driver {
     fn listen(&mut self, ui: &mut Ui, row: usize, now: u64, name: &dyn Fn(u16) -> String) {
         self.wait.start(row, now);
         let has = match self.keys.get(row).copied().flatten() {
-            Some(k) => format!("It is on {} now.", name(k)),
-            None => "It has no key now.".to_string(),
+            Some(k) => fill("It is on {0} now.", &[&text(&name(k))]),
+            None => text("It has no key now.").into_owned(),
         };
         ui.ask(Ask {
             about: About::Press(row),
             title: "Press the key you want",
-            body: format!("For \"{}\". {has} The mouse buttons and the wheel work too. Press Esc to cancel.", full_name(row, None)),
+            body: fill("For \"{0}\". {1} The mouse buttons and the wheel work too. Press Esc to cancel.", &[&shown_name(row, None), &has]),
             yes: "",
             no: "",
         });
@@ -940,7 +941,7 @@ impl Driver {
         ui.ask(Ask {
             about: About::Told,
             title: "This needs the game closed",
-            body: "Nothing was changed. Close the game and make this change in the Bindings tab of the truekeys app.".to_string(),
+            body: text("Nothing was changed. Close the game and make this change in the Bindings tab of the truekeys app.").into_owned(),
             yes: "OK",
             no: "",
         });
@@ -950,7 +951,7 @@ impl Driver {
         ui.ask(Ask {
             about: About::Told,
             title: "Controls are updating",
-            body: "Nothing was saved. Try again in a moment.".to_string(),
+            body: text("Nothing was saved. Try again in a moment.").into_owned(),
             yes: "OK",
             no: "",
         });
@@ -965,7 +966,7 @@ impl Driver {
             ui.ask(Ask {
                 about: About::Told,
                 title: "Nothing was changed",
-                body: "Could not save truekeys.ini. Check write access, UTF-8 encoding and changes in other programs.".to_string(),
+                body: text("Could not save truekeys.ini. Check write access, UTF-8 encoding and changes in other programs.").into_owned(),
                 yes: "OK",
                 no: "",
             });
@@ -974,14 +975,21 @@ impl Driver {
 }
 
 /// A function's name, with its tab where another one is called the same (or when it is on another
-/// tab than `beside`).
+/// tab than `beside`). For the log: in English.
 fn full_name(row: usize, beside: Option<usize>) -> String {
+    name_in(Language::English, row, beside)
+}
+/// The same for the player.
+fn shown_name(row: usize, beside: Option<usize>) -> String {
+    name_in(lang::current(), row, beside)
+}
+fn name_in(language: Language, row: usize, beside: Option<usize>) -> String {
     let r = &ROWS[row];
     let twin = ROWS.iter().filter(|o| o.name == r.name).count() > 1;
     if twin || beside.is_some_and(|b| ROWS[b].tab != r.tab) {
-        format!("{} ({})", r.name, tab_name(usize::from(r.tab)))
+        format!("{} ({})", language.text(r.name), language.text(tab_name(usize::from(r.tab))))
     } else {
-        r.name.to_string()
+        language.text(r.name).into_owned()
     }
 }
 /// "A", "A and B", "A, B and 3 more".
@@ -989,9 +997,9 @@ fn list(names: &[String]) -> String {
     match names {
         [] => String::new(),
         [a] => a.clone(),
-        [a, b] => format!("{a} and {b}"),
-        [a, b, c] => format!("{a}, {b} and {c}"),
-        [a, b, rest @ ..] => format!("{a}, {b} and {} more", rest.len()),
+        [a, b] => fill("{0} and {1}", &[a, b]),
+        [a, b, c] => fill("{0}, {1} and {2}", &[a, b, c]),
+        [a, b, rest @ ..] => fill("{0}, {1} and {2} more", &[a, b, &rest.len().to_string()]),
     }
 }
 
