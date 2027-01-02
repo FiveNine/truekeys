@@ -268,6 +268,15 @@ impl Presses {
         true
     }
 
+    /// A focus change can hide a key release or interrupt a hold. Keep
+    /// filtering the extra alias until release, but cancel both timers.
+    pub fn cancel_pending_melee(&mut self) {
+        for guard in &mut self.0 {
+            guard.pending_tap = None;
+            guard.armed_hold = None;
+        }
+    }
+
     /// Let an uninterrupted hold through at the configured threshold.
     /// A different context or a newly visible prompt cancels the delayed
     /// attack, keeping the key guarded until release.
@@ -880,6 +889,48 @@ mod tests {
             keys.finish_frame(&cfg, Some(&chain), &hints, &[click], 1100),
             key_code("F23")
         );
+    }
+
+    #[test]
+    fn a_release_during_a_focus_gap_is_not_a_drop_prompt_tap() {
+        let cfg = stock();
+        let chain = cfg.chain("foot", false);
+        let hints = configured(&cfg);
+        let key = key_code("R").unwrap();
+        let mut presses = Presses::default();
+        hints.observe("INPUT_ID_2AB", 100);
+        assert!(presses.press(&cfg, &chain, &hints, key, 105).is_some());
+
+        // Focus left and returned between frames. The next sample looks like a short release.
+        presses.cancel_pending_melee();
+        presses.update_reloads(false, &hints, 145);
+        assert_eq!(presses.finish_frame(&cfg, Some(&chain), &hints, &[], 145), None);
+
+        // A new press can still use the prompt's short release.
+        hints.observe("INPUT_ID_2AB", 200);
+        assert!(presses.press(&cfg, &chain, &hints, key, 205).is_some());
+        assert_eq!(presses.finish_frame(&cfg, Some(&chain), &hints, &[], 240), key_code("F23"));
+    }
+
+    #[test]
+    fn an_interrupted_reload_cannot_turn_into_a_strike_on_return() {
+        let (cfg, notes) = Config::parse("[options]\nhold_ms = 80\n[native]\nF18 = MELEE_ATTACK\nZ = RELOAD\n[foot]\nZ = key:F18\n");
+        assert!(notes.is_empty(), "{notes:?}");
+        let chain = cfg.chain("foot", false);
+        let hints = configured(&cfg);
+        let key = key_code("Z").unwrap();
+        let mut presses = Presses::default();
+        assert!(presses.armed_reload(&cfg, &chain, key, 100));
+
+        // The key is still down when focus returns, beyond the hold deadline.
+        presses.cancel_pending_melee();
+        presses.update_reloads(true, &hints, 200);
+        assert!(!alias(presses.lookup(&cfg, &chain, key).unwrap(), "F18"));
+        assert_eq!(presses.finish_frame(&cfg, Some(&chain), &hints, &[key], 200), None);
+        assert_eq!(presses.finish_frame(&cfg, Some(&chain), &hints, &[], 220), None);
+        assert!(presses.armed_reload(&cfg, &chain, key, 250));
+        presses.update_reloads(true, &hints, 330);
+        assert!(alias(presses.lookup(&cfg, &chain, key).unwrap(), "F18"));
     }
 
     #[test]
