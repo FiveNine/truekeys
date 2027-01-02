@@ -305,14 +305,17 @@ pub unsafe fn init(image_base: usize, import_dir: (u32, u32)) {
     if crate::native::detect() {
         crate::native::init(imported(image_base, "GetModuleHandleW"), imported(image_base, "GetProcAddress"));
     }
+    // As the process's own program the game has Windows' functions, or a slot the host fills in only
+    // after us, which holds no address yet: ask Windows itself then.
+    let imported = |name: &str| if crate::hooks::own_program() { system(name) } else { imported(image_base, name) };
     for f in FROM_GAME {
-        f.addr.store(imported(image_base, f.name), Ordering::Relaxed);
+        f.addr.store(imported(f.name), Ordering::Relaxed);
     }
     for f in FROM_SYSTEM {
         f.addr.store(system(f.name), Ordering::Relaxed);
     }
     for (f, g) in FILES.iter().zip(GAME_FILES.iter()) {
-        let game = imported(image_base, f.name);
+        let game = imported(f.name);
         g.store(game, Ordering::Relaxed);
         let sys = system(f.name);
         f.addr.store(if sys != 0 { sys } else { game }, Ordering::Relaxed);

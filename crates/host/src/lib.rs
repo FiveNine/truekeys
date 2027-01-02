@@ -14,6 +14,7 @@
 
 extern crate alloc;
 
+pub mod detour;
 pub mod fs;
 pub mod heap;
 pub mod hook;
