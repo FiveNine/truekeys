@@ -404,6 +404,8 @@ pub(super) fn text(en: &str) -> &str {
         "reinstalled" => "已重新安装",
         "saving the old truekeys.ini" => "备份原有的 truekeys.ini",
         "short press (0-80 ms)" => "短按 (0-80 ms)",
+        "short press (0-80 ms) or hold" => "短按 (0-80 ms) 或 长按",
+        "short press (115-195 ms)" => "短按 (115-195 ms)",
         "short press (115-195 ms) or hold" => "短按 (115-195 ms) 或 长按",
         "short press" => "短按",
         "skipped" => "已跳过",

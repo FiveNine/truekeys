@@ -695,6 +695,8 @@ pub(super) fn text(en: &str) -> &str {
         "script" => "atividade",
         "short press" => "toque curto",
         "short press (0-80 ms)" => "toque curto (0–80 ms)",
+        "short press (0-80 ms) or hold" => "toque curto (0–80 ms) ou manter pressionado",
+        "short press (115-195 ms)" => "toque curto (115–195 ms)",
         "short press (115-195 ms) or hold" => "toque curto (115–195 ms) ou manter pressionado",
         "skipped" => "ignorado",
         "submarine" => "submarino",

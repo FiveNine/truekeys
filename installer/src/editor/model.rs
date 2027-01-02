@@ -1513,9 +1513,9 @@ mod tests {
         // what E really sends: one row per game action, with how it gets there
         let rows = key_rows(&m, &foot.keys["E"]);
         let pick = rows.iter().find(|r| r.kind == RowKind::Action("PICKUP".into())).unwrap();
-        assert_eq!((pick.when.as_str(), &pick.src), ("short press (0-80 ms)", &RowSrc::Hidden { key: "F21".into() }));
+        assert_eq!((pick.when.as_str(), &pick.src), ("short press (115-195 ms)", &RowSrc::Hidden { key: "F21".into() }));
         let loot = rows.iter().find(|r| r.kind == RowKind::Action("LOOT".into())).unwrap();
-        assert_eq!(loot.when, "short press (115-195 ms) or hold");
+        assert_eq!(loot.when, "short press (0-80 ms) or hold");
         assert_eq!(rows.iter().filter(|r| r.kind == RowKind::Action("LOOT".into())).count(), 1);
         assert!(rows.iter().any(|r| matches!(r.kind, RowKind::Also(_))));
         let w = key_rows(&m, &foot.keys["W"]);
