@@ -1868,8 +1868,8 @@ mod tests {
         for key in ["U", "Mouse4"] {
             let row = rows_of(&stock, "foot", "E").into_iter().find(|r| r.kind == RowKind::Action("PICKUP".into())).unwrap();
             let moved = move_row(&stock, "foot", "E", &row, key).unwrap().0;
-            assert_eq!(route(&moved, "foot", key), ["short(0-80):key:F21"]);
-            assert_eq!(route(&moved, "foot", "E"), ["short(115-195):key:F22", "hold:key:F22"]);
+            assert_eq!(route(&moved, "foot", key), ["short(115-195):key:F21"]);
+            assert_eq!(route(&moved, "foot", "E"), ["short(0-80):key:F22", "hold:key:F22"]);
             let other = set_bind(&moved, "car", key, "key:F21").unwrap().0;
             let reset = reset_key(&Doc::parse(&other.text()), &stock, "foot", "E").unwrap().0;
             assert!(route(&reset, "foot", key).is_empty());

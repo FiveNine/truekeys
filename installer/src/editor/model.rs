@@ -1487,7 +1487,7 @@ mod tests {
         assert_eq!(label(&foot, "R"), "Reload");
         assert_eq!(label(&foot, "J"), "Melee grapple release");
         assert_eq!(label(&foot, "W"), "Move forward");
-        assert_eq!(label(&foot, "E"), "Pickup / Context");
+        assert_eq!(label(&foot, "E"), "Context / Pickup");
         assert_eq!(label(&foot, "CapsLock"), "Special ability");
         assert_eq!(label(&foot, "V"), "Next camera");
         assert_eq!(label(&foot, "1"), "Weapon slot 1");
