@@ -400,6 +400,15 @@ fn visible(base: usize, w: usize) -> bool {
     obj(base, w) && r32(w + 0x148) & 0x400 == 0 && r8(w + 0x155) == 1
 }
 
+/// `c`, read from `parent`'s `+0x170` children, is a visible widget whose `+0x70` parent is
+/// `parent`. Not every widget class keeps children there: a row or icon highlight (a leaf) can hold
+/// other values at `+0x16C` / `+0x170` (470 "children" seen), and the entries read through them are
+/// then any object of the image, whose vtable `+0x18` is no type check: `dyn_list` on one crashed
+/// the game (pause menu, settings).
+fn child_widget(base: usize, parent: usize, c: usize) -> bool {
+    visible(base, c) && r64(c + 0x70) == parent
+}
+
 const SYSTEM_PAUSE: usize = 0x0744_6278;
 
 pub fn system_paused(base: usize) -> bool {
@@ -667,7 +676,7 @@ fn list_item(base: usize, w: usize, px: f32, py: f32, depth: usize, clip: Option
     let mut best: Option<(i32, f32, bool)> = None;
     for i in 0..count {
         let c = r64(arr + 8 * i as usize);
-        if !visible(base, c) {
+        if !child_widget(base, w, c) {
             continue;
         }
         if let Some(found) = list_item(base, c, px, py, depth + 1, clip) {
@@ -717,7 +726,7 @@ fn row_under(base: usize, mut w: usize, px: f32, py: f32) -> Option<(i32, f32, b
         let arr = r64(w + 0x170);
         if r32(w + 0x16C) == 1 && ptr(arr) {
             let only = r64(arr);
-            if visible(base, only) && r32(only + 0x16C) > 1 {
+            if child_widget(base, w, only) && r32(only + 0x16C) > 1 {
                 w = only;
                 continue;
             }
@@ -732,7 +741,7 @@ fn row_under(base: usize, mut w: usize, px: f32, py: f32) -> Option<(i32, f32, b
     let mut best: Option<(i32, f32, bool)> = None;
     for i in 0..count {
         let c = r64(arr + 8 * i as usize);
-        if !visible(base, c) || !has_highlight(base, c, 0) {
+        if !child_widget(base, w, c) || !has_highlight(base, c, 0) {
             continue;
         }
         if let Some(r) = bounds(base, c).filter(|r| visible_in_clip(*r, clip, px, py)) {
@@ -1077,7 +1086,7 @@ fn settings_rows(base: usize, inner: usize) -> Vec<(usize, i32)> {
     let is_list = dyn_list(base, inner);
     for i in 0..count {
         let c = r64(arr + 8 * i as usize);
-        if !visible(base, c) || !has_highlight(base, c, 0) {
+        if !child_widget(base, inner, c) || !has_highlight(base, c, 0) {
             continue;
         }
         let id = if is_list { item_id(base, inner, i) } else { i };
@@ -1122,7 +1131,11 @@ fn row_hit(base: usize, w: usize, px: f32, py: f32, depth: usize) -> Option<Hit>
         }
     }
     for i in 0..count {
-        if let Some(hit) = row_hit(base, r64(arr + 8 * i), px, py, depth + 1) {
+        let c = r64(arr + 8 * i);
+        if !child_widget(base, w, c) {
+            continue;
+        }
+        if let Some(hit) = row_hit(base, c, px, py, depth + 1) {
             return Some(hit);
         }
     }
@@ -1323,7 +1336,9 @@ fn d_list(base: usize, w: usize, px: f32, py: f32, depth: usize, out: &mut Vec<S
         let c = r64(arr + 8 * i as usize);
         let id = if is_list && obj(base, c) { alloc::format!(" id0 {}", item_id(base, w, i)) } else { String::new() };
         out.push(alloc::format!("{pad}  [{i}]{id} {}", d_widget(base, c, px, py)));
-        d_list(base, c, px, py, depth + 1, out);
+        if r64(c + 0x70) == w {
+            d_list(base, c, px, py, depth + 1, out);
+        }
     }
 }
 
