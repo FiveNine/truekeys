@@ -3215,7 +3215,8 @@ mod game {
                 }
             }
         }
-        let melee_ready = !photo && !arcade && !viewfinder && state == "foot" && !wheel_key && !phone_here && k.cfg.has_section("melee");
+        let melee_ready = !photo && !arcade && !viewfinder && state == "foot" && !wheel_key && !phone_here
+            && !pool_ball && !pool_cue && !pool_shot && k.cfg.has_section("melee");
         let melee = melee_ready && close_range.melee_layer(gun, aim);
         let (skip_native, skip_alias) = k.attack_press.step(
             &k.cfg, &held, close_range, aim,
