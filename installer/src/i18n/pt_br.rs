@@ -113,6 +113,7 @@ pub(super) fn text(en: &str) -> &str {
         "Combat" => "Combate",
         "Conceal weapon" => "Ocultar arma",
         "Context" => "Interagir",
+        "Context / Pickup" => "Interagir / Pegar",
         "Couldn't read that file." => "Não foi possível ler o arquivo.",
         "Couldn't read the newest backup." => "Não foi possível ler o backup mais recente.",
         "Cover" => "Usar cobertura",

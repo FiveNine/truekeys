@@ -91,6 +91,7 @@ pub(super) fn text(en: &str) -> &str {
         "Close without saving" => "不保存，直接关闭",
         "Combat" => "战斗",
         "Context" => "情境互动",
+        "Context / Pickup" => "情境互动 / 拾取",
         "Couldn't read that file." => "无法读取该文件。",
         "Couldn't read the newest backup." => "无法读取最新备份。",
         "Delete for good" => "确认永久删除",
