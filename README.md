@@ -66,6 +66,9 @@ asks you to make it in the app with the game closed. Restoring all keys or mouse
 old file as `truekeys.ini.before-restore` first, then `truekeys.ini.before-<n>` on later resets.
 The page can read older encodings. Save the file as UTF-8 before editing it in the game.
 
+The page, its questions, the notes and the pressure meter are in English. For French, add
+`language = fr` under `[options]` in `truekeys.ini` (`en` or no line: English).
+
 **In the app:** the **Bindings** tab edits `truekeys.ini` for you. Pick a player state on the left
 (on foot, a vehicle, the menus); each key on the keyboard and mouse shows what it does there. Click
 a key to see all of it in the panel below, press **Change key** and then the new key, or drag one

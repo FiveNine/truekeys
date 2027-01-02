@@ -324,6 +324,29 @@ fn a_free_key_is_taken_at_once() {
     assert!(!p.d.capturing(p.now));
 }
 
+/// The questions in another language; the log and the file stay as they are.
+#[test]
+fn a_question_in_french() {
+    use crate::lang::{with, Language};
+    let run = || {
+        let mut p = Pc::stock();
+        let jump = row(0, "Jump / Climb");
+        p.accept(jump);
+        let body = p.alert.clone().expect("asked for a key").body;
+        p.press(code("F8"));
+        (body, p.file.clone())
+    };
+    let (english, file) = run();
+    let (french, same) = with(Language::French, run);
+    assert!(english.starts_with("For \"Jump / Climb\". It is on Space now."), "{english}");
+    assert!(french.starts_with("Pour \"Sauter / Grimper\". Touche actuelle : Espace."), "{french}");
+    assert_eq!(file, same);
+    with(Language::French, || {
+        assert_eq!(full_name(row(0, "Sprint"), None), "Sprint (On Foot)");
+        assert_eq!(shown_name(row(0, "Sprint"), None), "Sprinter (À pied)");
+    });
+}
+
 #[test]
 fn a_swap_is_asked_first() {
     let mut p = Pc::stock();

@@ -101,6 +101,25 @@ pub struct Section {
     pub binds: Vec<(u16, Vec<Target>)>,
 }
 
+/// The language of the texts in the game (lang.rs).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Language {
+    #[default]
+    English,
+    French,
+}
+
+impl Language {
+    /// The one `language = name` means.
+    pub fn named(name: &str) -> Option<Self> {
+        match name.to_ascii_lowercase().as_str() {
+            "en" => Some(Self::English),
+            "fr" => Some(Self::French),
+            _ => None,
+        }
+    }
+}
+
 /// What happens to the pad input the host gives the game (`host_pad`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HostPad {
@@ -315,6 +334,8 @@ pub struct Config {
     pub vodka: bool,
     /// Switches overlay mode (overlay.rs) on and off; None: no key.
     pub overlay_key: Option<u16>,
+    /// The language of the texts truekeys shows in the game (lang.rs).
+    pub language: Language,
     /// Actions whose analog value the meter scales whatever presses them (native keys too).
     /// `*level` targets use the meter as their value already.
     pub pressure_actions: Vec<String>,
@@ -358,7 +379,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { sections: Vec::new(), aim_key: None, plane_look_key: None, keypad_keys: [None; 4], tap_ms: 120, hold_ms: 220, wheel_ms: 120, wheel_gap_ms: 130, host_pad: HostPad::Auto, log: false, log_reads: false, pressure_key: Some(0xA4), pressure_counts: 500.0, pressure_note: true, pressure_meter_compact: false, pengvin_swap_yz_prompts: false, vodka: false, overlay_key: None, pressure_actions: Vec::new(), car_throttle: Default::default(), map_pan_speed: 600.0, map_cursor_speed: 1.0, map_click_slop: 30, write_watch: false, map_drag_invert: false, map_wheel_invert: false, write_actions: Vec::new(), snap_action: None, caller_action: None, watch_action: None, scan_action: None, rebind: Vec::new(), memscan_action: None, rebind_copy: Vec::new(), native_actions: Vec::new(), keybind: Vec::new(), kinds: Vec::new(), mouse: Mouse::default() }
+        Config { sections: Vec::new(), aim_key: None, plane_look_key: None, keypad_keys: [None; 4], tap_ms: 120, hold_ms: 220, wheel_ms: 120, wheel_gap_ms: 130, host_pad: HostPad::Auto, log: false, log_reads: false, pressure_key: Some(0xA4), pressure_counts: 500.0, pressure_note: true, pressure_meter_compact: false, pengvin_swap_yz_prompts: false, vodka: false, overlay_key: None, language: Default::default(), pressure_actions: Vec::new(), car_throttle: Default::default(), map_pan_speed: 600.0, map_cursor_speed: 1.0, map_click_slop: 30, write_watch: false, map_drag_invert: false, map_wheel_invert: false, write_actions: Vec::new(), snap_action: None, caller_action: None, watch_action: None, scan_action: None, rebind: Vec::new(), memscan_action: None, rebind_copy: Vec::new(), native_actions: Vec::new(), keybind: Vec::new(), kinds: Vec::new(), mouse: Mouse::default() }
     }
 }
 
@@ -740,6 +761,7 @@ impl Config {
             "pressure_key" => self.pressure_key = Some(key_code(value).ok_or_else(|| alloc::format!("unknown key {value}"))?),
             "overlay_key" if value.is_empty() => self.overlay_key = None,
             "overlay_key" => self.overlay_key = Some(key_code(value).ok_or_else(|| alloc::format!("unknown key {value}"))?),
+            "language" => self.language = Language::named(value).ok_or_else(|| alloc::format!("language: expected en or fr, not {value}"))?,
             "pressure_counts" => {
                 self.pressure_counts = value.parse::<f32>().ok().filter(|v| v.is_finite() && (20.0..=20_000.0).contains(v)).ok_or_else(|| alloc::format!("{key}: expected 20-20000 mouse counts"))?
             }
@@ -1455,6 +1477,16 @@ plane_look_key =
         assert_eq!(Config::parse("[mouse]
 plane_sensitivity = 0
 ").1.len(), 1);
+    }
+
+    #[test]
+    fn the_language_is_english_unless_the_file_says_otherwise() {
+        let (stock, _) = Config::parse(include_str!("../../../config/truekeys.ini"));
+        assert_eq!(stock.language, Language::English);
+        let (french, notes) = Config::parse("[options]\nlanguage = fr\n");
+        assert!(french.language == Language::French && notes.is_empty());
+        let (bad, notes) = Config::parse("[options]\nlanguage = klingon\n");
+        assert!(bad.language == Language::English && notes.len() == 1);
     }
 
     #[test]

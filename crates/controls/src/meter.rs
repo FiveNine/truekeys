@@ -10,6 +10,7 @@
 use alloc::string::String;
 use core::fmt::Write;
 
+use crate::lang;
 use crate::meter_font::GLYPHS;
 
 const X: f32 = 680.0;
@@ -61,19 +62,17 @@ pub fn spec_split_at(levels: [f32; 2], key: &str, w: f32, h: f32) -> String {
     let h = H + 14.0;
     rect(&mut s, BACK, 0.86, X, Y, X + W, Y + h);
     rect(&mut s, EDGE, 1.0, X, Y, X + 6.0, Y + h);
-    text(&mut s, DIM, 1.0, "TRIGGER PRESSURE", X + PAD, Y + 32.0, 17.0, Align::Left);
-    let mut hint = String::from("TAP ");
-    hint.push_str(&key_label(key));
-    hint.push_str(" TO CLOSE");
+    text(&mut s, DIM, 1.0, &lang::text("TRIGGER PRESSURE"), X + PAD, Y + 32.0, 17.0, Align::Left);
+    let hint = lang::fill("TAP {0} TO CLOSE", &[&key_label(key)]);
     text(&mut s, DIM, 1.0, &hint, X + W - PAD, Y + 32.0, 17.0, Align::Right);
     let each = (W - 2.0 * PAD - GAP) / 2.0;
     for (i, (name, how)) in SIDES.iter().enumerate() {
         let x0 = X + PAD + i as f32 * (each + GAP);
         let level = if levels[i].is_finite() { levels[i].clamp(0.0, 1.0) } else { 1.0 };
-        text(&mut s, TEXT, 1.0, name, x0, Y + 74.0, 24.0, Align::Left);
+        text(&mut s, TEXT, 1.0, &lang::text(name), x0, Y + 74.0, 24.0, Align::Left);
         percent(&mut s, level, x0 + each, Y + 75.0, 30.0);
         bar(&mut s, level, x0, x0 + each, Y + 86.0, Y + 108.0);
-        text(&mut s, DIM, 1.0, how, x0, Y + 131.0, 15.0, Align::Left);
+        text(&mut s, DIM, 1.0, &lang::text(how), x0, Y + 131.0, 15.0, Align::Left);
     }
     s.data
 }
@@ -129,19 +128,14 @@ pub fn spec_at(level: f32, key: &str, both: bool, w: f32, h: f32) -> String {
     let mut s = Picture::new(w, h);
     rect(&mut s, BACK, 0.86, X, Y, X + W, Y + H);
     rect(&mut s, EDGE, 1.0, X, Y, X + 6.0, Y + H);
-    text(&mut s, TEXT, 1.0, "TRIGGER PRESSURE", X + PAD, Y + 46.0, 26.0, Align::Left);
+    text(&mut s, TEXT, 1.0, &lang::text("TRIGGER PRESSURE"), X + PAD, Y + 46.0, 26.0, Align::Left);
     percent(&mut s, level, X + W - PAD, Y + 48.0, 34.0);
     bar(&mut s, level, X + PAD, X + W - PAD, Y + 64.0, Y + 88.0);
     let size = 17.0;
-    let mut hint = String::from(if both { SPLIT_HINT } else { "MOUSE UP / DOWN - TAP " });
-    if !both {
-        let label = key_label(key);
-        hint.push_str(&label);
-        hint.push_str(" TO OPEN / CLOSE");
-        if width(&hint, size) > W - 2.0 * PAD {
-            hint.clear();
-            let _ = write!(hint, "MOUSE UP/DOWN - TAP {label} TO TOGGLE");
-        }
+    let label = key_label(key);
+    let mut hint = if both { lang::text(SPLIT_HINT).into_owned() } else { lang::fill("MOUSE UP / DOWN - TAP {0} TO OPEN / CLOSE", &[&label]) };
+    if !both && width(&hint, size) > W - 2.0 * PAD {
+        hint = lang::fill("MOUSE UP/DOWN - TAP {0} TO TOGGLE", &[&label]);
     }
     text(&mut s, DIM, 1.0, &hint, X + PAD, Y + 116.0, size, Align::Left);
     s.data
@@ -167,10 +161,14 @@ pub fn picture_at(level: f32, split: Option<[f32; 2]>, key: &str, both: bool, co
     // Keep the width stable across the shared and split states. Long key
     // names grow the panel instead of shrinking the glyphs.
     let label = key_label(key);
-    let hint = alloc::format!("MOUSE UP/DOWN - TAP {label}");
-    let close = alloc::format!("{label} TO CLOSE");
+    let hint = lang::fill("MOUSE UP/DOWN - TAP {0}", &[&label]);
+    let close = lang::fill("{0} TO CLOSE", &[&label]);
+    let title = lang::text("PRESSURE");
+    let sides = COMPACT_SIDES.map(|(name, how)| (lang::text(name), lang::text(how)));
+    let side = sides.iter().map(|(name, _)| width(name, 17.0) + 6.0 + width("100%", 20.0)).fold(0.0, f32::max);
     let room = 288.0f32.max(width(&hint, 16.0))
-        .max(width("PRESSURE", 17.0) + 12.0 + width(&close, 17.0));
+        .max(width(&title, 17.0) + 12.0 + width(&close, 17.0))
+        .max(2.0 * side + 20.0);
     let left = x + pad;
     let right = left + room;
     let bottom = y + if split.is_some() { 106.0 } else { 82.0 };
@@ -178,10 +176,10 @@ pub fn picture_at(level: f32, split: Option<[f32; 2]>, key: &str, both: bool, co
     rect(&mut s, EDGE, 1.0, x, y, x + 4.0, bottom);
 
     if let Some(levels) = split {
-        text(&mut s, DIM, 1.0, "PRESSURE", left, y + 24.0, 17.0, Align::Left);
+        text(&mut s, DIM, 1.0, &title, left, y + 24.0, 17.0, Align::Left);
         text(&mut s, DIM, 1.0, &close, right, y + 24.0, 17.0, Align::Right);
         let each = (room - 20.0) * 0.5;
-        for (i, (name, how)) in COMPACT_SIDES.iter().enumerate() {
+        for (i, (name, how)) in sides.iter().enumerate() {
             let x0 = left + i as f32 * (each + 20.0);
             let x1 = x0 + each;
             text(&mut s, TEXT, 1.0, name, x0, y + 54.0, 17.0, Align::Left);
@@ -190,10 +188,11 @@ pub fn picture_at(level: f32, split: Option<[f32; 2]>, key: &str, both: bool, co
             text(&mut s, DIM, 1.0, how, x0, y + 96.0, 16.0, Align::Left);
         }
     } else {
-        text(&mut s, TEXT, 1.0, "PRESSURE", left, y + 30.0, 21.0, Align::Left);
+        text(&mut s, TEXT, 1.0, &title, left, y + 30.0, 21.0, Align::Left);
         percent(&mut s, level, right, y + 30.0, 26.0);
         bar(&mut s, level, left, right, y + 38.0, y + 50.0);
-        text(&mut s, DIM, 1.0, if both { COMPACT_SPLIT } else { &hint }, left, y + 72.0, 16.0, Align::Left);
+        let hint = if both { lang::text(COMPACT_SPLIT).into_owned() } else { hint };
+        text(&mut s, DIM, 1.0, &hint, left, y + 72.0, 16.0, Align::Left);
     }
     s.data
 }
@@ -547,6 +546,39 @@ mod tests {
             let (adv, contours) = glyph(c).unwrap_or_else(|| panic!("no letter {c}"));
             assert!(adv > 0 && !contours.is_empty(), "{c}");
         }
+    }
+
+    /// Every text in every language: the font has its letters, and it fits where it goes.
+    #[test]
+    fn translated_texts_fit() {
+        for language in [lang::Language::English, lang::Language::French] {
+            lang::with(language, || {
+                let fits = |t: &str, size: f32, room: f32| {
+                    assert!(t.chars().all(|c| c == ' ' || glyph(c).is_some()), "a letter the font doesn't have: {t}");
+                    assert!(width(t, size) <= room, "{t}: {} of {room}", width(t, size));
+                };
+                let room = W - 2.0 * PAD;
+                fits(&lang::text("TRIGGER PRESSURE"), 26.0, room - width("100%", 34.0) - 20.0);
+                fits(&lang::text("TRIGGER PRESSURE"), 17.0, room - width(&lang::fill("TAP {0} TO CLOSE", &["MOUSE4"]), 17.0) - 20.0);
+                fits(&lang::text(SPLIT_HINT), 17.0, room);
+                fits(&lang::fill("MOUSE UP / DOWN - TAP {0} TO OPEN / CLOSE", &["ALT"]), 17.0, room);
+                fits(&lang::fill("MOUSE UP/DOWN - TAP {0} TO TOGGLE", &["BACKSPACE"]), 17.0, room);
+                for (name, how) in SIDES {
+                    let each = (room - GAP) / 2.0;
+                    fits(&lang::text(name), 24.0, each - width("100%", 30.0) - 10.0);
+                    fits(&lang::text(how), 15.0, each);
+                }
+                fits(&lang::text(COMPACT_SPLIT), 16.0, 288.0);
+                for (_, how) in COMPACT_SIDES {
+                    fits(&lang::text(how), 16.0, (288.0 - 20.0) / 2.0);
+                }
+            });
+        }
+        // The small panel grows for longer names; the English one is as wide as ever.
+        let side = |l: lang::Language| COMPACT_SIDES.map(|(name, _)| width(&l.text(name), 17.0)).into_iter().fold(0.0, f32::max);
+        assert!(2.0 * (side(lang::Language::English) + 6.0 + width("100%", 20.0)) + 20.0 <= 288.0);
+        let small = |l| lang::with(l, || picture_at(0.5, Some([1.0, 1.0]), "LAlt", false, true, 1920.0, 1080.0));
+        assert_ne!(small(lang::Language::English), small(lang::Language::French));
     }
 
     #[test]

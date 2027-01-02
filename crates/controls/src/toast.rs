@@ -76,7 +76,7 @@ impl Notice {
 /// The note's text, for the pressure key `key` (as the bindings file names it).
 pub fn text(key: &str) -> String {
     let key = crate::meter::key_label(key);
-    alloc::format!("Trigger pressure: tap {key}, then move the mouse up or down to set it.")
+    crate::lang::fill("Trigger pressure: tap {0}, then move the mouse up or down to set it.", &[&key])
 }
 
 /// Shows `text` in the help text box. Ok(false): the game doesn't take messages right now.

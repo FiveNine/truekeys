@@ -21,6 +21,7 @@ extern crate truekeys_host as host;
 #[cfg(all(feature = "live", windows, not(test)))]
 mod live;
 mod camera;
+mod lang;
 #[cfg_attr(test, allow(dead_code))]
 mod config;
 #[cfg(not(test))]
@@ -1126,6 +1127,7 @@ mod game {
             self.cfg_stamp = stamp;
             let (mut cfg, notes) = Config::parse_for_host(&text, host::native::on());
             self.log.set_enabled(cfg.log || cfg.log_reads);
+            crate::lang::set(cfg.language);
             for n in &notes {
                 let l = alloc::format!("CONFIG {INI} {n}");
                 self.log.line(&l);
@@ -2318,7 +2320,7 @@ mod game {
             if on {
                 let key = k.cfg.prompt_label(k.cfg.overlay_key).unwrap_or_default();
                 // SAFETY: the supported image is mapped at `base`; this is the per-frame step.
-                if let Err(e) = unsafe { crate::toast::post(base, &alloc::format!("Overlay mode: press {key} to go back to the game.")) } {
+                if let Err(e) = unsafe { crate::toast::post(base, &crate::lang::fill("Overlay mode: press {0} to go back to the game.", &[&key])) } {
                     k.log.line(&alloc::format!("TOAST not shown: {e}"));
                 }
             }
@@ -2525,7 +2527,7 @@ mod game {
         let vodka_due = k.vodka_note.as_mut().is_some_and(|n| n.due(world, state != "menu", now));
         if let (true, Some(note)) = (vodka_due, k.vodka_note.as_mut()) {
             // SAFETY: as for the pressure note below.
-            match unsafe { crate::toast::post(base, crate::vodka::RESTART_NOTE) } {
+            match unsafe { crate::toast::post(base, &crate::lang::text(crate::vodka::RESTART_NOTE)) } {
                 Ok(true) => {
                     note.done();
                     k.note_until = now + crate::toast::SHOW_MS;
