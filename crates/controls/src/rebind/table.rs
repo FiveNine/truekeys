@@ -64,7 +64,7 @@ pub const ROWS: &[Row] = &[
     row(0, "Movement", "Swim Up", SWIM, "DIVE_ASCEND", "", "Go back up under water."),
     row(0, "Movement", "Dive", SWIM, "DIVE", "", "Dive, and swim down under water."),
     row(0, "Movement", "Rest", WALK, "DYNAMIC_REST_SCENARIO", "", "Sit, lean or rest where the game offers it."),
-    row(0, "Actions", "Interact / Pick Up", WALK | MINI, "", "foot=key:F22 common=!key:F22", "Use, talk, loot and pick up. Tap to pick up a weapon, hold for the rest."),
+    row(0, "Actions", "Interact / Pick Up", WALK | MINI, "", "foot=key:F22 common=!key:F22", "Use, talk, loot and pick up. Tap to loot or interact before picking up a weapon, hold to carry."),
     row(0, "Actions", "Enter Vehicle / Swap Weapon", WALK | SWIM, "ENTER QUICK_SWAP_WEAPON", "", "Get in a vehicle, or swap your weapon with one on the ground."),
     row(0, "Actions", "Positive Answer", WALK | VEH | TALK | MINI, "", "foot=INTERACT_LOCKON_POS common=INTERACT_LOCKON_POS vehicle=INTERACT_LOCKON_POS passenger=INTERACT_LOCKON_POS talk=~", "Greet people and say yes, on foot and in vehicles."),
     row(0, "Actions", "Negative Answer", WALK | VEH | TALK | MINI, "", "foot=INTERACT_LOCKON_NEG common=INTERACT_LOCKON_NEG vehicle=INTERACT_LOCKON_NEG", "Taunt people and say no, on foot and in vehicles."),

@@ -1,7 +1,7 @@
 //! Short-press vs hold disambiguation for keys that bind `short:` and/or `hold:` targets.
 //!
 //! When a key carries `short:` / `short(a-b):` and/or `hold:` targets (for example `[foot] E`,
-//! where a short press picks up a dropped weapon on `F21` before other interact actions on `F22`,
+//! where a short press fires interact/loot on `F22` before picking up a dropped weapon on `F21`,
 //! while holding `E` holds `F22` to carry a corpse without firing `PICKUP`):
 //! - pressing the key records the press without firing either side yet;
 //! - releasing it before `hold_ms` schedules its `short:` targets (from release);
